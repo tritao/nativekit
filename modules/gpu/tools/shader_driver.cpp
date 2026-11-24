@@ -246,7 +246,7 @@ std::string tables(const Programs &programs, const Sources &sources, const std::
                 const auto stem = symbol + "_" + slang;
                 std::vector<std::string> blocks, members, textures;
                 for (const auto &b : target.blocks) {
-                    blocks.push_back(join({std::to_string(b.slot), stage(b.stage), std::to_string(b.size)}, ", "));
+                    blocks.push_back(join({std::to_string(b.slot), std::to_string(b.binding), stage(b.stage), std::to_string(b.size)}, ", "));
                     for (size_t i = 0; i < b.gl_uniforms.size(); ++i) {
                         const auto &u = b.gl_uniforms[i];
                         members.push_back(join({std::to_string(b.slot), std::to_string(i), quote(u.name),
@@ -255,9 +255,13 @@ std::string tables(const Programs &programs, const Sources &sources, const std::
                 }
                 for (const auto &p : target.pairs) {
                     const auto v = std::find_if(target.images.begin(), target.images.end(), [&](const Image &img) { return img.slot == p.image_slot; });
+                    const auto s = std::find_if(target.samplers.begin(), target.samplers.end(),
+                        [&](const Sampler &sampler) { return sampler.slot == p.sampler_slot; });
+                    if (s == target.samplers.end()) throw std::runtime_error(name + ": missing GPU table sampler");
                     if (v == target.images.end() || v->sample_type != "float" || v->multisampled)
                         throw std::runtime_error(name + ": unsupported GPU table texture type");
-                    textures.push_back(join({std::to_string(v->slot), std::to_string(p.sampler_slot), stage(v->stage),
+                    textures.push_back(join({std::to_string(v->slot), std::to_string(p.sampler_slot),
+                        std::to_string(v->binding), std::to_string(s->binding), stage(v->stage),
                         "NKGPU_IMAGETYPE_" + upper(v->type), quote(p.name)}, ", "));
                 }
                 std::vector<std::string> storage;

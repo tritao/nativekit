@@ -177,7 +177,13 @@ Targets read_compiler_reflection(const fs::path &prefix, const std::string &cano
     Targets result;
     const std::map<std::string, std::string> formats{{"float","float"},{"vec2","float2"},{"vec3","float3"},{"vec4","float4"}};
     for (const auto &backend : items(yaml, "shaders")) {
-        auto &programs = result[backend.at("slang").string()];
+        const auto &slang = backend.at("slang").string();
+        const auto binding = [&](const Json &row, const char *hlsl, const char *metal) {
+            if (slang == "hlsl5") return slot(row, hlsl);
+            if (slang.rfind("metal_", 0) == 0) return slot(row, metal);
+            return slot(row, "slot");
+        };
+        auto &programs = result[slang];
         for (const auto &raw : items(backend, "programs")) {
             auto &program = programs[raw.at("name").string()];
             for (const auto &row : items(raw, "attrs"))
@@ -185,7 +191,8 @@ Targets read_compiler_reflection(const fs::path &prefix, const std::string &cano
                     formats.at(row.at("type").string()), row.get("hlsl_sem_name", "").string(), row.get("hlsl_sem_index", 0).integer()});
             for (const auto &row : items(raw, "uniform_blocks")) {
                 auto name = row.at("struct_name").string();
-                Block block{slot(row, "slot"), row.at("size").integer(), stage(row), name, members.at(name), {}};
+                Block block{slot(row, "slot"), binding(row, "hlsl_register_b_n", "msl_buffer_n"),
+                    row.at("size").integer(), stage(row), name, members.at(name), {}};
                 if (block.size <= 0) throw std::runtime_error("invalid std140 block size for " + name);
                 for (const auto &field : block.members)
                     if (field.count < 1 || field.offset < 0 || field.offset >= block.size)
@@ -197,8 +204,9 @@ Targets read_compiler_reflection(const fs::path &prefix, const std::string &cano
             for (const auto &view : items(raw, "views")) {
                 if (view.has("texture")) {
                     const auto &row = view.at("texture");
-                    program.images.push_back({slot(row, "slot"), stage(row), row.at("name").string(),
-                        row.at("type").string(), row.at("sample_type").string(), row.at("multisampled").boolean()});
+                    program.images.push_back({slot(row, "slot"), binding(row, "hlsl_register_t_n", "msl_texture_n"),
+                        stage(row), row.at("name").string(), row.at("type").string(),
+                        row.at("sample_type").string(), row.at("multisampled").boolean()});
                 } else if (view.has("storage_buffer")) {
                     const auto &row = view.at("storage_buffer");
                     const auto view_slot = slot(row, "slot");
@@ -212,7 +220,8 @@ Targets read_compiler_reflection(const fs::path &prefix, const std::string &cano
                 } else throw std::runtime_error("unsupported compiler shader resource");
             }
             for (const auto &row : items(raw, "samplers"))
-                program.samplers.push_back({slot(row, "slot"), stage(row), row.at("name").string(), row.at("sampler_type").string()});
+                program.samplers.push_back({slot(row, "slot"), binding(row, "hlsl_register_s_n", "msl_sampler_n"),
+                    stage(row), row.at("name").string(), row.at("sampler_type").string()});
             for (const auto &row : items(raw, "texture_sampler_pairs"))
                 program.pairs.push_back({slot(row, "view_slot"), slot(row, "sampler_slot"), row.get("glsl_name", row.at("name")).string()});
             if (raw.has("mtl_threads_per_threadgroup")) {
@@ -252,16 +261,16 @@ Json reflect(const Programs &programs) {
                             {"semantic", Json::Object{{"name", a.semantic}, {"index", a.semantic_index}}}};
                     })},
                     {"uniform_blocks", mapped(target.blocks, [](const Block &b) {
-                        return Json::Object{{"slot", b.slot}, {"stage", b.stage}, {"name", b.name}, {"size", b.size},
+                        return Json::Object{{"slot", b.slot}, {"binding", b.binding}, {"stage", b.stage}, {"name", b.name}, {"size", b.size},
                             {"members", mapped(b.members, [](const Member &m) { return member_json(m, true); })},
                             {"gl_uniforms", mapped(b.gl_uniforms, [](const Member &m) { return member_json(m, false); })}};
                     })},
                     {"images", mapped(target.images, [](const Image &v) {
-                        return Json::Object{{"slot", v.slot}, {"stage", v.stage}, {"name", v.name},
+                        return Json::Object{{"slot", v.slot}, {"binding", v.binding}, {"stage", v.stage}, {"name", v.name},
                             {"type", v.type}, {"sample_type", v.sample_type}, {"multisampled", v.multisampled}};
                     })},
                     {"samplers", mapped(target.samplers, [](const Sampler &v) {
-                        return Json::Object{{"slot", v.slot}, {"stage", v.stage}, {"name", v.name}, {"type", v.type}};
+                        return Json::Object{{"slot", v.slot}, {"binding", v.binding}, {"stage", v.stage}, {"name", v.name}, {"type", v.type}};
                     })},
                     {"storage_buffers", mapped(target.storage, [](const Storage &v) {
                         return Json::Object{{"slot", v.slot}, {"stage", v.stage}, {"name", v.name}, {"readonly", v.readonly}};

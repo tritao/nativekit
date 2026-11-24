@@ -1,8 +1,10 @@
 #include "nativekit_time.h"
 #include "nativekit_window.h"
+#include "shader_table_bindings.h"
 #include "shader_table_target.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static int wait_for_surface(nk_surface surface) {
     for (int attempt = 0; attempt < 250; ++attempt) {
@@ -53,6 +55,27 @@ static int create(nkgpu_renderer renderer, const nkgpu_shader_table_entry *entri
     if (result == NKGPU_OK && nkgpu_shader_destroy(renderer, shader) != NKGPU_OK)
         return -1;
     return result;
+}
+
+static int verify_bindings(void) {
+    const nkgpu_shader_table_block block = {.slot = 3, .binding = 1};
+    const nkgpu_shader_table_texture texture = {
+        .view = 4, .sampler = 5, .view_binding = 2, .sampler_binding = 3
+    };
+    const nkgpu_shader_table_entry entry = {
+        .blocks = &block, .block_count = 1, .textures = &texture, .texture_count = 1
+    };
+    sg_shader_desc desc = {0};
+    shader_table_apply_bindings(&desc, &entry);
+    const int passed = desc.uniform_blocks[3].hlsl_register_b_n == 1 &&
+        desc.uniform_blocks[3].msl_buffer_n == 1 &&
+        desc.views[4].texture.hlsl_register_t_n == 2 &&
+        desc.views[4].texture.msl_texture_n == 2 &&
+        desc.samplers[5].hlsl_register_s_n == 3 &&
+        desc.samplers[5].msl_sampler_n == 3;
+    if (!passed)
+        fputs("Sparse shader table bindings did not reach the descriptor\n", stderr);
+    return passed;
 }
 
 static int verify_table(nkgpu_renderer renderer) {
@@ -131,7 +154,13 @@ static int verify_table(nkgpu_renderer renderer) {
     return create(renderer, entries, 5) == NKGPU_ERROR_INVALID_ARGUMENT;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--bindings") == 0) {
+        if (!verify_bindings())
+            return 1;
+        puts("PASS: sparse shader table bindings reached all six descriptor register fields");
+        return 0;
+    }
     if (!verify_targets())
         return 1;
     nk_init_options init = {0};

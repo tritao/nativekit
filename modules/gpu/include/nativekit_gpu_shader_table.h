@@ -25,6 +25,7 @@ typedef struct nkgpu_shader_table_uniform {
 
 typedef struct nkgpu_shader_table_block {
     uint32_t slot;
+    uint32_t binding;
     nkgpu_shader_stage stage;
     uint32_t size;
 } nkgpu_shader_table_block;
@@ -32,6 +33,8 @@ typedef struct nkgpu_shader_table_block {
 typedef struct nkgpu_shader_table_texture {
     uint32_t view;
     uint32_t sampler;
+    uint32_t view_binding;
+    uint32_t sampler_binding;
     nkgpu_shader_stage stage;
     nkgpu_image_type type;
     const char *name NK_UTF8;

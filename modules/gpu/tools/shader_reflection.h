@@ -9,10 +9,10 @@ namespace shader {
 namespace fs = std::filesystem;
 struct Attribute { int slot; std::string name, format, semantic; int semantic_index; };
 struct Member { std::string name, type; int count, offset = 0, stride = 0; };
-struct Block { int slot, size; std::string stage, name; std::vector<Member> members, gl_uniforms; };
-struct Image { int slot; std::string stage, name, type, sample_type; bool multisampled; };
+struct Block { int slot, binding, size; std::string stage, name; std::vector<Member> members, gl_uniforms; };
+struct Image { int slot, binding; std::string stage, name, type, sample_type; bool multisampled; };
 struct Storage { int slot; std::string stage, name; bool readonly; };
-struct Sampler { int slot; std::string stage, name, type; };
+struct Sampler { int slot, binding; std::string stage, name, type; };
 struct Pair { int image_slot, sampler_slot; std::string name; };
 struct Stage { fs::path path; std::string entry_point, source; };
 struct Target {

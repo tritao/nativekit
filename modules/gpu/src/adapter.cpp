@@ -1,4 +1,5 @@
 #include "nativekit_gpu.h"
+#include "shader_table_bindings.h"
 #include "shader_table_target.h"
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -2881,7 +2882,10 @@ nkgpu_result nkgpu_shader_create_from_table(nkgpu_renderer renderer,
     }
     for (uint32_t j = 0; j < entry.block_count && result == NKGPU_OK; ++j) {
         const auto &b = entry.blocks[j];
-        result = nkgpu_shader_uniform_block(builder, b.slot, b.stage, b.size);
+        if (b.binding >= SG_MAX_UNIFORMBLOCK_BINDSLOTS)
+            result = fail(NKGPU_ERROR_INVALID_ARGUMENT, "invalid uniform block binding");
+        else
+            result = nkgpu_shader_uniform_block(builder, b.slot, b.stage, b.size);
     }
     for (uint32_t j = 0; j < entry.uniform_count && result == NKGPU_OK; ++j) {
         const auto &u = entry.uniforms[j];
@@ -2889,14 +2893,19 @@ nkgpu_result nkgpu_shader_create_from_table(nkgpu_renderer renderer,
     }
     for (uint32_t j = 0; j < entry.texture_count && result == NKGPU_OK; ++j) {
         const auto &t = entry.textures[j];
-        result = nkgpu_shader_texture_type(builder, t.view, t.sampler, t.stage, t.type, t.name);
+        if (t.view_binding >= SG_MAX_VIEW_BINDSLOTS || t.sampler_binding >= SG_MAX_SAMPLER_BINDSLOTS)
+            result = fail(NKGPU_ERROR_INVALID_ARGUMENT, "invalid texture or sampler binding");
+        else
+            result = nkgpu_shader_texture_type(builder, t.view, t.sampler, t.stage, t.type, t.name);
     }
     for (uint32_t j = 0; j < entry.storage_buffer_count && result == NKGPU_OK; ++j) {
         const auto &b = entry.storage_buffers[j];
         result = nkgpu_shader_storage_buffer(builder, b.view, b.stage, b.readonly);
     }
-    if (result == NKGPU_OK)
+    if (result == NKGPU_OK) {
+        shader_table_apply_bindings(&shader_builder_pool.get(builder)->value.desc, &entry);
         result = nkgpu_shader_end(builder, out);
+    }
     if (auto *remaining = shader_builder_pool.get(builder))
         shader_builder_pool.remove(*remaining);
     return result;

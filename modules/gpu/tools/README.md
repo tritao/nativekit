@@ -40,15 +40,22 @@ Each target has:
 
 - `attributes` with `slot`, `name`, `format` and `semantic`
   (`name` and `index`). An empty semantic name means no HLSL semantic.
-- `uniform_blocks` with `stage`, `slot`, `name`, byte `size` and
+- `uniform_blocks` with `stage`, `slot`, `binding`, `name`, byte `size` and
   `members`. A member has `name`, `type`, `array_count`, byte `offset`
   and, for arrays, byte `array_stride`. `gl_uniforms` describes the actual
   names, types and counts used to upload GLSL uniforms after lowering.
-- `images` with `name`, `stage`, `slot`, `type`, `sample_type` and
-  `multisampled`. `samplers` have `name`, `stage`, `slot` and `type`.
+- `images` with `name`, `stage`, `slot`, `binding`, `type`, `sample_type` and
+  `multisampled`. `samplers` have `name`, `stage`, `slot`, `binding` and `type`.
   `image_sampler_pairs` connect an `image_slot` and `sampler_slot` with
   the combined binding `name`.
 - `storage_buffers` with `name`, `stage`, `slot` and `readonly`.
 - `stages`, keyed by stage name, with `source` (the generated symbol)
   and `entry_point`. When present, the top-level `sources` map contains
   shader text keyed by that symbol.
+
+For uniform blocks, images and samplers, `slot` identifies the resource in the
+GPU API and the required `binding` gives its backend binding number. HLSL 5
+reports `hlsl_register_b_n`, `hlsl_register_t_n` and `hlsl_register_s_n`.
+Both Metal targets report `msl_buffer_n`, `msl_texture_n` and `msl_sampler_n`.
+Desktop GLSL and GLSL ES use the logical slot as `binding` and resolve uniforms
+and texture-sampler pairs using their reflected names.

@@ -165,6 +165,13 @@ if(NK_BUILD_TESTS)
             TIMEOUT 30)
     endif()
 
+    add_executable(nativekit_gpu_shader_table_test tests/shader_table.c)
+    target_include_directories(nativekit_gpu_shader_table_test PRIVATE src "${NK_VENDOR_DIR}/sokol")
+    target_link_libraries(nativekit_gpu_shader_table_test PRIVATE NativeKit::gpu NativeKit::nativekit)
+    add_test(NAME nativekit_gpu_shader_table_bindings
+        COMMAND nativekit_gpu_shader_table_test --bindings)
+    set_tests_properties(nativekit_gpu_shader_table_bindings PROPERTIES LABELS "gpu")
+
     if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT EMSCRIPTEN AND NK_BACKEND_GTK_AVAILABLE)
         find_program(NKGPU_XVFB_RUN xvfb-run)
         if(NKGPU_XVFB_RUN)
@@ -240,9 +247,6 @@ if(NK_BUILD_TESTS)
                 TIMEOUT 120
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;NO_AT_BRIDGE=1")
 
-            add_executable(nativekit_gpu_shader_table_test tests/shader_table.c)
-            target_include_directories(nativekit_gpu_shader_table_test PRIVATE src)
-            target_link_libraries(nativekit_gpu_shader_table_test PRIVATE NativeKit::gpu NativeKit::nativekit)
             add_test(NAME nativekit_gpu_shader_table
                 COMMAND ${NKGPU_XVFB_RUN} -a $<TARGET_FILE:nativekit_gpu_shader_table_test>)
             set_tests_properties(nativekit_gpu_shader_table PROPERTIES
