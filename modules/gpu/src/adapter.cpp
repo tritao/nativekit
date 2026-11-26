@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <cassert>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
@@ -29,6 +30,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -382,6 +384,62 @@ static const nk_sokol_api *selected_api = nullptr;
 static char error_message[256];
 static nkgpu_result fail(nkgpu_result code, const char *format, ...);
 
+#if defined(__APPLE__)
+extern "C" void *objc_autoreleasePoolPush(void);
+extern "C" void objc_autoreleasePoolPop(void *pool);
+#endif
+
+/*
+ * Sokol's Metal backend autoreleases each frame's command buffer, encoders and
+ * render-pass descriptors and holds them only through the autorelease pool, so
+ * a frame must run inside one. A descriptor keeps its attachments alive, so
+ * every offscreen target and drawable a frame drew into stayed allocated until
+ * the pool drained. The threads that draw (nk.render, a host thread) have no
+ * run loop to drain one: GPU memory grew with every frame and never came back.
+ * The adapter therefore drains a pool around each frame, from its begin to the
+ * commit that releases Sokol's last reference. Only one frame is active at a
+ * time, so one pool suffices; it is popped only on the thread that pushed it.
+ *
+ * pump_events (src/macos/nativekit_osx.mm) dispatches inside its own
+ * @autoreleasepool, so a frame run inline from an event callback must begin
+ * and end inside that one callback: a frame that began inside that scope and
+ * ended after it drained would pop a stale pool.
+ */
+static void *frame_autorelease_pool = nullptr;
+static std::thread::id frame_autorelease_thread;
+
+static void open_frame_autorelease_pool() {
+#if defined(__APPLE__)
+    if (frame_autorelease_pool)
+        return;
+    frame_autorelease_pool = objc_autoreleasePoolPush();
+    frame_autorelease_thread = std::this_thread::get_id();
+#endif
+}
+
+static void close_frame_autorelease_pool() {
+#if defined(__APPLE__)
+    if (!frame_autorelease_pool)
+        return;
+    if (frame_autorelease_thread == std::this_thread::get_id()) {
+        objc_autoreleasePoolPop(frame_autorelease_pool);
+    } else {
+        /* NativeKit has no logging facility of its own; the module reports
+         * through stderr, as its Sokol logger does. Once, not per frame. */
+        static bool reported = false;
+        if (!reported) {
+            reported = true;
+            fprintf(stderr, "nativekit gpu: a frame's autorelease pool was closed on a different thread "
+                            "from the one that opened it; the pool is forgotten and its objects leak\n");
+        }
+#if !defined(NDEBUG)
+        assert(!"a frame's autorelease pool must close on the thread that opened it");
+#endif
+    }
+    frame_autorelease_pool = nullptr;
+#endif
+}
+
 #if defined(NKGPU_TESTING)
 static bool fail_next_image_creation = false;
 static bool fail_next_buffer_creation = false;
@@ -641,6 +699,7 @@ static nkgpu_result begin_frame_with_target(Handle handle, const nk_surface_fram
     slot->value.copy_pass = false;
     slot->value.bindings = {};
     active_renderer = handle;
+    open_frame_autorelease_pool();
     begin_frame_timing(slot->value);
     return NKGPU_OK;
 }
@@ -3286,6 +3345,7 @@ nkgpu_result nkgpu_begin_frame(nkgpu_renderer h) {
         target.height <= 0) {
         s->value.state = RendererState::Ready;
         active_renderer = 0;
+        close_frame_autorelease_pool();
         return fail(NKGPU_ERROR_UNKNOWN, "surface framebuffer is unavailable");
     }
     return nkgpu_begin_window_pass(h, static_cast<uint32_t>(target.width),
@@ -3318,6 +3378,7 @@ nkgpu_result nkgpu_frame_begin(nkgpu_renderer h) {
     s->value.copy_pass = false;
     s->value.bindings = {};
     active_renderer = h;
+    open_frame_autorelease_pool();
     begin_frame_timing(s->value);
     return NKGPU_OK;
 }
@@ -5755,6 +5816,7 @@ nkgpu_result nkgpu_frame_abort(nkgpu_renderer r) {
         sg_end_pass();
     end_frame_timing(rs->value);
     sg_commit();
+    close_frame_autorelease_pool();
     rs->value.state = RendererState::Ready;
     rs->value.in_pass = false;
     rs->value.compute_pass = false;
@@ -5789,6 +5851,7 @@ static nkgpu_result end_frame(nkgpu_renderer r, bool present_surface) {
         sg_end_pass();
     end_frame_timing(rs->value);
     sg_commit();
+    close_frame_autorelease_pool();
     nkgpu_result submit_result = NKGPU_OK;
     if (!present_surface && rs->value.frame_target.frame != NK_INVALID_HANDLE) {
         nk_result submitted = NK_OK;

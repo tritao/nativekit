@@ -165,6 +165,18 @@ if(NK_BUILD_TESTS)
             TIMEOUT 30)
     endif()
 
+    if(APPLE AND NOT IOS)
+        add_executable(nativekit_gpu_frame_autorelease_test tests/frame_autorelease.cpp)
+        target_compile_features(nativekit_gpu_frame_autorelease_test PRIVATE cxx_std_17)
+        target_link_libraries(nativekit_gpu_frame_autorelease_test PRIVATE NativeKit::gpu
+            NativeKit::nativekit)
+        add_test(NAME nativekit_gpu_frame_autorelease
+            COMMAND $<TARGET_FILE:nativekit_gpu_frame_autorelease_test>)
+        set_tests_properties(nativekit_gpu_frame_autorelease PROPERTIES
+            LABELS "graphics;gpu;memory"
+            TIMEOUT 60)
+    endif()
+
     if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT EMSCRIPTEN AND NK_BACKEND_GTK_AVAILABLE)
         find_program(NKGPU_XVFB_RUN xvfb-run)
         if(NKGPU_XVFB_RUN)
