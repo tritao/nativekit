@@ -45,6 +45,21 @@ NKC_API nk_result NK_CALL nk_credentials_get(const char *service NK_UTF8,
                                              uint8_t *NK_NULLABLE secret NK_OUT_BUFFER(inout_size),
                                              uint32_t *inout_size NK_INOUT);
 
+/**
+ * Retrieve a secret like nk_credentials_get, but never show the user anything:
+ * where the operating system would ask (a password, an access confirmation, a
+ * locked store), this returns NK_ERROR_PERMISSION_DENIED instead. On macOS the
+ * login keychain asks whenever the calling program is not on an item's access
+ * list, which for an ad-hoc-signed program is after every rebuild. Windows
+ * Credential Manager never asks, so this is nk_credentials_get there. The
+ * Secret Service may ask to unlock a collection and has no way to forbid it,
+ * so on Linux and other targets this returns NK_ERROR_UNSUPPORTED.
+ */
+NKC_API nk_result NK_CALL nk_credentials_get_without_ui(const char *service NK_UTF8,
+                                                        const char *account NK_UTF8,
+                                                        uint8_t *NK_NULLABLE secret NK_OUT_BUFFER(inout_size),
+                                                        uint32_t *inout_size NK_INOUT);
+
 /** Delete a stored secret. A missing item returns NK_ERROR_NOT_FOUND. */
 NKC_API nk_result NK_CALL nk_credentials_delete(const char *service NK_UTF8,
                                                 const char *account NK_UTF8);

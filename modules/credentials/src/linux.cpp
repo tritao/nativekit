@@ -116,6 +116,10 @@ int32_t set(const Request &request, const uint8_t *secret, uint32_t secret_size)
 }
 
 int32_t get(const Request &request, uint8_t *secret, uint32_t capacity, uint32_t *out_secret_size) {
+    if (!request.allow_ui) {
+        set_error("the Secret Service cannot be read with prompts forbidden");
+        return NK_ERROR_UNSUPPORTED;
+    }
     const auto *library = api();
     if (!library)
         return unavailable();
