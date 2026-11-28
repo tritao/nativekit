@@ -22,6 +22,14 @@ implementation and is not represented as an OS keyring.
 If the operating-system store cannot be reached or denies access, the API
 returns an error. It never falls back to plaintext storage.
 
+`nk_credentials_get_without_ui` reads like `nk_credentials_get` but never lets
+the OS show a prompt: on macOS an item the keychain would ask for (its access
+list does not name the calling program, or the keychain is locked) returns
+`NK_ERROR_PERMISSION_DENIED`. It is meant for a background process that must
+not wait on a dialog, such as one moving its secrets elsewhere. Windows never
+asks; on Linux, where the Secret Service cannot be told not to, it returns
+`NK_ERROR_UNSUPPORTED`.
+
 Build and run the module contract test with the usual NativeKit CMake options
 plus `-DNK_BUILD_CREDENTIALS=ON`. The test uses a unique temporary service key
 and deletes it after the round trip.

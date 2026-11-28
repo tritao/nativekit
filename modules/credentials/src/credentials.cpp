@@ -90,8 +90,12 @@ nk_result NK_CALL nk_credentials_set(const char *service, const char *account,
     return static_cast<nk_result>(nkc::set({service, account}, secret, secret_size));
 }
 
-nk_result NK_CALL nk_credentials_get(const char *service, const char *account, uint8_t *secret,
-                                     uint32_t *inout_size) {
+} // extern "C"
+
+namespace {
+
+nk_result get_secret(const char *service, const char *account, uint8_t *secret, uint32_t *inout_size,
+                     bool allow_ui) {
     nkc::clear_error();
     if (!inout_size) {
         nkc::set_error("inout_size is required");
@@ -106,7 +110,21 @@ nk_result NK_CALL nk_credentials_get(const char *service, const char *account, u
         nkc::set_error("a null output buffer requires a zero input size");
         return NK_ERROR_INVALID_ARGUMENT;
     }
-    return static_cast<nk_result>(nkc::get({service, account}, secret, capacity, inout_size));
+    return static_cast<nk_result>(nkc::get({service, account, allow_ui}, secret, capacity, inout_size));
+}
+
+} // namespace
+
+extern "C" {
+
+nk_result NK_CALL nk_credentials_get(const char *service, const char *account, uint8_t *secret,
+                                     uint32_t *inout_size) {
+    return get_secret(service, account, secret, inout_size, true);
+}
+
+nk_result NK_CALL nk_credentials_get_without_ui(const char *service, const char *account,
+                                                uint8_t *secret, uint32_t *inout_size) {
+    return get_secret(service, account, secret, inout_size, false);
 }
 
 nk_result NK_CALL nk_credentials_delete(const char *service, const char *account) {
