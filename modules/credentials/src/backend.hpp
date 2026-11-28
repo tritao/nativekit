@@ -10,6 +10,8 @@ namespace nkc {
 struct Request {
     const char *service;
     const char *account;
+    /** False for nk_credentials_get_without_ui: fail where the OS would ask the user. */
+    bool allow_ui = true;
 };
 
 int32_t set(const Request &request, const uint8_t *secret, uint32_t secret_size);

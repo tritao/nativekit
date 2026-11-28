@@ -23,6 +23,9 @@ int require_unavailable() {
                  "store without a credential store was not unsupported") ||
         !require(nk_credentials_get("service", "account", nullptr, &size) == NK_ERROR_UNSUPPORTED,
                  "lookup without a credential store was not unsupported") ||
+        !require(nk_credentials_get_without_ui("service", "account", nullptr, &size) ==
+                     NK_ERROR_UNSUPPORTED,
+                 "lookup without prompts and without a credential store was not unsupported") ||
         !require(nk_credentials_delete("service", "account") == NK_ERROR_UNSUPPORTED,
                  "delete without a credential store was not unsupported"))
         return 1;

@@ -4,6 +4,7 @@
 #include "backend.hpp"
 
 #include <cstring>
+#include <mutex>
 
 namespace {
 
@@ -77,7 +78,32 @@ int32_t get(const Request &request, uint8_t *secret, uint32_t capacity,
         read_query[(__bridge id)kSecReturnData] = @YES;
         read_query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
         CFTypeRef result = nullptr;
-        const OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)read_query, &result);
+        OSStatus status;
+        if (request.allow_ui) {
+            status = SecItemCopyMatching((__bridge CFDictionaryRef)read_query, &result);
+        } else {
+            // kSecUseNoAuthenticationUI is the switch both keychains honour: the file-based login keychain ignores its
+            // successor kSecUseAuthenticationUI. On macOS the process's user-interaction flag also covers the login
+            // keychain's access-list and unlock prompts; it is put back as it was.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            read_query[(__bridge id)kSecUseNoAuthenticationUI] = @YES;
+#if TARGET_OS_OSX
+            {
+                // The flag is the process's: two threads reading at once must not restore each other's value.
+                static std::mutex interaction_lock;
+                std::lock_guard<std::mutex> guard(interaction_lock);
+                Boolean allowed = true;
+                const bool known = SecKeychainGetUserInteractionAllowed(&allowed) == errSecSuccess;
+                SecKeychainSetUserInteractionAllowed(false);
+                status = SecItemCopyMatching((__bridge CFDictionaryRef)read_query, &result);
+                SecKeychainSetUserInteractionAllowed(known ? allowed : true);
+            }
+#else
+            status = SecItemCopyMatching((__bridge CFDictionaryRef)read_query, &result);
+#endif
+#pragma clang diagnostic pop
+        }
         if (status != errSecSuccess)
             return report_status(status, "the operating-system credential store could not read the credential");
         NSData *data = CFBridgingRelease(result);
