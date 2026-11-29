@@ -21,6 +21,7 @@
 #include "nativekit_webview.h"
 #include "nativekit_window.h"
 
+#include "core/accessibility_tree.hpp"
 #include "core/boundary.hpp"
 #include "core/error.hpp"
 #include "core/frame_request.hpp"
@@ -92,7 +93,6 @@
 @property(nonatomic, weak) id nativeParent;
 @property(nonatomic, weak) id nativeContainer;
 @property(nonatomic, strong) NSArray<NKMacAccessibilityElement *> *nativeChildren;
-@property(nonatomic, assign) NSRect nativeFrame;
 @end
 
 @interface NKMacAccessibilityContainer : NSView
@@ -171,7 +171,10 @@ struct MacAccessibilityNode {
     std::vector<MacAccessibilityTextRange> text_ranges;
 };
 
-void refresh_mac_accessibility_elements(MacSurfaceResource &resource) noexcept;
+using MacAccessibilityTree = nk::core::AccessibilityTree<MacAccessibilityNode>;
+
+void mirror_mac_accessibility(MacSurfaceResource &resource,
+                              const MacAccessibilityTree::Change *change) noexcept;
 
 struct MacWindowResource final : nk::core::Resource {
     __strong NSWindow *window = nil;
@@ -316,7 +319,11 @@ struct MacSurfaceResource final : nk::core::Resource {
     bool ready = false;
     bool lost_reported = false;
     bool destroying = false;
-    std::unordered_map<nk_accessibility_node_id, MacAccessibilityNode> accessibility_nodes;
+    MacAccessibilityTree accessibility;
+    /* The element of each node, kept while the node is, so an update touches only what changed and
+       assistive technology keeps the elements it holds. */
+    std::unordered_map<nk_accessibility_node_id, NKMacAccessibilityElement *>
+        accessibility_elements;
     nk_accessibility_node_id accessibility_focus = NK_ACCESSIBILITY_ROOT;
 
     ~MacSurfaceResource() override {
@@ -990,10 +997,9 @@ constexpr nk_accessibility_actions mac_accessibility_actions =
     NK_ACCESSIBILITY_CAN_DISMISS | NK_ACCESSIBILITY_CAN_SHOW_CONTEXT_MENU |
     NK_ACCESSIBILITY_CAN_SCROLL_INTO_VIEW;
 
-bool copy_mac_accessibility_node(
-    const nk_accessibility_node &node,
-    const std::unordered_map<nk_accessibility_node_id, MacAccessibilityNode> &nodes,
-    MacAccessibilityNode &copy) {
+bool copy_mac_accessibility_node(const nk_accessibility_node &node,
+                                 const MacAccessibilityTree::Check &check,
+                                 MacAccessibilityNode &copy) {
     std::vector<uint32_t> value_codepoints;
     if (!decode_utf8(node.value ? node.value : "", value_codepoints) || !valid_utf8(node.label) ||
         node.struct_size < sizeof(node) || node.id == NK_ACCESSIBILITY_ROOT ||
@@ -1018,18 +1024,8 @@ bool copy_mac_accessibility_node(
                                  node.selection_start >= node.text_start &&
                                  node.selection_end <= text_end;
     if (text_end > node.document_length || (!no_selection && !valid_selection) ||
-        (node.parent_id != NK_ACCESSIBILITY_ROOT && nodes.find(node.parent_id) == nodes.end()))
+        !check.may_attach(node.id, node.parent_id))
         return false;
-
-    auto ancestor = node.parent_id;
-    for (std::size_t depth = 0; ancestor != NK_ACCESSIBILITY_ROOT; ++depth) {
-        if (ancestor == node.id || depth > nodes.size())
-            return false;
-        const auto parent = nodes.find(ancestor);
-        if (parent == nodes.end())
-            break;
-        ancestor = parent->second.parent;
-    }
 
     copy.id = node.id;
     copy.parent = node.parent_id;
@@ -1061,19 +1057,6 @@ bool copy_mac_accessibility_node(
     copy.hierarchy_level = node.hierarchy_level;
     copy.orientation = node.orientation;
     return true;
-}
-
-void remove_mac_accessibility_descendants(
-    std::unordered_map<nk_accessibility_node_id, MacAccessibilityNode> &nodes,
-    nk_accessibility_node_id node) {
-    std::vector<nk_accessibility_node_id> pending{node};
-    for (std::size_t index = 0; index < pending.size(); ++index) {
-        for (const auto &[candidate, value] : nodes)
-            if (value.parent == pending[index])
-                pending.push_back(candidate);
-    }
-    for (const auto id : pending)
-        nodes.erase(id);
 }
 
 nk_accessibility_actions mac_accessibility_action_bit(nk_accessibility_action action) {
@@ -1130,9 +1113,9 @@ nk_result emit_mac_accessibility_action(
         auto resource = surface(surface_handle);
         if (!resource || resource->destroying)
             return NK_ERROR_INVALID_HANDLE;
-        const auto found = resource->accessibility_nodes.find(node);
+        const auto found = resource->accessibility.nodes.find(node);
         const auto required = mac_accessibility_action_bit(action);
-        if (found == resource->accessibility_nodes.end() || !required ||
+        if (found == resource->accessibility.nodes.end() || !required ||
             !(found->second.actions & required))
             return NK_ERROR_UNSUPPORTED;
         if (action == NK_ACCESSIBILITY_ACTION_FOCUS)
@@ -1272,126 +1255,132 @@ bool mac_accessibility_codepoint_range(const MacAccessibilityNode &node, NSRange
     return true;
 }
 
-void refresh_mac_accessibility_elements(MacSurfaceResource &resource) noexcept {
+/* Sets what the element shows from its node; its frame is computed when asked, so it follows the
+ * window. */
+void configure_mac_accessibility_element(NKMacAccessibilityElement *element,
+                                         const MacAccessibilityNode &node) {
+    element.accessibilityElement = YES;
+    element.accessibilityRole = mac_accessibility_role(node.role);
+    element.accessibilityLabel = node.label.empty() ? nil : string(node.label.c_str());
+    element.accessibilityEnabled = (node.states & NK_ACCESSIBILITY_DISABLED) == 0;
+    element.accessibilitySelected = (node.states & NK_ACCESSIBILITY_SELECTED) != 0;
+    element.accessibilityExpanded = (node.states & NK_ACCESSIBILITY_EXPANDED) != 0;
+    element.accessibilityRequired = (node.states & NK_ACCESSIBILITY_REQUIRED) != 0;
+    element.accessibilityProtectedContent = (node.states & NK_ACCESSIBILITY_PASSWORD) != 0;
+    element.accessibilityValueDescription = node.value.empty() ? nil : string(node.value.c_str());
+    // A kept element is configured again, so every property is set, the unspecified case included.
+    if (node.orientation == NK_ACCESSIBILITY_ORIENTATION_HORIZONTAL)
+        element.accessibilityOrientation = NSAccessibilityOrientationHorizontal;
+    else if (node.orientation == NK_ACCESSIBILITY_ORIENTATION_VERTICAL)
+        element.accessibilityOrientation = NSAccessibilityOrientationVertical;
+    else
+        element.accessibilityOrientation = NSAccessibilityOrientationUnknown;
+    if (node.role == NK_ACCESSIBILITY_CHECKBOX || node.role == NK_ACCESSIBILITY_SWITCH)
+        element.accessibilityValue = @((node.states & NK_ACCESSIBILITY_CHECKED) != 0);
+    else if (node.role == NK_ACCESSIBILITY_SLIDER || node.role == NK_ACCESSIBILITY_PROGRESS_BAR)
+        element.accessibilityValue = @(node.numeric_value);
+    else
+        element.accessibilityValue = node.value.empty() ? nil : string(node.value.c_str());
+}
+
+/*
+ * Mirrors what an update changed into the elements: removed nodes drop theirs, added nodes get one,
+ * set nodes reconfigure theirs, and only the parents whose children changed rebuild their child
+ * lists. Without `change`, or when the elements are out of step with the tree (no container
+ * before), every node is mirrored.
+ */
+void mirror_mac_accessibility(MacSurfaceResource &resource,
+                              const MacAccessibilityTree::Change *change) noexcept {
     nk::core::callback_boundary([&] {
-        if (!resource.accessibility_container)
+        auto &elements = resource.accessibility_elements;
+        NKMacAccessibilityContainer *container = resource.accessibility_container;
+        if (!container) {
+            elements.clear();
             return;
-        NSMutableArray<NKMacAccessibilityElement *> *all_elements =
-            [NSMutableArray arrayWithCapacity:resource.accessibility_nodes.size()];
-        NSMutableArray<NKMacAccessibilityElement *> *root_elements = [NSMutableArray array];
-        std::unordered_map<nk_accessibility_node_id, NKMacAccessibilityElement *> elements_by_id;
-        std::function<void(nk_accessibility_node_id)> append_children =
-            [&](nk_accessibility_node_id parent) {
-                std::vector<nk_accessibility_node_id> children;
-                for (const auto &[id, node] : resource.accessibility_nodes)
-                    if (node.parent == parent)
-                        children.push_back(id);
-                std::sort(children.begin(), children.end(), [&](auto lhs, auto rhs) {
-                    const auto left = resource.accessibility_nodes.find(lhs);
-                    const auto right = resource.accessibility_nodes.find(rhs);
-                    if (left == resource.accessibility_nodes.end() ||
-                        right == resource.accessibility_nodes.end())
-                        return lhs < rhs;
-                    return left->second.child_index == right->second.child_index
-                               ? lhs < rhs
-                               : left->second.child_index < right->second.child_index;
-                });
-                for (const auto id : children) {
-                    const auto found = resource.accessibility_nodes.find(id);
-                    if (found == resource.accessibility_nodes.end())
-                        continue;
-                    const auto &node = found->second;
-                    auto element = [[NKMacAccessibilityElement alloc] init];
-                    if (!element)
-                        continue;
-                    element.surface = resource.handle;
-                    element.node = id;
-                    element.nativeContainer = resource.accessibility_container;
-                    element.nativeFrame = mac_accessibility_screen_frame(resource, node.x, node.y,
-                                                                         node.width, node.height);
-                    element.accessibilityElement = YES;
-                    element.accessibilityRole = mac_accessibility_role(node.role);
-                    element.accessibilityLabel =
-                        node.label.empty() ? nil : string(node.label.c_str());
-                    element.accessibilityEnabled = (node.states & NK_ACCESSIBILITY_DISABLED) == 0;
-                    element.accessibilitySelected = (node.states & NK_ACCESSIBILITY_SELECTED) != 0;
-                    element.accessibilityExpanded = (node.states & NK_ACCESSIBILITY_EXPANDED) != 0;
-                    element.accessibilityRequired = (node.states & NK_ACCESSIBILITY_REQUIRED) != 0;
-                    element.accessibilityProtectedContent =
-                        (node.states & NK_ACCESSIBILITY_PASSWORD) != 0;
-                    element.accessibilityValueDescription =
-                        node.value.empty() ? nil : string(node.value.c_str());
-                    if (node.orientation == NK_ACCESSIBILITY_ORIENTATION_HORIZONTAL)
-                        element.accessibilityOrientation = NSAccessibilityOrientationHorizontal;
-                    else if (node.orientation == NK_ACCESSIBILITY_ORIENTATION_VERTICAL)
-                        element.accessibilityOrientation = NSAccessibilityOrientationVertical;
-                    if (node.role == NK_ACCESSIBILITY_CHECKBOX ||
-                        node.role == NK_ACCESSIBILITY_SWITCH)
-                        element.accessibilityValue =
-                            @((node.states & NK_ACCESSIBILITY_CHECKED) != 0);
-                    else if (node.role == NK_ACCESSIBILITY_SLIDER ||
-                             node.role == NK_ACCESSIBILITY_PROGRESS_BAR)
-                        element.accessibilityValue = @(node.numeric_value);
-                    else
-                        element.accessibilityValue =
-                            node.value.empty() ? nil : string(node.value.c_str());
-                    element.accessibilityFrame = element.nativeFrame;
-                    elements_by_id.emplace(id, element);
-                    [all_elements addObject:element];
-                    if (parent == NK_ACCESSIBILITY_ROOT)
-                        [root_elements addObject:element];
-                    append_children(id);
-                }
-            };
-        append_children(NK_ACCESSIBILITY_ROOT);
-        for (const auto &[node_id, node] : resource.accessibility_nodes) {
-            const auto element = elements_by_id.find(node_id);
-            if (element == elements_by_id.end())
-                continue;
-            NSObject *parent = resource.accessibility_container;
-            if (node.parent != NK_ACCESSIBILITY_ROOT) {
-                const auto parent_element = elements_by_id.find(node.parent);
-                if (parent_element != elements_by_id.end())
-                    parent = parent_element->second;
-            }
-            element->second.nativeParent = parent;
-            element->second.accessibilityParent = parent;
-            NSMutableArray<NKMacAccessibilityElement *> *children = [NSMutableArray array];
-            std::vector<nk_accessibility_node_id> child_ids;
-            for (const auto &[child_id, child] : resource.accessibility_nodes)
-                if (child.parent == node_id)
-                    child_ids.push_back(child_id);
-            std::sort(child_ids.begin(), child_ids.end(), [&](auto lhs, auto rhs) {
-                const auto left = resource.accessibility_nodes.find(lhs);
-                const auto right = resource.accessibility_nodes.find(rhs);
-                if (left == resource.accessibility_nodes.end() ||
-                    right == resource.accessibility_nodes.end())
-                    return lhs < rhs;
-                return left->second.child_index == right->second.child_index
-                           ? lhs < rhs
-                           : left->second.child_index < right->second.child_index;
-            });
-            for (const auto child_id : child_ids) {
-                const auto child = elements_by_id.find(child_id);
-                if (child != elements_by_id.end())
-                    [children addObject:child->second];
-            }
-            element->second.nativeChildren = children;
-            element->second.accessibilityChildren = children;
-            NSMutableArray<NKMacAccessibilityElement *> *selected_children = [NSMutableArray array];
-            for (NKMacAccessibilityElement *child in children) {
-                const auto child_node = resource.accessibility_nodes.find(child.node);
-                if (child_node != resource.accessibility_nodes.end() &&
-                    (child_node->second.states & NK_ACCESSIBILITY_SELECTED))
-                    [selected_children addObject:child];
-            }
-            element->second.accessibilitySelectedChildren = selected_children;
         }
-        resource.accessibility_container.elements = root_elements;
-        resource.accessibility_container.allElements = all_elements;
-        resource.accessibility_container.accessibilityChildren = root_elements;
-        NSAccessibilityPostNotification(resource.accessibility_container,
-                                        NSAccessibilityLayoutChangedNotification);
+        MacAccessibilityTree::Change all;
+        const auto kept = change ? elements.size() + change->added.size() : 0;
+        const bool in_step = change && kept >= change->removed.size() &&
+                             kept - change->removed.size() == resource.accessibility.nodes.size();
+        if (!in_step) {
+            elements.clear();
+            all.reordered.push_back(NK_ACCESSIBILITY_ROOT);
+            for (const auto &[id, node] : resource.accessibility.nodes) {
+                all.added.push_back(id);
+                if (!resource.accessibility.children(id).empty())
+                    all.reordered.push_back(id);
+            }
+            change = &all;
+        }
+        for (const auto id : change->removed)
+            elements.erase(id);
+        for (const auto id : change->added) {
+            NKMacAccessibilityElement *element = [[NKMacAccessibilityElement alloc] init];
+            if (!element)
+                continue;
+            element.surface = resource.handle;
+            element.node = id;
+            element.nativeContainer = container;
+            elements[id] = element;
+        }
+        std::unordered_set<nk_accessibility_node_id> selection_parents;
+        for (const auto &ids : {change->added, change->updated})
+            for (const auto id : ids) {
+                const auto element = elements.find(id);
+                const auto node = resource.accessibility.nodes.find(id);
+                if (element == elements.end() || node == resource.accessibility.nodes.end())
+                    continue;
+                configure_mac_accessibility_element(element->second, node->second);
+                selection_parents.insert(node->second.parent);
+            }
+        for (const auto parent : change->reordered) {
+            NSObject *object = container;
+            NKMacAccessibilityElement *parent_element = nil;
+            if (parent != NK_ACCESSIBILITY_ROOT) {
+                const auto found = elements.find(parent);
+                if (found == elements.end())
+                    continue;
+                parent_element = found->second;
+                object = parent_element;
+            }
+            NSMutableArray<NKMacAccessibilityElement *> *children = [NSMutableArray array];
+            for (const auto id : resource.accessibility.children(parent))
+                if (const auto child = elements.find(id); child != elements.end()) {
+                    child->second.nativeParent = object;
+                    child->second.accessibilityParent = object;
+                    [children addObject:child->second];
+                }
+            if (parent_element) {
+                parent_element.nativeChildren = children;
+                parent_element.accessibilityChildren = children;
+            } else {
+                container.elements = children;
+                container.accessibilityChildren = children;
+            }
+            selection_parents.insert(parent);
+        }
+        for (const auto parent : selection_parents) {
+            const auto found = elements.find(parent);
+            if (found == elements.end())
+                continue;
+            NSMutableArray<NKMacAccessibilityElement *> *selected = [NSMutableArray array];
+            for (const auto id : resource.accessibility.children(parent)) {
+                const auto child = elements.find(id);
+                const auto node = resource.accessibility.nodes.find(id);
+                if (child != elements.end() && node != resource.accessibility.nodes.end() &&
+                    (node->second.states & NK_ACCESSIBILITY_SELECTED))
+                    [selected addObject:child->second];
+            }
+            found->second.accessibilitySelectedChildren = selected;
+        }
+        if (!change->added.empty() || !change->removed.empty()) {
+            NSMutableArray<NKMacAccessibilityElement *> *all_elements =
+                [NSMutableArray arrayWithCapacity:elements.size()];
+            for (const auto &[id, element] : elements)
+                [all_elements addObject:element];
+            container.allElements = all_elements;
+        }
+        NSAccessibilityPostNotification(container, NSAccessibilityLayoutChangedNotification);
     });
 }
 
@@ -3301,12 +3290,25 @@ void emit_window_state(MacWindowResource &resource) noexcept {
     return NO;
 }
 
+/* Computed when asked, from the node and where the window is now, so a kept element follows the
+ * window. */
+- (NSRect)accessibilityFrame {
+    auto resource = surface(self.surface);
+    if (!resource)
+        return NSZeroRect;
+    const auto found = resource->accessibility.nodes.find(self.node);
+    if (found == resource->accessibility.nodes.end())
+        return NSZeroRect;
+    const auto &node = found->second;
+    return mac_accessibility_screen_frame(*resource, node.x, node.y, node.width, node.height);
+}
+
 - (id)accessibilityAttributeValue:(NSString *)attribute {
     auto resource = surface(self.surface);
     if (!resource)
         return nil;
-    const auto found = resource->accessibility_nodes.find(self.node);
-    if (found == resource->accessibility_nodes.end())
+    const auto found = resource->accessibility.nodes.find(self.node);
+    if (found == resource->accessibility.nodes.end())
         return nil;
     const auto &node = found->second;
     if ([attribute isEqualToString:NSAccessibilityRoleAttribute])
@@ -3366,8 +3368,8 @@ void emit_window_state(MacWindowResource &resource) noexcept {
     if ([attribute isEqualToString:NSAccessibilitySelectedChildrenAttribute]) {
         NSMutableArray<NKMacAccessibilityElement *> *selected = [NSMutableArray array];
         for (NKMacAccessibilityElement *element in self.nativeChildren) {
-            const auto child = resource->accessibility_nodes.find(element.node);
-            if (child != resource->accessibility_nodes.end() &&
+            const auto child = resource->accessibility.nodes.find(element.node);
+            if (child != resource->accessibility.nodes.end() &&
                 (child->second.states & NK_ACCESSIBILITY_SELECTED))
                 [selected addObject:element];
         }
@@ -3398,8 +3400,8 @@ void emit_window_state(MacWindowResource &resource) noexcept {
     auto resource = surface(self.surface);
     if (!resource)
         return nil;
-    const auto found = resource->accessibility_nodes.find(self.node);
-    if (found == resource->accessibility_nodes.end())
+    const auto found = resource->accessibility.nodes.find(self.node);
+    if (found == resource->accessibility.nodes.end())
         return nil;
     const auto &node = found->second;
     if (![parameter isKindOfClass:[NSValue class]])
@@ -3492,8 +3494,8 @@ void emit_window_state(MacWindowResource &resource) noexcept {
     auto resource = surface(self.surface);
     if (!resource)
         return NO;
-    const auto found = resource->accessibility_nodes.find(self.node);
-    if (found == resource->accessibility_nodes.end())
+    const auto found = resource->accessibility.nodes.find(self.node);
+    if (found == resource->accessibility.nodes.end())
         return NO;
     const auto actions = found->second.actions;
     if ([attribute isEqualToString:NSAccessibilityFocusedAttribute])
@@ -3513,8 +3515,8 @@ void emit_window_state(MacWindowResource &resource) noexcept {
     auto resource = surface(self.surface);
     if (!resource)
         return;
-    const auto found = resource->accessibility_nodes.find(self.node);
-    if (found == resource->accessibility_nodes.end())
+    const auto found = resource->accessibility.nodes.find(self.node);
+    if (found == resource->accessibility.nodes.end())
         return;
     const auto &node = found->second;
     if ([attribute isEqualToString:NSAccessibilityFocusedAttribute] &&
@@ -3553,8 +3555,8 @@ void emit_window_state(MacWindowResource &resource) noexcept {
     auto resource = surface(self.surface);
     if (!resource)
         return @[];
-    const auto found = resource->accessibility_nodes.find(self.node);
-    if (found == resource->accessibility_nodes.end())
+    const auto found = resource->accessibility.nodes.find(self.node);
+    if (found == resource->accessibility.nodes.end())
         return @[];
     const auto actions = found->second.actions;
     NSMutableArray<NSString *> *result = [NSMutableArray array];
@@ -3720,7 +3722,7 @@ void emit_window_state(MacWindowResource &resource) noexcept {
 
 - (id)accessibilityHitTest:(NSPoint)point {
     for (NKMacAccessibilityElement *element in self.allElements) {
-        if (NSPointInRect(point, element.nativeFrame))
+        if (NSPointInRect(point, element.accessibilityFrame))
             return element;
     }
     return self;
@@ -5288,7 +5290,7 @@ nk_result NK_CALL nk_surface_create(nk_handle parent_handle, const nk_surface_op
             if (shared)
                 ++shared->share_dependents;
             resource->accessibility_container.surface = resource->handle;
-            refresh_mac_accessibility_elements(*resource);
+            mirror_mac_accessibility(*resource, nullptr);
             resource->ready = true;
             nk::core::QueuedEvent event;
             event.kind = NK_EVENT_SURFACE_READY;
@@ -5363,7 +5365,10 @@ nk_result NK_CALL nk_surface_set_bounds(nk_handle handle, int32_t x, int32_t y, 
     resource->height = height;
     if (!set_surface_native_bounds(*resource))
         return fail(NK_ERROR_UNKNOWN, "could not resize the Metal child surface");
-    refresh_mac_accessibility_elements(*resource);
+    // Element frames are computed when asked; assistive technology only needs telling they moved.
+    if (resource->accessibility_container)
+        NSAccessibilityPostNotification(resource->accessibility_container,
+                                        NSAccessibilityLayoutChangedNotification);
     return NK_OK;
 }
 
@@ -5378,14 +5383,12 @@ nk_result NK_CALL nk_surface_accessibility_set_node(nk_handle handle,
                 return fail(NK_ERROR_INVALID_HANDLE, "invalid or stale Metal surface handle");
             if (!node)
                 return fail(NK_ERROR_INVALID_ARGUMENT, "macOS accessibility node is missing");
-            MacAccessibilityNode copy;
-            if (!copy_mac_accessibility_node(*node, resource->accessibility_nodes, copy))
+            MacAccessibilityTree::Check check(resource->accessibility);
+            std::vector<MacAccessibilityNode> set_nodes(1);
+            if (!copy_mac_accessibility_node(*node, check, set_nodes[0]))
                 return fail(NK_ERROR_INVALID_ARGUMENT, "invalid macOS accessibility node");
-            if (const auto old = resource->accessibility_nodes.find(node->id);
-                old != resource->accessibility_nodes.end())
-                copy.text_ranges = old->second.text_ranges;
-            resource->accessibility_nodes[node->id] = std::move(copy);
-            refresh_mac_accessibility_elements(*resource);
+            const auto change = resource->accessibility.apply(check.removed(), set_nodes);
+            mirror_mac_accessibility(*resource, &change);
             return NK_OK;
         });
 }
@@ -5400,14 +5403,17 @@ nk_result NK_CALL nk_surface_accessibility_remove_node(nk_handle handle,
             if (!resource)
                 return fail(NK_ERROR_INVALID_HANDLE, "invalid or stale Metal surface handle");
             if (!node ||
-                resource->accessibility_nodes.find(node) == resource->accessibility_nodes.end())
+                resource->accessibility.nodes.find(node) == resource->accessibility.nodes.end())
                 return fail(NK_ERROR_INVALID_ARGUMENT,
                             "invalid or unknown macOS accessibility node");
-            remove_mac_accessibility_descendants(resource->accessibility_nodes, node);
-            if (resource->accessibility_nodes.find(resource->accessibility_focus) ==
-                resource->accessibility_nodes.end())
+            MacAccessibilityTree::Check check(resource->accessibility);
+            check.remove(node);
+            std::vector<MacAccessibilityNode> none;
+            const auto change = resource->accessibility.apply(check.removed(), none);
+            if (resource->accessibility.nodes.find(resource->accessibility_focus) ==
+                resource->accessibility.nodes.end())
                 resource->accessibility_focus = NK_ACCESSIBILITY_ROOT;
-            refresh_mac_accessibility_elements(*resource);
+            mirror_mac_accessibility(*resource, &change);
             return NK_OK;
         });
 }
@@ -5420,9 +5426,9 @@ nk_result NK_CALL nk_surface_accessibility_clear(nk_handle handle) {
             auto resource = surface(handle);
             if (!resource)
                 return fail(NK_ERROR_INVALID_HANDLE, "invalid or stale Metal surface handle");
-            resource->accessibility_nodes.clear();
+            resource->accessibility.clear();
             resource->accessibility_focus = NK_ACCESSIBILITY_ROOT;
-            refresh_mac_accessibility_elements(*resource);
+            mirror_mac_accessibility(*resource, nullptr);
             return NK_OK;
         });
 }
@@ -5437,11 +5443,10 @@ nk_result NK_CALL nk_surface_accessibility_set_focus(nk_handle handle,
             if (!resource)
                 return fail(NK_ERROR_INVALID_HANDLE, "invalid or stale Metal surface handle");
             if (node != NK_ACCESSIBILITY_ROOT &&
-                resource->accessibility_nodes.find(node) == resource->accessibility_nodes.end())
+                resource->accessibility.nodes.find(node) == resource->accessibility.nodes.end())
                 return fail(NK_ERROR_INVALID_ARGUMENT,
                             "cannot focus an unknown macOS accessibility node");
             resource->accessibility_focus = node;
-            refresh_mac_accessibility_elements(*resource);
             if (node == NK_ACCESSIBILITY_ROOT) {
                 NSAccessibilityPostNotification(resource->accessibility_container,
                                                 NSAccessibilityFocusedUIElementChangedNotification);
@@ -5473,36 +5478,33 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
                 (update->removed_node_count && !update->removed_nodes))
                 return fail(NK_ERROR_INVALID_ARGUMENT, "invalid macOS accessibility update");
 
-            auto nodes = resource->accessibility_nodes;
-            for (uint32_t index = 0; index < update->removed_node_count; ++index) {
-                const auto removed = update->removed_nodes[index];
-                if (!removed || nodes.find(removed) == nodes.end())
+            // Checked in full before anything changes, so an invalid update leaves the tree as it
+            // was.
+            MacAccessibilityTree::Check check(resource->accessibility);
+            for (uint32_t index = 0; index < update->removed_node_count; ++index)
+                if (!check.remove(update->removed_nodes[index]))
                     return fail(NK_ERROR_INVALID_ARGUMENT,
                                 "macOS accessibility update removes an unknown node");
-                remove_mac_accessibility_descendants(nodes, removed);
-            }
+            std::vector<MacAccessibilityNode> set_nodes(update->node_count);
             for (uint32_t index = 0; index < update->node_count; ++index) {
                 const auto &node = update->nodes[index];
-                MacAccessibilityNode copy;
-                if (!copy_mac_accessibility_node(node, nodes, copy))
+                if (!copy_mac_accessibility_node(node, check, set_nodes[index]))
                     return fail(NK_ERROR_INVALID_ARGUMENT,
                                 "invalid node in macOS accessibility update");
-                if (const auto old = nodes.find(node.id); old != nodes.end())
-                    copy.text_ranges = old->second.text_ranges;
-                nodes[node.id] = std::move(copy);
+                check.set(node.id, node.parent_id);
             }
             if ((update->flags & NK_ACCESSIBILITY_UPDATE_FOCUS) &&
-                update->focus != NK_ACCESSIBILITY_ROOT && nodes.find(update->focus) == nodes.end())
+                update->focus != NK_ACCESSIBILITY_ROOT && !check.exists(update->focus))
                 return fail(NK_ERROR_INVALID_ARGUMENT,
                             "macOS accessibility update focuses an unknown node");
-            resource->accessibility_nodes = std::move(nodes);
+            const auto change = resource->accessibility.apply(check.removed(), set_nodes);
             if (update->flags & NK_ACCESSIBILITY_UPDATE_FOCUS)
                 resource->accessibility_focus = update->focus;
             else if (resource->accessibility_focus != NK_ACCESSIBILITY_ROOT &&
-                     resource->accessibility_nodes.find(resource->accessibility_focus) ==
-                         resource->accessibility_nodes.end())
+                     resource->accessibility.nodes.find(resource->accessibility_focus) ==
+                         resource->accessibility.nodes.end())
                 resource->accessibility_focus = NK_ACCESSIBILITY_ROOT;
-            refresh_mac_accessibility_elements(*resource);
+            mirror_mac_accessibility(*resource, &change);
             return NK_OK;
         });
 }
@@ -5517,8 +5519,8 @@ nk_result NK_CALL nk_surface_accessibility_set_text_ranges(
             auto resource = surface(handle);
             if (!resource)
                 return fail(NK_ERROR_INVALID_HANDLE, "invalid or stale Metal surface handle");
-            const auto found = resource->accessibility_nodes.find(node);
-            if (!node || found == resource->accessibility_nodes.end() || (range_count && !ranges))
+            const auto found = resource->accessibility.nodes.find(node);
+            if (!node || found == resource->accessibility.nodes.end() || (range_count && !ranges))
                 return fail(NK_ERROR_INVALID_ARGUMENT, "invalid macOS accessibility text ranges");
             std::vector<MacAccessibilityTextRange> copy;
             copy.reserve(range_count);
@@ -5536,7 +5538,6 @@ nk_result NK_CALL nk_surface_accessibility_set_text_ranges(
                 previous = range.end;
             }
             found->second.text_ranges = std::move(copy);
-            refresh_mac_accessibility_elements(*resource);
             return NK_OK;
         });
 }

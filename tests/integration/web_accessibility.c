@@ -84,6 +84,49 @@ int main(void) {
     assert(nk_surface_accessibility_set_text_ranges(surface, 3, &range, 1) == NK_OK);
 
 #ifdef __EMSCRIPTEN__
+    /* Updates patch the DOM in place: an element stays while its node does, and children follow
+       child_index. */
+    // clang-format off
+    assert(EM_ASM_INT({
+        const parent = document.querySelector("[data-nativekit-accessibility-node='1']");
+        const ids = Array.from(parent.children).map(element => element.dataset.nativekitAccessibilityNode).join(",");
+        window.nkAccessibilityButton = document.querySelector("[data-nativekit-accessibility-node='2']");
+        return ids === "2,3" ? 1 : 0;
+    }) == 1);
+    // clang-format on
+    nk_accessibility_node renamed = button;
+    renamed.label = "Go";
+    renamed.child_index = 5;
+    nk_accessibility_update update = {0};
+    update.struct_size = sizeof(update);
+    update.nodes = &renamed;
+    update.node_count = 1;
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    assert(EM_ASM_INT({
+        const button = document.querySelector("[data-nativekit-accessibility-node='2']");
+        const parent = document.querySelector("[data-nativekit-accessibility-node='1']");
+        const ids = Array.from(parent.children).map(element => element.dataset.nativekitAccessibilityNode).join(",");
+        return button === window.nkAccessibilityButton && button.getAttribute("aria-label") === "Go" &&
+               ids === "3,2" ? 1 : 0;
+    }) == 1);
+    // clang-format on
+    const nk_accessibility_node_id removed = 3;
+    update.nodes = NULL;
+    update.node_count = 0;
+    update.removed_nodes = &removed;
+    update.removed_node_count = 1;
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    assert(EM_ASM_INT({
+        return !document.querySelector("[data-nativekit-accessibility-node='3']") &&
+               document.querySelector("[data-nativekit-accessibility-node='2']") === window.nkAccessibilityButton
+                   ? 1 : 0;
+    }) == 1);
+    // clang-format on
+#endif
+
+#ifdef __EMSCRIPTEN__
     EM_ASM({
         const node = document.querySelector("[data-nativekit-accessibility-node='2']");
         if (!node) {

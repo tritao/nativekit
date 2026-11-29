@@ -703,24 +703,12 @@ EM_JS(void, nk_web_set_accessibility_tree,
           } catch (error) {
               return;
           }
-          if (!tree || !Array.isArray(tree.nodes) || tree.nodes.length === 0) {
-              const old = document.getElementById(id);
-              if (old) {
-                  if (old._nkLayout) {
-                      window.removeEventListener("resize", old._nkLayout);
-                      window.removeEventListener("scroll", old._nkLayout, true);
-                  }
-                  if (old._nkResizeObserver)
-                      old._nkResizeObserver.disconnect();
-                  if (old._nkFocusedElement) {
-                      old._nkFocusedElement._nkSuppressFocus = true;
-                      old._nkFocusedElement.blur();
-                      old._nkFocusedElement._nkSuppressFocus = false;
-                  }
-                  old.remove();
-              }
+          // A patch: the nodes new or changed, the ids removed, and the children of each parent whose children
+          // changed, in order; `reset` starts from no nodes. The container keeps every node and element between
+          // patches, so an update costs what it changes. An empty tree is cleared through
+          // nk_web_clear_accessibility_tree.
+          if (!tree || !Array.isArray(tree.nodes))
               return;
-          }
 
           let container = document.getElementById(id);
           if (!container) {
@@ -808,22 +796,40 @@ EM_JS(void, nk_web_set_accessibility_tree,
           };
           const can = (node, name) => node.actions && node.actions.indexOf(name) >= 0;
 
+          const resized = container._nkSurfaceWidth !== width || container._nkSurfaceHeight !== height;
           container._nkSurfaceWidth = width;
           container._nkSurfaceHeight = height;
           container._nkActionIds = actionIds;
           container._nkFocus = focus;
-          const previousElements = container._nkElements || new Map();
-          const elements = new Map();
+          const elements = container._nkElements || new Map();
+          const nodes = container._nkNodes || new Map();
+          if (tree.reset) {
+              for (const element of elements.values())
+                  element.remove();
+              elements.clear();
+              nodes.clear();
+          }
+          for (const removed of tree.removed || []) {
+              const key = String(removed);
+              const element = elements.get(key);
+              if (element)
+                  element.remove();
+              elements.delete(key);
+              nodes.delete(key);
+          }
+          const replaced = [];
           for (const node of tree.nodes) {
               const key = String(node.id);
               const tagName = node.role === "text_field"
                                   ? (node.multiline ? "textarea" : "input")
                             : node.role === "button" ? "button" : "div";
-              let element = previousElements.get(key);
+              let element = elements.get(key);
               if (!element || element._nkRole !== node.role ||
                   element.tagName.toLowerCase() !== tagName) {
-                  if (element)
+                  if (element) {
                       element.remove();
+                      replaced.push(key);
+                  }
                   element = document.createElement(tagName);
                   element._nkRole = node.role;
               }
@@ -1035,18 +1041,37 @@ EM_JS(void, nk_web_set_accessibility_tree,
                   element._nkListenersAttached = true;
               }
               elements.set(key, element);
+              nodes.set(key, node);
           }
-          for (const [key, element] of previousElements)
-              if (!elements.has(key))
-                  element.remove();
-          for (const node of tree.nodes) {
-              const element = elements.get(String(node.id));
-              const parent = node.parent === 0 ? container : elements.get(String(node.parent));
-              (parent || container).appendChild(element);
+          const place = (parent, ids) => {
+              const host = parent === 0 ? container : elements.get(String(parent));
+              if (!host)
+                  return;
+              for (const child of ids) {
+                  const element = elements.get(String(child));
+                  if (element)
+                      host.appendChild(element);
+              }
+          };
+          for (const [parent, ids] of tree.order || [])
+              place(parent, ids);
+          // An element made again for another role left its place and took its children with it.
+          const childrenOf = parent => [...nodes.values()]
+                                           .filter(node => node.parent === parent)
+                                           .sort((a, b) => a.index - b.index || a.id - b.id)
+                                           .map(node => node.id);
+          for (const key of replaced) {
+              const node = nodes.get(key);
+              if (!node)
+                  continue;
+              if (!elements.get(key).isConnected)
+                  place(node.parent, childrenOf(node.parent));
+              place(node.id, childrenOf(node.id));
           }
           container._nkElements = elements;
+          container._nkNodes = nodes;
 
-          const layout = () => {
+          const position = placed => {
               const rect = canvas.getBoundingClientRect();
               container.style.left = rect.left + "px";
               container.style.top = rect.top + "px";
@@ -1054,7 +1079,7 @@ EM_JS(void, nk_web_set_accessibility_tree,
               container.style.height = rect.height + "px";
               const scaleX = width > 0 ? rect.width / width : 1;
               const scaleY = height > 0 ? rect.height / height : 1;
-              for (const node of tree.nodes) {
+              for (const node of placed) {
                   const element = elements.get(String(node.id));
                   if (!element)
                       continue;
@@ -1064,6 +1089,7 @@ EM_JS(void, nk_web_set_accessibility_tree,
                   element.style.height = Math.max(0, node.height * scaleY) + "px";
               }
           };
+          const layout = () => position(nodes.values());
           if (container._nkLayout) {
               window.removeEventListener("resize", container._nkLayout);
               window.removeEventListener("scroll", container._nkLayout, true);
@@ -1078,7 +1104,10 @@ EM_JS(void, nk_web_set_accessibility_tree,
               container._nkResizeObserver.observe(canvas);
           }
           container.style.display = visible ? "" : "none";
-          layout();
+          if (tree.reset || resized)
+              layout();
+          else
+              position(tree.nodes);
           const focusElement = elements.get(String(focus));
           const previousFocus = container._nkFocusedElement;
           if (previousFocus && previousFocus !== focusElement) {

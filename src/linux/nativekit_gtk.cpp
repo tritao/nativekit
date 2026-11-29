@@ -14,6 +14,7 @@
 #include "nativekit_window.h"
 #include "linux/nativekit_gtk_menu.hpp"
 
+#include "core/accessibility_tree.hpp"
 #include "core/boundary.hpp"
 #include "core/error.hpp"
 #include "core/frame_request.hpp"
@@ -57,6 +58,7 @@
 #include <string_view>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -250,6 +252,11 @@ struct GtkAccessibilityNode {
 
 constexpr const char *k_accessibility_resource_data = "nativekit-surface-resource";
 
+struct NkAccessibilityElement;
+void release_gtk_accessibility_elements(
+    GtkWidget *widget,
+    std::unordered_map<nk_accessibility_node_id, NkAccessibilityElement *> &elements);
+
 struct GtkSurfaceResource final : nk::core::Resource {
     GtkWidget *widget = nullptr;
     nk_handle handle = NK_INVALID_HANDLE;
@@ -275,10 +282,14 @@ struct GtkSurfaceResource final : nk::core::Resource {
        real size, or at creation for a hidden surface, which GTK never allocates. */
     bool ready_queued = false;
     std::shared_ptr<GtkSurfaceResource> shared_surface;
-    std::unordered_map<nk_accessibility_node_id, GtkAccessibilityNode> accessibility_nodes;
+    nk::core::AccessibilityTree<GtkAccessibilityNode> accessibility;
+    /* The ATK object of each node, kept while the node is, so an update touches only what changed
+       and assistive technology keeps the objects it holds. Each entry owns a reference. */
+    std::unordered_map<nk_accessibility_node_id, NkAccessibilityElement *> accessibility_elements;
     nk_accessibility_node_id accessibility_focus = NK_ACCESSIBILITY_ROOT;
 
     ~GtkSurfaceResource() override {
+        release_gtk_accessibility_elements(widget, accessibility_elements);
         if (frame_tick_widget && frame_tick)
             gtk_widget_remove_tick_callback(frame_tick_widget, frame_tick);
         frame_tick = 0;
@@ -326,7 +337,6 @@ static void gtk_accessibility_action_init(AtkActionIface *iface);
 static void gtk_accessibility_component_init(AtkComponentIface *iface);
 static void gtk_accessibility_text_init(AtkTextIface *iface);
 static void gtk_accessibility_value_init(AtkValueIface *iface);
-static void refresh_gtk_accessibility(GtkSurfaceResource &resource);
 
 G_DEFINE_TYPE(NkAccessibilityRoot, nk_accessibility_root, ATK_TYPE_OBJECT)
 G_DEFINE_TYPE_WITH_CODE(NkAccessibilityElement, nk_accessibility_element, ATK_TYPE_OBJECT,
@@ -353,8 +363,8 @@ const GtkAccessibilityNode *accessibility_node(const NkAccessibilityElement *ele
     const auto *resource = accessibility_resource(element ? element->root : nullptr);
     if (!resource)
         return nullptr;
-    const auto found = resource->accessibility_nodes.find(element->id);
-    return found == resource->accessibility_nodes.end() ? nullptr : &found->second;
+    const auto found = resource->accessibility.nodes.find(element->id);
+    return found == resource->accessibility.nodes.end() ? nullptr : &found->second;
 }
 
 AtkRole gtk_accessibility_role(nk_accessibility_role role) {
@@ -535,9 +545,9 @@ nk_result emit_gtk_accessibility_action(
         auto *resource = accessibility_resource(root);
         if (!resource)
             return NK_ERROR_INVALID_HANDLE;
-        const auto found = resource->accessibility_nodes.find(node);
+        const auto found = resource->accessibility.nodes.find(node);
         const auto required = gtk_accessibility_action_bit(action);
-        if (found == resource->accessibility_nodes.end() || !required ||
+        if (found == resource->accessibility.nodes.end() || !required ||
             !(found->second.actions & required))
             return NK_ERROR_UNSUPPORTED;
         if (action == NK_ACCESSIBILITY_ACTION_FOCUS)
@@ -1290,51 +1300,137 @@ void gtk_accessibility_value_init(AtkValueIface *iface) {
     iface->set_value = gtk_accessibility_value_set;
 }
 
-void refresh_gtk_accessibility(GtkSurfaceResource &resource) {
-    if (!resource.widget)
-        return;
-    auto *root =
-        reinterpret_cast<NkAccessibilityRoot *>(gtk_widget_get_accessible(resource.widget));
-    if (!root || !root->children)
-        return;
-    g_ptr_array_set_size(root->children, 0);
-    std::function<void(AtkObject *, GPtrArray *, nk_accessibility_node_id)> append_children =
-        [&](AtkObject *parent, GPtrArray *children, nk_accessibility_node_id parent_id) {
-            std::vector<nk_accessibility_node_id> ids;
-            for (const auto &[id, node] : resource.accessibility_nodes)
-                if (node.parent == parent_id)
-                    ids.push_back(id);
-            std::sort(ids.begin(), ids.end(), [&](auto left, auto right) {
-                const auto a = resource.accessibility_nodes.find(left);
-                const auto b = resource.accessibility_nodes.find(right);
-                if (a == resource.accessibility_nodes.end() ||
-                    b == resource.accessibility_nodes.end())
-                    return left < right;
-                return a->second.child_index == b->second.child_index
-                           ? left < right
-                           : a->second.child_index < b->second.child_index;
-            });
-            for (const auto id : ids) {
-                auto *element = static_cast<NkAccessibilityElement *>(
-                    g_object_new(nk_accessibility_element_get_type(), nullptr));
-                if (!element)
-                    continue;
-                element->root = root;
-                element->id = id;
-                atk_object_initialize(ATK_OBJECT(element), resource.widget);
-                atk_object_set_parent(ATK_OBJECT(element), parent);
-                g_ptr_array_add(children, element);
-                append_children(ATK_OBJECT(element), element->children, id);
-            }
-        };
-    append_children(ATK_OBJECT(root), root->children, NK_ACCESSIBILITY_ROOT);
-    g_signal_emit_by_name(root, "children-changed", 0u, nullptr);
+void release_gtk_accessibility_elements(
+    GtkWidget *widget,
+    std::unordered_map<nk_accessibility_node_id, NkAccessibilityElement *> &elements) {
+    // A child references its parent (atk_object_set_parent) and a parent its children: clearing the
+    // child arrays breaks those cycles, so the objects go when nothing else holds them.
+    if (auto *root = widget ? static_cast<NkAccessibilityRoot *>(g_object_get_data(
+                                  G_OBJECT(widget), "nativekit-accessibility-root"))
+                            : nullptr;
+        root && root->children)
+        g_ptr_array_set_size(root->children, 0);
+    for (auto &[id, element] : elements) {
+        if (element->children)
+            g_ptr_array_set_size(element->children, 0);
+        g_object_unref(element);
+    }
+    elements.clear();
 }
 
-bool copy_gtk_accessibility_node(
-    const nk_accessibility_node &node,
-    const std::unordered_map<nk_accessibility_node_id, GtkAccessibilityNode> &nodes,
-    GtkAccessibilityNode &copy) {
+NkAccessibilityRoot *gtk_accessibility_root(GtkSurfaceResource &resource) {
+    return resource.widget
+               ? reinterpret_cast<NkAccessibilityRoot *>(gtk_widget_get_accessible(resource.widget))
+               : nullptr;
+}
+
+using GtkAccessibilityTree = nk::core::AccessibilityTree<GtkAccessibilityNode>;
+
+void notify_gtk_accessibility_states(AtkObject *object, AtkStateSet *before, AtkStateSet *after) {
+    for (int state = ATK_STATE_INVALID + 1; state < ATK_STATE_LAST_DEFINED; ++state) {
+        const auto type = static_cast<AtkStateType>(state);
+        const bool now = atk_state_set_contains_state(after, type);
+        if (atk_state_set_contains_state(before, type) != now)
+            atk_object_notify_state_change(object, type, now);
+    }
+}
+
+/* Applies a checked update and mirrors what it changed into the ATK objects: only the parents whose
+   children changed have their ATK children rebuilt and announced, and only the nodes set that were
+   already shown announce changes. */
+void apply_gtk_accessibility(GtkSurfaceResource &resource,
+                             const std::unordered_set<nk_accessibility_node_id> &removed,
+                             std::vector<GtkAccessibilityNode> &set_nodes) {
+    auto *root = gtk_accessibility_root(resource);
+    auto &elements = resource.accessibility_elements;
+    struct Before {
+        NkAccessibilityElement *element;
+        AtkStateSet *states;
+        std::string label;
+    };
+    std::unordered_map<nk_accessibility_node_id, Before> before;
+    for (const auto &node : set_nodes)
+        if (const auto element = elements.find(node.id);
+            element != elements.end() && !removed.count(node.id) && !before.count(node.id))
+            before.emplace(node.id, Before{element->second,
+                                           atk_object_ref_state_set(ATK_OBJECT(element->second)),
+                                           resource.accessibility.nodes.at(node.id).label});
+    const auto change = resource.accessibility.apply(removed, set_nodes);
+    for (const auto id : change.removed)
+        if (const auto element = elements.find(id); element != elements.end()) {
+            g_ptr_array_set_size(element->second->children, 0);
+            g_object_unref(element->second);
+            elements.erase(element);
+        }
+    if (root)
+        for (const auto id : change.added) {
+            if (elements.count(id))
+                continue;
+            auto *element = static_cast<NkAccessibilityElement *>(
+                g_object_new(nk_accessibility_element_get_type(), nullptr));
+            if (!element)
+                continue;
+            element->root = root;
+            element->id = id;
+            atk_object_initialize(ATK_OBJECT(element), resource.widget);
+            elements.emplace(id, element);
+        }
+    for (const auto parent : change.reordered) {
+        AtkObject *object = nullptr;
+        GPtrArray *array = nullptr;
+        if (parent == NK_ACCESSIBILITY_ROOT) {
+            object = root ? ATK_OBJECT(root) : nullptr;
+            array = root ? root->children : nullptr;
+        } else if (const auto element = elements.find(parent); element != elements.end()) {
+            object = ATK_OBJECT(element->second);
+            array = element->second->children;
+        }
+        if (!object || !array)
+            continue;
+        g_ptr_array_set_size(array, 0);
+        for (const auto id : resource.accessibility.children(parent))
+            if (const auto child = elements.find(id); child != elements.end()) {
+                g_ptr_array_add(array, g_object_ref(child->second));
+                atk_object_set_parent(ATK_OBJECT(child->second), object);
+            }
+        g_signal_emit_by_name(object, "children-changed", 0u, nullptr);
+    }
+    for (auto &[id, was] : before) {
+        AtkObject *object = ATK_OBJECT(was.element);
+        if (resource.accessibility.nodes.at(id).label != was.label)
+            g_object_notify(G_OBJECT(object), "accessible-name");
+        AtkStateSet *after = atk_object_ref_state_set(object);
+        notify_gtk_accessibility_states(object, was.states, after);
+        g_signal_emit_by_name(object, "visible-data-changed");
+        g_object_unref(after);
+        g_object_unref(was.states);
+    }
+}
+
+void clear_gtk_accessibility(GtkSurfaceResource &resource) {
+    auto *root = gtk_accessibility_root(resource);
+    release_gtk_accessibility_elements(resource.widget, resource.accessibility_elements);
+    resource.accessibility.clear();
+    if (root && root->children) {
+        g_ptr_array_set_size(root->children, 0);
+        g_signal_emit_by_name(root, "children-changed", 0u, nullptr);
+    }
+}
+
+void set_gtk_accessibility_focus(GtkSurfaceResource &resource, nk_accessibility_node_id focus) {
+    const auto previous = resource.accessibility_focus;
+    if (previous == focus)
+        return;
+    resource.accessibility_focus = focus;
+    for (const auto [id, now] : {std::pair{previous, false}, std::pair{focus, true}})
+        if (const auto element = resource.accessibility_elements.find(id);
+            element != resource.accessibility_elements.end())
+            atk_object_notify_state_change(ATK_OBJECT(element->second), ATK_STATE_FOCUSED, now);
+}
+
+bool copy_gtk_accessibility_node(const nk_accessibility_node &node,
+                                 const GtkAccessibilityTree::Check &check,
+                                 GtkAccessibilityNode &copy) {
     const char *value = node.value ? node.value : "";
     if (node.struct_size < sizeof(node) || node.id == NK_ACCESSIBILITY_ROOT ||
         node.role > NK_ACCESSIBILITY_ALERT ||
@@ -1375,17 +1471,8 @@ bool copy_gtk_accessibility_node(
                                  node.selection_start >= node.text_start &&
                                  node.selection_end <= text_end;
     if (text_end > node.document_length || (!no_selection && !valid_selection) ||
-        (node.parent_id != NK_ACCESSIBILITY_ROOT && nodes.find(node.parent_id) == nodes.end()))
+        !check.may_attach(node.id, node.parent_id))
         return false;
-    auto ancestor = node.parent_id;
-    for (std::size_t depth = 0; ancestor != NK_ACCESSIBILITY_ROOT; ++depth) {
-        if (ancestor == node.id || depth > nodes.size())
-            return false;
-        const auto parent = nodes.find(ancestor);
-        if (parent == nodes.end())
-            break;
-        ancestor = parent->second.parent;
-    }
     copy.id = node.id;
     copy.parent = node.parent_id;
     copy.child_index = node.child_index;
@@ -1416,18 +1503,6 @@ bool copy_gtk_accessibility_node(
     copy.hierarchy_level = node.hierarchy_level;
     copy.orientation = node.orientation;
     return true;
-}
-
-void remove_gtk_accessibility_descendants(
-    std::unordered_map<nk_accessibility_node_id, GtkAccessibilityNode> &nodes,
-    nk_accessibility_node_id node) {
-    std::vector<nk_accessibility_node_id> pending{node};
-    for (std::size_t index = 0; index < pending.size(); ++index)
-        for (const auto &[id, value] : nodes)
-            if (value.parent == pending[index])
-                pending.push_back(id);
-    for (const auto id : pending)
-        nodes.erase(id);
 }
 
 struct GtkWebViewResource final : nk::core::Resource {
@@ -5306,14 +5381,11 @@ nk_result NK_CALL nk_surface_accessibility_set_node(nk_handle handle,
                 return invalid_handle("graphics surface");
             if (!node)
                 return fail(NK_ERROR_INVALID_ARGUMENT, "Linux accessibility node is missing");
-            GtkAccessibilityNode copy;
-            if (!copy_gtk_accessibility_node(*node, resource->accessibility_nodes, copy))
+            GtkAccessibilityTree::Check check(resource->accessibility);
+            std::vector<GtkAccessibilityNode> set_nodes(1);
+            if (!copy_gtk_accessibility_node(*node, check, set_nodes[0]))
                 return fail(NK_ERROR_INVALID_ARGUMENT, "invalid Linux accessibility node");
-            if (const auto old = resource->accessibility_nodes.find(node->id);
-                old != resource->accessibility_nodes.end())
-                copy.text_ranges = old->second.text_ranges;
-            resource->accessibility_nodes[node->id] = std::move(copy);
-            refresh_gtk_accessibility(*resource);
+            apply_gtk_accessibility(*resource, check.removed(), set_nodes);
             return NK_OK;
         });
 }
@@ -5328,14 +5400,16 @@ nk_result NK_CALL nk_surface_accessibility_remove_node(nk_handle handle,
             if (!resource)
                 return invalid_handle("graphics surface");
             if (!node ||
-                resource->accessibility_nodes.find(node) == resource->accessibility_nodes.end())
+                resource->accessibility.nodes.find(node) == resource->accessibility.nodes.end())
                 return fail(NK_ERROR_INVALID_ARGUMENT,
                             "invalid or unknown Linux accessibility node");
-            remove_gtk_accessibility_descendants(resource->accessibility_nodes, node);
-            if (resource->accessibility_nodes.find(resource->accessibility_focus) ==
-                resource->accessibility_nodes.end())
-                resource->accessibility_focus = NK_ACCESSIBILITY_ROOT;
-            refresh_gtk_accessibility(*resource);
+            GtkAccessibilityTree::Check check(resource->accessibility);
+            check.remove(node);
+            std::vector<GtkAccessibilityNode> none;
+            apply_gtk_accessibility(*resource, check.removed(), none);
+            if (resource->accessibility.nodes.find(resource->accessibility_focus) ==
+                resource->accessibility.nodes.end())
+                set_gtk_accessibility_focus(*resource, NK_ACCESSIBILITY_ROOT);
             return NK_OK;
         });
 }
@@ -5348,9 +5422,8 @@ nk_result NK_CALL nk_surface_accessibility_clear(nk_handle handle) {
                                          auto resource = surface(handle);
                                          if (!resource)
                                              return invalid_handle("graphics surface");
-                                         resource->accessibility_nodes.clear();
+                                         clear_gtk_accessibility(*resource);
                                          resource->accessibility_focus = NK_ACCESSIBILITY_ROOT;
-                                         refresh_gtk_accessibility(*resource);
                                          return NK_OK;
                                      });
 }
@@ -5365,11 +5438,10 @@ nk_result NK_CALL nk_surface_accessibility_set_focus(nk_handle handle,
             if (!resource)
                 return invalid_handle("graphics surface");
             if (node != NK_ACCESSIBILITY_ROOT &&
-                resource->accessibility_nodes.find(node) == resource->accessibility_nodes.end())
+                resource->accessibility.nodes.find(node) == resource->accessibility.nodes.end())
                 return fail(NK_ERROR_INVALID_ARGUMENT,
                             "cannot focus an unknown Linux accessibility node");
-            resource->accessibility_focus = node;
-            refresh_gtk_accessibility(*resource);
+            set_gtk_accessibility_focus(*resource, node);
             return NK_OK;
         });
 }
@@ -5388,18 +5460,19 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
                 (update->node_count && !update->nodes) ||
                 (update->removed_node_count && !update->removed_nodes))
                 return fail(NK_ERROR_INVALID_ARGUMENT, "invalid Linux accessibility update");
-            auto nodes = resource->accessibility_nodes;
-            for (uint32_t index = 0; index < update->removed_node_count; ++index) {
-                const auto removed = update->removed_nodes[index];
-                if (!removed || nodes.find(removed) == nodes.end())
+            // Checked in full before anything changes, so an invalid update leaves the tree as it
+            // was.
+            GtkAccessibilityTree::Check check(resource->accessibility);
+            for (uint32_t index = 0; index < update->removed_node_count; ++index)
+                if (!check.remove(update->removed_nodes[index]))
                     return fail(NK_ERROR_INVALID_ARGUMENT,
                                 "Linux accessibility update removes an unknown node");
-                remove_gtk_accessibility_descendants(nodes, removed);
-            }
+            std::vector<GtkAccessibilityNode> set_nodes;
+            set_nodes.reserve(update->node_count);
             for (uint32_t index = 0; index < update->node_count; ++index) {
                 const auto &node = update->nodes[index];
                 GtkAccessibilityNode copy;
-                if (!copy_gtk_accessibility_node(node, nodes, copy)) {
+                if (!copy_gtk_accessibility_node(node, check, copy)) {
                     const char *value = node.value ? node.value : "";
                     const bool valid_value = g_utf8_validate(value, -1, nullptr);
                     const uint64_t text_end =
@@ -5422,28 +5495,26 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
                                node.selection_end > text_end)))
                         reason = "selection is outside the text range";
                     else if (node.parent_id != NK_ACCESSIBILITY_ROOT &&
-                             nodes.find(node.parent_id) == nodes.end())
+                             !check.exists(node.parent_id))
                         reason = "parent " + std::to_string(node.parent_id) + " is unknown";
                     return fail(NK_ERROR_INVALID_ARGUMENT,
                                 "invalid Linux accessibility node " + std::to_string(node.id) +
                                     " at update index " + std::to_string(index) + ": " + reason);
                 }
-                if (const auto old = nodes.find(node.id); old != nodes.end())
-                    copy.text_ranges = old->second.text_ranges;
-                nodes[node.id] = std::move(copy);
+                check.set(node.id, node.parent_id);
+                set_nodes.push_back(std::move(copy));
             }
             if ((update->flags & NK_ACCESSIBILITY_UPDATE_FOCUS) &&
-                update->focus != NK_ACCESSIBILITY_ROOT && nodes.find(update->focus) == nodes.end())
+                update->focus != NK_ACCESSIBILITY_ROOT && !check.exists(update->focus))
                 return fail(NK_ERROR_INVALID_ARGUMENT,
                             "Linux accessibility update focuses an unknown node");
-            resource->accessibility_nodes = std::move(nodes);
+            apply_gtk_accessibility(*resource, check.removed(), set_nodes);
             if (update->flags & NK_ACCESSIBILITY_UPDATE_FOCUS)
-                resource->accessibility_focus = update->focus;
+                set_gtk_accessibility_focus(*resource, update->focus);
             else if (resource->accessibility_focus != NK_ACCESSIBILITY_ROOT &&
-                     resource->accessibility_nodes.find(resource->accessibility_focus) ==
-                         resource->accessibility_nodes.end())
-                resource->accessibility_focus = NK_ACCESSIBILITY_ROOT;
-            refresh_gtk_accessibility(*resource);
+                     resource->accessibility.nodes.find(resource->accessibility_focus) ==
+                         resource->accessibility.nodes.end())
+                set_gtk_accessibility_focus(*resource, NK_ACCESSIBILITY_ROOT);
             return NK_OK;
         });
 }
@@ -5458,8 +5529,8 @@ nk_result NK_CALL nk_surface_accessibility_set_text_ranges(
             auto resource = surface(handle);
             if (!resource)
                 return invalid_handle("graphics surface");
-            const auto found = resource->accessibility_nodes.find(node);
-            if (!node || found == resource->accessibility_nodes.end() || (range_count && !ranges))
+            const auto found = resource->accessibility.nodes.find(node);
+            if (!node || found == resource->accessibility.nodes.end() || (range_count && !ranges))
                 return fail(NK_ERROR_INVALID_ARGUMENT, "invalid Linux accessibility text ranges");
             std::vector<GtkAccessibilityTextRange> copy;
             copy.reserve(range_count);
@@ -5477,7 +5548,6 @@ nk_result NK_CALL nk_surface_accessibility_set_text_ranges(
                 previous = range.end;
             }
             found->second.text_ranges = std::move(copy);
-            refresh_gtk_accessibility(*resource);
             return NK_OK;
         });
 }

@@ -12,6 +12,7 @@
 #include "nativekit_sensor.h"
 #include "nativekit_window.h"
 
+#include "core/accessibility_tree.hpp"
 #include "core/boundary.hpp"
 #include "core/error.hpp"
 #include "core/frame_request.hpp"
@@ -42,6 +43,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <initializer_list>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -98,6 +100,8 @@ struct WebAccessibilityNode {
     nk_accessibility_orientation orientation = NK_ACCESSIBILITY_ORIENTATION_UNSPECIFIED;
     std::vector<WebAccessibilityTextRange> text_ranges;
 };
+
+using WebAccessibilityTree = nk::core::AccessibilityTree<WebAccessibilityNode>;
 
 struct WebGLContextResource {
     EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = 0;
@@ -174,7 +178,10 @@ struct WebSurfaceResource final : nk::core::Resource {
     std::vector<nk_text_input_rect> text_input_composition_rects;
     std::vector<nk_text_input_range_rect> text_input_selection_range_rects;
     std::vector<nk_text_input_range_rect> text_input_composition_range_rects;
-    std::unordered_map<nk_accessibility_node_id, WebAccessibilityNode> accessibility_nodes;
+    WebAccessibilityTree accessibility;
+    /* Whether the JavaScript host holds the tree, so a patch suffices; it does not before the first
+       one or after an empty tree cleared it. */
+    bool accessibility_shown = false;
     nk_accessibility_node_id accessibility_focus = NK_ACCESSIBILITY_ROOT;
 
     EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context() const noexcept {
@@ -472,10 +479,9 @@ constexpr nk_accessibility_actions web_accessibility_actions =
     NK_ACCESSIBILITY_CAN_DISMISS | NK_ACCESSIBILITY_CAN_SHOW_CONTEXT_MENU |
     NK_ACCESSIBILITY_CAN_SCROLL_INTO_VIEW;
 
-bool copy_web_accessibility_node(
-    const nk_accessibility_node &node,
-    const std::unordered_map<nk_accessibility_node_id, WebAccessibilityNode> &nodes,
-    WebAccessibilityNode &copy) {
+bool copy_web_accessibility_node(const nk_accessibility_node &node,
+                                 const WebAccessibilityTree::Check &check,
+                                 WebAccessibilityNode &copy) {
     const auto invalid_node = [](const char *message) {
         nk::core::set_error(message);
         return false;
@@ -521,18 +527,10 @@ bool copy_web_accessibility_node(
         return invalid_node("Web accessibility node value exceeds its document length");
     if (!no_selection && !valid_selection)
         return invalid_node("Web accessibility node selection is invalid");
-    if (node.parent_id != NK_ACCESSIBILITY_ROOT && nodes.find(node.parent_id) == nodes.end())
+    if (node.parent_id != NK_ACCESSIBILITY_ROOT && !check.exists(node.parent_id))
         return invalid_node("Web accessibility node parent is missing");
-
-    auto ancestor = node.parent_id;
-    for (std::size_t depth = 0; ancestor != NK_ACCESSIBILITY_ROOT; ++depth) {
-        if (ancestor == node.id || depth > nodes.size())
-            return invalid_node("Web accessibility node contains an ancestor cycle");
-        const auto parent = nodes.find(ancestor);
-        if (parent == nodes.end())
-            return invalid_node("Web accessibility node ancestor is missing");
-        ancestor = parent->second.parent;
-    }
+    if (!check.may_attach(node.id, node.parent_id))
+        return invalid_node("Web accessibility node contains an ancestor cycle");
 
     copy.id = node.id;
     copy.parent = node.parent_id;
@@ -564,19 +562,6 @@ bool copy_web_accessibility_node(
     copy.hierarchy_level = node.hierarchy_level;
     copy.orientation = node.orientation;
     return true;
-}
-
-void remove_web_accessibility_descendants(
-    std::unordered_map<nk_accessibility_node_id, WebAccessibilityNode> &nodes,
-    nk_accessibility_node_id node) {
-    std::vector<nk_accessibility_node_id> pending{node};
-    for (std::size_t index = 0; index < pending.size(); ++index) {
-        for (const auto &[candidate, value] : nodes)
-            if (value.parent == pending[index])
-                pending.push_back(candidate);
-    }
-    for (const auto id : pending)
-        nodes.erase(id);
 }
 
 struct WebAccessibilityActionSpec {
@@ -865,16 +850,56 @@ void append_json_node(std::string &json, const WebAccessibilityNode &node,
     json += "]}";
 }
 
-void refresh_web_accessibility(WebSurfaceResource &surface);
+void publish_web_accessibility(WebSurfaceResource &surface,
+                               const WebAccessibilityTree::Change *change,
+                               std::initializer_list<nk_accessibility_node_id> also);
 
-void refresh_web_accessibility(WebSurfaceResource &surface) {
-    std::vector<const WebAccessibilityNode *> nodes;
-    nodes.reserve(surface.accessibility_nodes.size());
-    for (const auto &[id, node] : surface.accessibility_nodes)
-        nodes.push_back(&node);
-    std::sort(nodes.begin(), nodes.end(),
-              [](const auto *left, const auto *right) { return left->id < right->id; });
-
+/*
+ * Sends the JavaScript host what changed: the nodes `change` added or set, the nodes in `also`
+ * (whose rendering depends on more than their own record, as focus), the ids it removed and the
+ * children of the parents it reordered; every node when the host holds none yet. An empty tree is
+ * cleared.
+ */
+void publish_web_accessibility(WebSurfaceResource &surface,
+                               const WebAccessibilityTree::Change *change,
+                               std::initializer_list<nk_accessibility_node_id> also) {
+    const auto &tree = surface.accessibility;
+    if (tree.nodes.empty()) {
+        if (surface.accessibility_shown)
+            nk::web::clear_accessibility_tree(surface.handle);
+        surface.accessibility_shown = false;
+        return;
+    }
+    auto window = get_window(surface.parent);
+    if (!window)
+        return;
+    const bool reset = !surface.accessibility_shown;
+    std::vector<nk_accessibility_node_id> ids;
+    std::vector<nk_accessibility_node_id> parents;
+    if (reset) {
+        ids.reserve(tree.nodes.size());
+        parents.push_back(NK_ACCESSIBILITY_ROOT);
+        for (const auto &[id, node] : tree.nodes) {
+            ids.push_back(id);
+            if (!tree.children(id).empty())
+                parents.push_back(id);
+        }
+    } else {
+        std::unordered_set<nk_accessibility_node_id> seen;
+        const auto add = [&](nk_accessibility_node_id id) {
+            if (tree.nodes.count(id) && seen.insert(id).second)
+                ids.push_back(id);
+        };
+        if (change) {
+            for (const auto id : change->added)
+                add(id);
+            for (const auto id : change->updated)
+                add(id);
+            parents = change->reordered;
+        }
+        for (const auto id : also)
+            add(id);
+    }
     std::string json = "{\"actions\":{";
     for (std::size_t index = 0;
          index < sizeof(web_accessibility_action_specs) / sizeof(web_accessibility_action_specs[0]);
@@ -886,19 +911,40 @@ void refresh_web_accessibility(WebSurfaceResource &surface) {
         json += "\":";
         json += std::to_string(web_accessibility_action_specs[index].action);
     }
-    json += "},\"nodes\":[";
-    for (std::size_t index = 0; index < nodes.size(); ++index) {
+    json += "}";
+    json += reset ? ",\"reset\":true" : ",\"reset\":false";
+    json += ",\"nodes\":[";
+    for (std::size_t index = 0; index < ids.size(); ++index) {
         if (index)
             json.push_back(',');
-        append_json_node(json, *nodes[index], surface.accessibility_focus);
+        append_json_node(json, tree.nodes.at(ids[index]), surface.accessibility_focus);
+    }
+    json += "],\"removed\":[";
+    if (!reset && change)
+        for (std::size_t index = 0; index < change->removed.size(); ++index) {
+            if (index)
+                json.push_back(',');
+            json += std::to_string(change->removed[index]);
+        }
+    json += "],\"order\":[";
+    for (std::size_t index = 0; index < parents.size(); ++index) {
+        if (index)
+            json.push_back(',');
+        json += "[" + std::to_string(parents[index]) + ",[";
+        const auto &children = tree.children(parents[index]);
+        for (std::size_t child = 0; child < children.size(); ++child) {
+            if (child)
+                json.push_back(',');
+            json += std::to_string(children[child]);
+        }
+        json += "]]";
     }
     json += "]}";
-    auto window = get_window(surface.parent);
-    const bool visible = surface.visible && window && window->visible;
-    if (window)
-        nk::web::set_accessibility_tree(window->selector.c_str(), window->handle, surface.handle,
-                                        surface.width, surface.height, visible,
-                                        surface.accessibility_focus, json.c_str());
+    const bool visible = surface.visible && window->visible;
+    nk::web::set_accessibility_tree(window->selector.c_str(), window->handle, surface.handle,
+                                    surface.width, surface.height, visible,
+                                    surface.accessibility_focus, json.c_str());
+    surface.accessibility_shown = true;
 }
 
 nk_result emit_web_accessibility_action(
@@ -908,11 +954,12 @@ nk_result emit_web_accessibility_action(
     nk_accessibility_text_position selection_end = NK_ACCESSIBILITY_TEXT_POSITION_NONE,
     nk_accessibility_text_granularity granularity = 0) noexcept {
     return nk::core::callback_boundary_or<nk_result>(NK_ERROR_UNKNOWN, [&]() -> nk_result {
-        const auto found = surface.accessibility_nodes.find(node);
+        const auto found = surface.accessibility.nodes.find(node);
         const auto required = web_accessibility_action_bit(action);
-        if (found == surface.accessibility_nodes.end() || !required ||
+        if (found == surface.accessibility.nodes.end() || !required ||
             !(found->second.actions & required))
             return NK_ERROR_UNSUPPORTED;
+        const auto previous_focus = surface.accessibility_focus;
         if (action == NK_ACCESSIBILITY_ACTION_FOCUS)
             surface.accessibility_focus = node;
         else if (action == NK_ACCESSIBILITY_ACTION_CLEAR_FOCUS &&
@@ -936,7 +983,7 @@ nk_result emit_web_accessibility_action(
         const auto result = nk::core::push_event(std::move(event));
         if (result == NK_OK && (action == NK_ACCESSIBILITY_ACTION_FOCUS ||
                                 action == NK_ACCESSIBILITY_ACTION_CLEAR_FOCUS))
-            refresh_web_accessibility(surface);
+            publish_web_accessibility(surface, nullptr, {previous_focus, node});
         return result;
     });
 }
@@ -1196,7 +1243,7 @@ void apply_canvas_size(WebWindowResource &window, const nk::web::CanvasSize &siz
             surface->framebuffer_height = window.framebuffer_height;
             queue_surface_resize(*surface);
         }
-        refresh_web_accessibility(*surface);
+        publish_web_accessibility(*surface, nullptr, {});
     }
 }
 
@@ -3092,7 +3139,7 @@ nk_result NK_CALL nk_surface_create(nk_handle window_handle, const nk_surface_op
             surface->framebuffer_height = window->framebuffer_height;
             surface->visible = (options->flags & NK_SURFACE_HIDDEN) == 0;
             update_canvas_visibility(*window);
-            refresh_web_accessibility(*surface);
+            publish_web_accessibility(*surface, nullptr, {});
             nk::core::QueuedEvent event;
             event.kind = NK_EVENT_SURFACE_READY;
             event.source = handle;
@@ -3178,14 +3225,12 @@ nk_result NK_CALL nk_surface_accessibility_set_node(nk_handle handle,
                 return invalid_handle("invalid web accessibility surface handle");
             if (!node)
                 return invalid_argument("Web accessibility node is missing");
-            WebAccessibilityNode copy;
-            if (!copy_web_accessibility_node(*node, surface->accessibility_nodes, copy))
+            WebAccessibilityTree::Check check(surface->accessibility);
+            std::vector<WebAccessibilityNode> set_nodes(1);
+            if (!copy_web_accessibility_node(*node, check, set_nodes[0]))
                 return NK_ERROR_INVALID_ARGUMENT;
-            if (const auto old = surface->accessibility_nodes.find(node->id);
-                old != surface->accessibility_nodes.end())
-                copy.text_ranges = old->second.text_ranges;
-            surface->accessibility_nodes[node->id] = std::move(copy);
-            refresh_web_accessibility(*surface);
+            const auto change = surface->accessibility.apply(check.removed(), set_nodes);
+            publish_web_accessibility(*surface, &change, {});
             return NK_OK;
         });
 }
@@ -3200,13 +3245,16 @@ nk_result NK_CALL nk_surface_accessibility_remove_node(nk_handle handle,
             if (!surface)
                 return invalid_handle("invalid web accessibility surface handle");
             if (!node ||
-                surface->accessibility_nodes.find(node) == surface->accessibility_nodes.end())
+                surface->accessibility.nodes.find(node) == surface->accessibility.nodes.end())
                 return invalid_argument("invalid or unknown Web accessibility node");
-            remove_web_accessibility_descendants(surface->accessibility_nodes, node);
-            if (surface->accessibility_nodes.find(surface->accessibility_focus) ==
-                surface->accessibility_nodes.end())
+            WebAccessibilityTree::Check check(surface->accessibility);
+            check.remove(node);
+            std::vector<WebAccessibilityNode> none;
+            const auto change = surface->accessibility.apply(check.removed(), none);
+            if (surface->accessibility.nodes.find(surface->accessibility_focus) ==
+                surface->accessibility.nodes.end())
                 surface->accessibility_focus = NK_ACCESSIBILITY_ROOT;
-            refresh_web_accessibility(*surface);
+            publish_web_accessibility(*surface, &change, {});
             return NK_OK;
         });
 }
@@ -3219,9 +3267,9 @@ nk_result NK_CALL nk_surface_accessibility_clear(nk_handle handle) {
             auto surface = get_surface(handle);
             if (!surface)
                 return invalid_handle("invalid web accessibility surface handle");
-            surface->accessibility_nodes.clear();
+            surface->accessibility.clear();
             surface->accessibility_focus = NK_ACCESSIBILITY_ROOT;
-            refresh_web_accessibility(*surface);
+            publish_web_accessibility(*surface, nullptr, {});
             return NK_OK;
         });
 }
@@ -3236,10 +3284,11 @@ nk_result NK_CALL nk_surface_accessibility_set_focus(nk_handle handle,
             if (!surface)
                 return invalid_handle("invalid web accessibility surface handle");
             if (node != NK_ACCESSIBILITY_ROOT &&
-                surface->accessibility_nodes.find(node) == surface->accessibility_nodes.end())
+                surface->accessibility.nodes.find(node) == surface->accessibility.nodes.end())
                 return invalid_argument("cannot focus an unknown Web accessibility node");
+            const auto previous = surface->accessibility_focus;
             surface->accessibility_focus = node;
-            refresh_web_accessibility(*surface);
+            publish_web_accessibility(*surface, nullptr, {previous, node});
             return NK_OK;
         });
 }
@@ -3258,33 +3307,32 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
                 (update->node_count && !update->nodes) ||
                 (update->removed_node_count && !update->removed_nodes))
                 return invalid_argument("invalid Web accessibility update");
-            auto nodes = surface->accessibility_nodes;
-            for (uint32_t index = 0; index < update->removed_node_count; ++index) {
-                const auto removed = update->removed_nodes[index];
-                if (!removed || nodes.find(removed) == nodes.end())
+            // Checked in full before anything changes, so an invalid update leaves the tree as it
+            // was.
+            WebAccessibilityTree::Check check(surface->accessibility);
+            for (uint32_t index = 0; index < update->removed_node_count; ++index)
+                if (!check.remove(update->removed_nodes[index]))
                     return invalid_argument("Web accessibility update removes an unknown node");
-                remove_web_accessibility_descendants(nodes, removed);
-            }
+            std::vector<WebAccessibilityNode> set_nodes(update->node_count);
             for (uint32_t index = 0; index < update->node_count; ++index) {
                 const auto &node = update->nodes[index];
-                WebAccessibilityNode copy;
-                if (!copy_web_accessibility_node(node, nodes, copy))
+                if (!copy_web_accessibility_node(node, check, set_nodes[index]))
                     return NK_ERROR_INVALID_ARGUMENT;
-                if (const auto old = nodes.find(node.id); old != nodes.end())
-                    copy.text_ranges = old->second.text_ranges;
-                nodes[node.id] = std::move(copy);
+                check.set(node.id, node.parent_id);
             }
             if ((update->flags & NK_ACCESSIBILITY_UPDATE_FOCUS) &&
-                update->focus != NK_ACCESSIBILITY_ROOT && nodes.find(update->focus) == nodes.end())
+                update->focus != NK_ACCESSIBILITY_ROOT && !check.exists(update->focus))
                 return invalid_argument("Web accessibility update focuses an unknown node");
-            surface->accessibility_nodes = std::move(nodes);
+            const auto change = surface->accessibility.apply(check.removed(), set_nodes);
+            const auto previous_focus = surface->accessibility_focus;
             if (update->flags & NK_ACCESSIBILITY_UPDATE_FOCUS)
                 surface->accessibility_focus = update->focus;
             else if (surface->accessibility_focus != NK_ACCESSIBILITY_ROOT &&
-                     surface->accessibility_nodes.find(surface->accessibility_focus) ==
-                         surface->accessibility_nodes.end())
+                     surface->accessibility.nodes.find(surface->accessibility_focus) ==
+                         surface->accessibility.nodes.end())
                 surface->accessibility_focus = NK_ACCESSIBILITY_ROOT;
-            refresh_web_accessibility(*surface);
+            publish_web_accessibility(*surface, &change,
+                                      {previous_focus, surface->accessibility_focus});
             return NK_OK;
         });
 }
@@ -3299,8 +3347,8 @@ nk_result NK_CALL nk_surface_accessibility_set_text_ranges(
             auto surface = get_surface(handle);
             if (!surface)
                 return invalid_handle("invalid web accessibility surface handle");
-            const auto found = surface->accessibility_nodes.find(node);
-            if (!node || found == surface->accessibility_nodes.end() || (range_count && !ranges))
+            const auto found = surface->accessibility.nodes.find(node);
+            if (!node || found == surface->accessibility.nodes.end() || (range_count && !ranges))
                 return invalid_argument("invalid Web accessibility text ranges");
             std::vector<WebAccessibilityTextRange> copy;
             copy.reserve(range_count);
@@ -3317,7 +3365,7 @@ nk_result NK_CALL nk_surface_accessibility_set_text_ranges(
                 previous = range.end;
             }
             found->second.text_ranges = std::move(copy);
-            refresh_web_accessibility(*surface);
+            publish_web_accessibility(*surface, nullptr, {node});
             return NK_OK;
         });
 }
