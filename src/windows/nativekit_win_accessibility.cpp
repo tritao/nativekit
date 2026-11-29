@@ -1,6 +1,7 @@
 #include "nativekit_win_accessibility.hpp"
 
 #include "nativekit_accessibility.h"
+#include "core/accessibility_tree.hpp"
 #include "core/boundary.hpp"
 #include "core/error.hpp"
 #include "core/runtime.hpp"
@@ -75,12 +76,16 @@ struct SemanticNode {
     std::vector<TextRange> text_ranges;
 };
 
+using SemanticTree = nk::core::AccessibilityTree<SemanticNode>;
+
 struct AccessibilityHost {
     HWND window = nullptr;
     nk_handle surface = NK_INVALID_HANDLE;
     bool active = true;
+    /* UI Automation reads the tree on its own threads under a shared lock; updates come from the UI
+       thread alone and change it under the exclusive one. */
     mutable std::shared_mutex mutex;
-    std::unordered_map<nk_accessibility_node_id, SemanticNode> nodes;
+    SemanticTree tree;
     nk_accessibility_node_id focus = NK_ACCESSIBILITY_ROOT;
 };
 
@@ -240,62 +245,6 @@ bool valid_node(const nk_accessibility_node &node, SemanticNode &copy) {
     copy.hierarchy_level = node.hierarchy_level;
     copy.orientation = node.orientation;
     return true;
-}
-
-void remove_descendants(std::unordered_map<nk_accessibility_node_id, SemanticNode> &nodes,
-                        nk_accessibility_node_id node) {
-    std::unordered_map<nk_accessibility_node_id, std::vector<nk_accessibility_node_id>> children;
-    children.reserve(nodes.size());
-    for (const auto &[id, item] : nodes)
-        children[item.parent].push_back(id);
-
-    std::vector<nk_accessibility_node_id> pending{node};
-    std::unordered_set<nk_accessibility_node_id> removed{node};
-    for (std::size_t index = 0; index < pending.size(); ++index) {
-        const auto found = children.find(pending[index]);
-        if (found == children.end())
-            continue;
-        for (const auto candidate : found->second)
-            if (removed.insert(candidate).second)
-                pending.push_back(candidate);
-    }
-    for (const auto id : removed)
-        nodes.erase(id);
-}
-
-bool node_has_parent(const std::unordered_map<nk_accessibility_node_id, SemanticNode> &nodes,
-                     const SemanticNode &node) {
-    if (node.parent == NK_ACCESSIBILITY_ROOT)
-        return true;
-    auto ancestor = node.parent;
-    for (std::size_t depth = 0; depth <= nodes.size(); ++depth) {
-        if (ancestor == node.id)
-            return false;
-        const auto found = nodes.find(ancestor);
-        if (found == nodes.end())
-            return false;
-        ancestor = found->second.parent;
-        if (ancestor == NK_ACCESSIBILITY_ROOT)
-            return true;
-    }
-    return false;
-}
-
-std::vector<SemanticNode> children_of(const AccessibilityHost &host,
-                                      nk_accessibility_node_id parent) {
-    std::vector<SemanticNode> children;
-    for (const auto &[id, node] : host.nodes) {
-        (void)id;
-        if (node.parent == parent)
-            children.push_back(node);
-    }
-    std::sort(children.begin(), children.end(),
-              [](const SemanticNode &left, const SemanticNode &right) {
-                  if (left.child_index != right.child_index)
-                      return left.child_index < right.child_index;
-                  return left.id < right.id;
-              });
-    return children;
 }
 
 bool focusable(const SemanticNode &node) {
@@ -506,7 +455,7 @@ HRESULT queue_action(const std::shared_ptr<AccessibilityHost> &host, const Seman
             return UIA_E_ELEMENTNOTAVAILABLE;
         {
             std::shared_lock lock(host->mutex);
-            if (!host->active || host->nodes.find(node.id) == host->nodes.end())
+            if (!host->active || host->tree.nodes.find(node.id) == host->tree.nodes.end())
                 return UIA_E_ELEMENTNOTAVAILABLE;
         }
         nk_accessibility_action_event payload{};
@@ -663,7 +612,7 @@ HRESULT AccessibilityProvider::QueryInterface(REFIID iid, void **object) {
         if (FAILED(snapshot(node)))
             return E_NOINTERFACE;
         std::shared_lock lock(host_->mutex);
-        if (!host_->active || !supports_selection_item(node, host_->nodes))
+        if (!host_->active || !supports_selection_item(node, host_->tree.nodes))
             return E_NOINTERFACE;
         *object = static_cast<ISelectionItemProvider *>(this);
     } else if (iid == __uuidof(IExpandCollapseProvider)) {
@@ -693,8 +642,8 @@ HRESULT AccessibilityProvider::snapshot(SemanticNode &node) const noexcept {
             return UIA_E_ELEMENTNOTAVAILABLE;
         if (is_root())
             return S_OK;
-        const auto found = host_->nodes.find(node_);
-        if (found == host_->nodes.end())
+        const auto found = host_->tree.nodes.find(node_);
+        if (found == host_->tree.nodes.end())
             return UIA_E_ELEMENTNOTAVAILABLE;
         node = found->second;
         return S_OK;
@@ -763,7 +712,7 @@ HRESULT AccessibilityProvider::GetPatternProvider(PATTERNID pattern, IUnknown **
         iid = __uuidof(ISelectionProvider);
     else if (pattern == UIA_SelectionItemPatternId) {
         std::shared_lock lock(host_->mutex);
-        if (!supports_selection_item(node, host_->nodes))
+        if (!supports_selection_item(node, host_->tree.nodes))
             return S_OK;
         iid = __uuidof(ISelectionItemProvider);
     } else if (pattern == UIA_ExpandCollapsePatternId &&
@@ -814,7 +763,7 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID property, VARIANT *va
     }
 
     std::shared_lock lock(host_->mutex);
-    if (!host_->active || host_->nodes.find(node_) == host_->nodes.end())
+    if (!host_->active || host_->tree.nodes.find(node_) == host_->tree.nodes.end())
         return UIA_E_ELEMENTNOTAVAILABLE;
     switch (property) {
     case UIA_NamePropertyId:
@@ -888,7 +837,7 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID property, VARIANT *va
                        (node.states & NK_ACCESSIBILITY_CHECKED) ? ToggleState_On : ToggleState_Off);
         break;
     case UIA_SelectionItemIsSelectedPropertyId:
-        if (supports_selection_item(node, host_->nodes))
+        if (supports_selection_item(node, host_->tree.nodes))
             variant_bool(*value, selected(node));
         break;
     case UIA_ExpandCollapseExpandCollapseStatePropertyId:
@@ -945,19 +894,19 @@ HRESULT AccessibilityProvider::Navigate(NavigateDirection direction,
     {
         std::shared_lock lock(host_->mutex);
         if (direction == NavigateDirection_FirstChild || direction == NavigateDirection_LastChild) {
-            auto children = children_of(*host_, node_);
+            const auto &children = host_->tree.children(node_);
             if (children.empty())
                 return S_OK;
-            const auto target = direction == NavigateDirection_FirstChild ? children.front().id
-                                                                          : children.back().id;
+            const auto target =
+                direction == NavigateDirection_FirstChild ? children.front() : children.back();
             lock.unlock();
             return make_provider(target, value);
         }
         if (direction == NavigateDirection_Parent) {
             if (is_root())
                 return S_OK;
-            const auto parent = host_->nodes.find(node_);
-            if (parent == host_->nodes.end())
+            const auto parent = host_->tree.nodes.find(node_);
+            if (parent == host_->tree.nodes.end())
                 return UIA_E_ELEMENTNOTAVAILABLE;
             const auto parent_id = parent->second.parent;
             lock.unlock();
@@ -968,12 +917,11 @@ HRESULT AccessibilityProvider::Navigate(NavigateDirection direction,
             return E_INVALIDARG;
         if (is_root())
             return S_OK;
-        const auto found = host_->nodes.find(node_);
-        if (found == host_->nodes.end())
+        const auto found = host_->tree.nodes.find(node_);
+        if (found == host_->tree.nodes.end())
             return UIA_E_ELEMENTNOTAVAILABLE;
-        auto siblings = children_of(*host_, found->second.parent);
-        auto current = std::find_if(siblings.begin(), siblings.end(),
-                                    [&](const auto &item) { return item.id == node_; });
+        const auto &siblings = host_->tree.children(found->second.parent);
+        auto current = std::find(siblings.begin(), siblings.end(), node_);
         if (current == siblings.end())
             return UIA_E_ELEMENTNOTAVAILABLE;
         if (direction == NavigateDirection_NextSibling) {
@@ -984,7 +932,7 @@ HRESULT AccessibilityProvider::Navigate(NavigateDirection direction,
                 return S_OK;
             --current;
         }
-        const auto target = current->id;
+        const auto target = *current;
         lock.unlock();
         return make_provider(target, value);
     }
@@ -1107,14 +1055,15 @@ HRESULT AccessibilityProvider::ElementProviderFromPoint(double x, double y,
         std::shared_lock lock(host_->mutex);
         std::function<std::optional<nk_accessibility_node_id>(nk_accessibility_node_id)> hit;
         hit = [&](nk_accessibility_node_id parent) -> std::optional<nk_accessibility_node_id> {
-            auto children = children_of(*host_, parent);
-            for (auto child = children.rbegin(); child != children.rend(); ++child) {
-                if (local_x < child->x || local_y < child->y ||
-                    local_x >= child->x + child->width || local_y >= child->y + child->height)
+            const auto &children = host_->tree.children(parent);
+            for (auto id = children.rbegin(); id != children.rend(); ++id) {
+                const auto &child = host_->tree.nodes.at(*id);
+                if (local_x < child.x || local_y < child.y || local_x >= child.x + child.width ||
+                    local_y >= child.y + child.height)
                     continue;
-                if (const auto nested = hit(child->id))
+                if (const auto nested = hit(child.id))
                     return nested;
-                return child->id;
+                return child.id;
             }
             return std::nullopt;
         };
@@ -1138,14 +1087,14 @@ HRESULT AccessibilityProvider::GetFocus(IRawElementProviderFragment **value) {
             return UIA_E_ELEMENTNOTAVAILABLE;
         focus = host_->focus;
         if (!focus) {
-            for (const auto &[id, node] : host_->nodes) {
+            for (const auto &[id, node] : host_->tree.nodes) {
                 if (node.states & NK_ACCESSIBILITY_FOCUSED) {
                     focus = id;
                     break;
                 }
             }
         }
-        if (focus && host_->nodes.find(focus) == host_->nodes.end())
+        if (focus && host_->tree.nodes.find(focus) == host_->tree.nodes.end())
             focus = NK_ACCESSIBILITY_ROOT;
     }
     return focus ? make_provider(focus, value) : S_OK;
@@ -1318,12 +1267,13 @@ HRESULT AccessibilityProvider::GetSelection(SAFEARRAY **value) {
         return UIA_E_NOTSUPPORTED;
     {
         std::shared_lock lock(host_->mutex);
-        if (!host_->active || host_->nodes.find(node_) == host_->nodes.end())
+        if (!host_->active || host_->tree.nodes.find(node_) == host_->tree.nodes.end())
             return UIA_E_ELEMENTNOTAVAILABLE;
         std::vector<nk_accessibility_node_id> ids;
-        for (const auto &child : children_of(*host_, node_))
-            if (selected(child) && supports_selection_item(child, host_->nodes))
-                ids.push_back(child.id);
+        for (const auto id : host_->tree.children(node_))
+            if (const auto &child = host_->tree.nodes.at(id);
+                selected(child) && supports_selection_item(child, host_->tree.nodes))
+                ids.push_back(id);
         SAFEARRAY *array = SafeArrayCreateVector(VT_UNKNOWN, 0, static_cast<ULONG>(ids.size()));
         if (!array)
             return E_OUTOFMEMORY;
@@ -1366,9 +1316,9 @@ HRESULT AccessibilityProvider::get_IsSelected(BOOL *value) {
     if (FAILED(result))
         return result;
     std::shared_lock lock(host_->mutex);
-    if (!host_->active || host_->nodes.find(node_) == host_->nodes.end())
+    if (!host_->active || host_->tree.nodes.find(node_) == host_->tree.nodes.end())
         return UIA_E_ELEMENTNOTAVAILABLE;
-    if (!supports_selection_item(node, host_->nodes))
+    if (!supports_selection_item(node, host_->tree.nodes))
         return UIA_E_NOTSUPPORTED;
     *value = selected(node) ? TRUE : FALSE;
     return S_OK;
@@ -1385,10 +1335,10 @@ HRESULT AccessibilityProvider::get_SelectionContainer(IRawElementProviderSimple 
     nk_accessibility_node_id parent = NK_ACCESSIBILITY_ROOT;
     {
         std::shared_lock lock(host_->mutex);
-        const auto found = host_->nodes.find(node_);
-        if (found == host_->nodes.end())
+        const auto found = host_->tree.nodes.find(node_);
+        if (found == host_->tree.nodes.end())
             return UIA_E_ELEMENTNOTAVAILABLE;
-        if (!supports_selection_item(node, host_->nodes))
+        if (!supports_selection_item(node, host_->tree.nodes))
             return UIA_E_NOTSUPPORTED;
         parent = found->second.parent;
     }
@@ -1497,23 +1447,20 @@ void raise_r8_property(const std::shared_ptr<AccessibilityHost> &host, nk_access
     provider->Release();
 }
 
+/* Announces an applied update: `before` holds the nodes it set that were shown, as they were, and
+   `after` the same nodes and their parents as they are now. */
 void notify_update(const std::shared_ptr<AccessibilityHost> &host,
                    const std::unordered_map<nk_accessibility_node_id, SemanticNode> &before,
                    const std::unordered_map<nk_accessibility_node_id, SemanticNode> &after,
-                   nk_accessibility_node_id old_focus,
-                   nk_accessibility_node_id new_focus) noexcept {
+                   bool structure_changed, nk_accessibility_node_id old_focus, bool old_focus_shown,
+                   nk_accessibility_node_id new_focus, bool new_focus_shown) noexcept {
     if (!uia_clients_are_listening())
         return;
-    bool structure_changed = before.size() != after.size();
     for (const auto &[id, old_node] : before) {
         const auto found = after.find(id);
-        if (found == after.end()) {
-            structure_changed = true;
+        if (found == after.end())
             continue;
-        }
         const auto &next = found->second;
-        if (old_node.parent != next.parent || old_node.child_index != next.child_index)
-            structure_changed = true;
         if (old_node.label != next.label)
             raise_text_property(host, id, UIA_NamePropertyId, old_node.label, next.label);
         if (old_node.value != next.value && next.role == NK_ACCESSIBILITY_TEXT_FIELD)
@@ -1571,15 +1518,10 @@ void notify_update(const std::shared_ptr<AccessibilityHost> &host,
                 (next.states & NK_ACCESSIBILITY_EXPANDED) ? ExpandCollapseState_Expanded
                                                           : ExpandCollapseState_Collapsed);
     }
-    for (const auto &[id, node] : after) {
-        (void)node;
-        if (before.find(id) == before.end())
-            structure_changed = true;
-    }
     if (old_focus != new_focus) {
-        if (old_focus && after.find(old_focus) != after.end())
+        if (old_focus && old_focus_shown)
             raise_bool_property(host, old_focus, UIA_HasKeyboardFocusPropertyId, true, false);
-        if (new_focus && after.find(new_focus) != after.end())
+        if (new_focus && new_focus_shown)
             raise_bool_property(host, new_focus, UIA_HasKeyboardFocusPropertyId, false, true);
         auto *provider = new (std::nothrow)
             AccessibilityProvider(host, new_focus ? new_focus : NK_ACCESSIBILITY_ROOT);
@@ -1614,68 +1556,91 @@ nk_result apply_update(nk_handle handle, const nk_accessibility_update *update) 
         update->focus > static_cast<uint32_t>(INT_MAX))
         return invalid_argument("invalid Windows accessibility update");
 
+    // Updates come from the UI thread alone, so it reads the tree without the lock; it changes it
+    // under the exclusive one. The update is checked in full first, so an invalid one leaves the
+    // tree as it was.
     {
-        std::unordered_map<nk_accessibility_node_id, SemanticNode> before;
-        nk_accessibility_node_id focus_before = NK_ACCESSIBILITY_ROOT;
-        {
-            std::shared_lock lock(host->mutex);
-            if (!host->active)
-                return NK_ERROR_INVALID_HANDLE;
-            before = host->nodes;
-            focus_before = host->focus;
-        }
-        auto after = before;
-        for (uint32_t index = 0; index < update->removed_node_count; ++index) {
-            const auto id = update->removed_nodes[index];
-            if (!id || before.find(id) == before.end())
-                return invalid_argument("Windows accessibility update removes an unknown node");
-            if (after.find(id) != after.end())
-                remove_descendants(after, id);
-        }
-        for (uint32_t index = 0; index < update->node_count; ++index) {
-            SemanticNode node;
-            if (!valid_node(update->nodes[index], node))
-                return invalid_argument("invalid node in Windows accessibility update");
-            const auto old = after.find(node.id);
-            if (old != after.end() && old->second.value == node.value &&
-                old->second.document_length == node.document_length)
-                node.text_ranges = old->second.text_ranges;
-            after[node.id] = std::move(node);
-            const auto inserted = after.find(update->nodes[index].id);
-            if (inserted == after.end() || !node_has_parent(after, inserted->second))
-                return invalid_argument("Windows accessibility update has an invalid parent chain");
-        }
-
-        nk_accessibility_node_id focus_after = focus_before;
-        if (update->flags & NK_ACCESSIBILITY_UPDATE_FOCUS) {
-            focus_after = update->focus;
-            if (focus_after && after.find(focus_after) == after.end())
-                return invalid_argument("Windows accessibility update focuses an unknown node");
-        } else if (focus_after && after.find(focus_after) == after.end()) {
-            focus_after = NK_ACCESSIBILITY_ROOT;
-        }
-        for (auto &[id, node] : after) {
-            if (id == focus_after)
-                node.states |= NK_ACCESSIBILITY_FOCUSED;
-            else
-                node.states &= ~NK_ACCESSIBILITY_FOCUSED;
-        }
-        {
-            std::unique_lock lock(host->mutex);
-            if (!host->active)
-                return NK_ERROR_INVALID_HANDLE;
-            host->nodes = std::move(after);
-            host->focus = focus_after;
-        }
-        // Use the committed map for notification payloads without holding the tree lock.
-        std::unordered_map<nk_accessibility_node_id, SemanticNode> committed;
-        {
-            std::shared_lock lock(host->mutex);
-            committed = host->nodes;
-        }
-        notify_update(host, before, committed, focus_before, focus_after);
-        return NK_OK;
+        std::shared_lock lock(host->mutex);
+        if (!host->active)
+            return NK_ERROR_INVALID_HANDLE;
     }
+    auto &tree = host->tree;
+    SemanticTree::Check check(tree);
+    for (uint32_t index = 0; index < update->removed_node_count; ++index)
+        if (!check.remove(update->removed_nodes[index]))
+            return invalid_argument("Windows accessibility update removes an unknown node");
+    std::vector<SemanticNode> set_nodes(update->node_count);
+    for (uint32_t index = 0; index < update->node_count; ++index) {
+        auto &node = set_nodes[index];
+        if (!valid_node(update->nodes[index], node))
+            return invalid_argument("invalid node in Windows accessibility update");
+        if (!check.may_attach(node.id, node.parent))
+            return invalid_argument("Windows accessibility update has an invalid parent chain");
+        check.set(node.id, node.parent);
+    }
+    const auto focus_before = host->focus;
+    auto focus_after = focus_before;
+    if (update->flags & NK_ACCESSIBILITY_UPDATE_FOCUS) {
+        focus_after = update->focus;
+        if (focus_after && !check.exists(focus_after))
+            return invalid_argument("Windows accessibility update focuses an unknown node");
+    } else if (focus_after && !check.exists(focus_after)) {
+        focus_after = NK_ACCESSIBILITY_ROOT;
+    }
+
+    // What the notifications compare: the nodes set that are shown, as they were. Text ranges hold
+    // only while the value they measure does.
+    std::unordered_map<nk_accessibility_node_id, SemanticNode> before;
+    std::unordered_set<nk_accessibility_node_id> stale_ranges;
+    for (const auto &node : set_nodes)
+        if (const auto old = tree.nodes.find(node.id);
+            old != tree.nodes.end() && !check.removed().count(node.id)) {
+            before.emplace(node.id, old->second);
+            if (old->second.value != node.value ||
+                old->second.document_length != node.document_length)
+                stale_ranges.insert(node.id);
+        }
+    std::unordered_map<nk_accessibility_node_id, SemanticNode> after;
+    bool structure_changed = false;
+    bool old_focus_shown = false, new_focus_shown = false;
+    {
+        std::unique_lock lock(host->mutex);
+        if (!host->active)
+            return NK_ERROR_INVALID_HANDLE;
+        const auto change = tree.apply(check.removed(), set_nodes);
+        structure_changed =
+            !change.removed.empty() || !change.added.empty() || !change.reordered.empty();
+        const auto set_focus_state = [&](nk_accessibility_node_id id) {
+            if (const auto found = tree.nodes.find(id); found != tree.nodes.end()) {
+                if (id == focus_after)
+                    found->second.states |= NK_ACCESSIBILITY_FOCUSED;
+                else
+                    found->second.states &= ~NK_ACCESSIBILITY_FOCUSED;
+            }
+        };
+        for (const auto id : change.added)
+            set_focus_state(id);
+        for (const auto id : change.updated) {
+            set_focus_state(id);
+            if (stale_ranges.count(id))
+                tree.nodes.at(id).text_ranges.clear();
+        }
+        set_focus_state(focus_before);
+        set_focus_state(focus_after);
+        host->focus = focus_after;
+        for (const auto &[id, old_node] : before) {
+            const auto &node = tree.nodes.at(id);
+            after.emplace(id, node);
+            if (const auto parent = tree.nodes.find(node.parent); parent != tree.nodes.end())
+                after.emplace(parent->first, parent->second);
+        }
+        old_focus_shown = tree.nodes.count(focus_before) != 0;
+        new_focus_shown = tree.nodes.count(focus_after) != 0;
+    }
+    // Raised without the lock, from copies: a client can call back into the providers.
+    notify_update(host, before, after, structure_changed, focus_before, old_focus_shown,
+                  focus_after, new_focus_shown);
+    return NK_OK;
 }
 
 } // namespace
@@ -1714,7 +1679,7 @@ void accessibility_detach(HWND window) noexcept {
         std::unique_lock lock(host->mutex);
         host->active = false;
         host->window = nullptr;
-        host->nodes.clear();
+        host->tree.clear();
         host->focus = NK_ACCESSIBILITY_ROOT;
     }
 }
@@ -1753,11 +1718,7 @@ nk_result accessibility_clear_tree(nk_handle surface) noexcept {
     std::vector<nk_accessibility_node_id> ids;
     {
         std::shared_lock lock(host->mutex);
-        ids.reserve(host->nodes.size());
-        for (const auto &[id, node] : host->nodes) {
-            if (node.parent == NK_ACCESSIBILITY_ROOT)
-                ids.push_back(id);
-        }
+        ids = host->tree.children(NK_ACCESSIBILITY_ROOT);
     }
     nk_accessibility_update update{};
     update.struct_size = sizeof(update);
@@ -1779,8 +1740,8 @@ nk_result accessibility_set_text_ranges(nk_handle surface, nk_accessibility_node
     if (!node || (range_count && !ranges) || range_count > static_cast<uint32_t>(INT_MAX / 4))
         return invalid_argument("invalid Windows accessibility text ranges");
     std::unique_lock lock(host->mutex);
-    const auto found = host->nodes.find(node);
-    if (!host->active || found == host->nodes.end())
+    const auto found = host->tree.nodes.find(node);
+    if (!host->active || found == host->tree.nodes.end())
         return NK_ERROR_INVALID_HANDLE;
     std::vector<TextRange> normalized;
     normalized.reserve(range_count);

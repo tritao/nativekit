@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -17,11 +18,17 @@ namespace nk::core {
  * surface and mirrors into its platform objects only what an update changed, so an update costs
  * what it changes, not the size of the tree.
  *
- * `Node` has `id`, `parent`, `child_index` and `text_ranges`. `nodes` is read freely and a node's
+ * `Node` has `id`, `parent` and `child_index`, and may have `text_ranges`, which are set apart from
+ * updates and so are kept when an update sets the node again. `nodes` is read freely and a node's
  * other fields may be changed in place; its place in the tree changes only through `apply` and
  * `clear`.
  */
 template <typename Node> class AccessibilityTree {
+    template <typename T, typename = void> struct has_text_ranges : std::false_type {};
+    template <typename T>
+    struct has_text_ranges<T, std::void_t<decltype(std::declval<T &>().text_ranges)>>
+        : std::true_type {};
+
   public:
     using Id = nk_accessibility_node_id;
 
@@ -146,7 +153,8 @@ template <typename Node> class AccessibilityTree {
                 change.added.push_back(id);
                 continue;
             }
-            node.text_ranges = std::move(old->second.text_ranges);
+            if constexpr (has_text_ranges<Node>::value)
+                node.text_ranges = std::move(old->second.text_ranges);
             if (old->second.parent != node.parent || old->second.child_index != node.child_index) {
                 detach(old->second.parent, id);
                 reordered.insert(old->second.parent);

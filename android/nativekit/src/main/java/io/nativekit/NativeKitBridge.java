@@ -79,7 +79,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.Comparator;
 import java.util.Locale;
 
 /** Package-private JNI implementation. Public consumers use NativeKitHost. */
@@ -334,6 +333,9 @@ final class NativeKitBridge {
         @Nullable private float[] selectionRects;
         @Nullable private float[] compositionRects;
         private final Map<Integer, SemanticNode> semanticNodes = new HashMap<>();
+        // Each parent's children (0 for the top level) in childIndex order, kept as nodes are set and removed, so
+        // finding children or removing a subtree costs what it touches, not the size of the tree.
+        private final Map<Integer, ArrayList<Integer>> semanticChildren = new HashMap<>();
         private final SemanticProvider semanticProvider = new SemanticProvider();
         private int accessibilityFocus;
         private int hoveredSemanticNode;
@@ -434,19 +436,43 @@ final class NativeKitBridge {
         }
 
         private void addSemanticChildren(AccessibilityNodeInfo info, int parentId) {
-            ArrayList<SemanticNode> children = new ArrayList<>();
-            for (SemanticNode child : semanticNodes.values()) {
-                if (child.parent == parentId)
-                    children.add(child);
+            ArrayList<Integer> children = semanticChildren.get(parentId);
+            if (children != null)
+                for (int child : children)
+                    info.addChild(NativeSurfaceView.this, child);
+        }
+
+        private static boolean semanticPrecedes(SemanticNode left, SemanticNode right) {
+            return left.childIndex != right.childIndex ? left.childIndex < right.childIndex
+                                                       : left.id < right.id;
+        }
+
+        private void attachSemanticChild(int parent, int id) {
+            ArrayList<Integer> children = semanticChildren.get(parent);
+            if (children == null) {
+                children = new ArrayList<>();
+                semanticChildren.put(parent, children);
             }
-            Collections.sort(children, new Comparator<SemanticNode>() {
-                @Override
-                public int compare(SemanticNode left, SemanticNode right) {
-                    return Integer.compare(left.childIndex, right.childIndex);
-                }
-            });
-            for (SemanticNode child : children)
-                info.addChild(NativeSurfaceView.this, child.id);
+            SemanticNode node = semanticNodes.get(id);
+            int low = 0;
+            int high = children.size();
+            while (low < high) {
+                int middle = (low + high) >>> 1;
+                if (semanticPrecedes(semanticNodes.get(children.get(middle)), node))
+                    low = middle + 1;
+                else
+                    high = middle;
+            }
+            children.add(low, id);
+        }
+
+        private void detachSemanticChild(int parent, int id) {
+            ArrayList<Integer> children = semanticChildren.get(parent);
+            if (children == null)
+                return;
+            children.remove(Integer.valueOf(id));
+            if (children.isEmpty())
+                semanticChildren.remove(parent);
         }
 
         private final class SemanticProvider extends AccessibilityNodeProvider {
@@ -770,37 +796,37 @@ final class NativeKitBridge {
             node.documentLength = documentLength;
             node.selectionStart = selectionStart;
             node.selectionEnd = selectionEnd;
-            semanticNodes.put(id, node);
+            SemanticNode previous = semanticNodes.put(id, node);
+            if (previous == null || previous.parent != parent || previous.childIndex != childIndex) {
+                if (previous != null)
+                    detachSemanticChild(previous.parent, id);
+                attachSemanticChild(parent, id);
+            }
             sendVirtualEvent(id, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
         }
 
         void removeSemanticNode(int id) {
-            ArrayList<Integer> removed = new ArrayList<>();
-            for (SemanticNode node : semanticNodes.values())
-                if (node.id == id || isSemanticDescendant(node, id))
-                    removed.add(node.id);
-            for (int removedId : removed)
-                semanticNodes.remove(removedId);
+            SemanticNode root = semanticNodes.get(id);
+            if (root != null) {
+                detachSemanticChild(root.parent, id);
+                ArrayList<Integer> pending = new ArrayList<>();
+                pending.add(id);
+                for (int index = 0; index < pending.size(); ++index) {
+                    int next = pending.get(index);
+                    semanticNodes.remove(next);
+                    ArrayList<Integer> children = semanticChildren.remove(next);
+                    if (children != null)
+                        pending.addAll(children);
+                }
+            }
             if (!semanticNodes.containsKey(accessibilityFocus))
                 accessibilityFocus = 0;
             sendSemanticHostEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
         }
 
-        private boolean isSemanticDescendant(SemanticNode node, int ancestor) {
-            int parent = node.parent;
-            for (int depth = 0; parent != 0 && depth <= semanticNodes.size(); ++depth) {
-                if (parent == ancestor)
-                    return true;
-                SemanticNode value = semanticNodes.get(parent);
-                if (value == null)
-                    return false;
-                parent = value.parent;
-            }
-            return false;
-        }
-
         void clearSemanticNodes() {
             semanticNodes.clear();
+            semanticChildren.clear();
             accessibilityFocus = 0;
             sendSemanticHostEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
         }

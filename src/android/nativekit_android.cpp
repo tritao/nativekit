@@ -13,6 +13,7 @@
 #include "nativekit_webview.h"
 #include "nativekit_window.h"
 
+#include "core/accessibility_tree.hpp"
 #include "core/boundary.hpp"
 #include "core/error.hpp"
 #include "core/executor.hpp"
@@ -75,6 +76,13 @@ struct AndroidWebView final : nk::core::Resource {
     bool navigation_policy = false;
 };
 
+struct AndroidSemanticNode {
+    nk_accessibility_node_id id = NK_ACCESSIBILITY_ROOT;
+    nk_accessibility_node_id parent = NK_ACCESSIBILITY_ROOT;
+    uint32_t child_index = 0;
+};
+using AndroidSemanticTree = nk::core::AccessibilityTree<AndroidSemanticNode>;
+
 struct AndroidSurface final : nk::core::Resource {
     nk_handle handle = NK_INVALID_HANDLE;
     nk_handle host = NK_INVALID_HANDLE;
@@ -109,7 +117,8 @@ struct AndroidSurface final : nk::core::Resource {
     std::atomic<bool> resize_pending{false};
     std::atomic<bool> surface_destroy_pending{false};
     jobject pending_surface = nullptr;
-    std::unordered_map<nk_accessibility_node_id, nk_accessibility_node_id> semantic_parents;
+    /* The tree's shape, which updates are checked against; the nodes themselves live in Java. */
+    nk::core::AccessibilityTree<AndroidSemanticNode> semantic_tree;
     nk_text_input_state text_input_state{};
     bool text_input_state_set = false;
     std::vector<nk_text_input_rect> text_input_selection_rects;
@@ -2450,21 +2459,14 @@ nk_result NK_CALL nk_surface_accessibility_set_node(nk_handle handle,
         nk::core::set_error("accessibility text ranges are inconsistent with the node value");
         return NK_ERROR_INVALID_ARGUMENT;
     }
-    if (node->parent_id != NK_ACCESSIBILITY_ROOT &&
-        resource->semantic_parents.find(node->parent_id) == resource->semantic_parents.end()) {
+    const AndroidSemanticTree::Check check(resource->semantic_tree);
+    if (node->parent_id != NK_ACCESSIBILITY_ROOT && !check.exists(node->parent_id)) {
         nk::core::set_error("accessibility node parent does not exist");
         return NK_ERROR_INVALID_ARGUMENT;
     }
-    auto ancestor = node->parent_id;
-    for (std::size_t depth = 0; ancestor != NK_ACCESSIBILITY_ROOT; ++depth) {
-        if (ancestor == node->id || depth > resource->semantic_parents.size()) {
-            nk::core::set_error("accessibility node would create a cycle");
-            return NK_ERROR_INVALID_ARGUMENT;
-        }
-        const auto parent = resource->semantic_parents.find(ancestor);
-        if (parent == resource->semantic_parents.end())
-            break;
-        ancestor = parent->second;
+    if (!check.may_attach(node->id, node->parent_id)) {
+        nk::core::set_error("accessibility node would create a cycle");
+        return NK_ERROR_INVALID_ARGUMENT;
     }
     auto *env = environment();
     if (!env)
@@ -2509,8 +2511,10 @@ nk_result NK_CALL nk_surface_accessibility_set_node(nk_handle handle,
         arguments);
     env->DeleteLocalRef(label);
     env->DeleteLocalRef(value);
-    if (result == NK_OK)
-        resource->semantic_parents[node->id] = node->parent_id;
+    if (result == NK_OK) {
+        std::vector<AndroidSemanticNode> set_nodes{{node->id, node->parent_id, node->child_index}};
+        resource->semantic_tree.apply({}, set_nodes);
+    }
     return result;
 }
 
@@ -2523,7 +2527,8 @@ nk_result NK_CALL nk_surface_accessibility_remove_node(nk_handle handle,
         return NK_ERROR_INVALID_HANDLE;
     if (!node || node > INT_MAX)
         return NK_ERROR_INVALID_ARGUMENT;
-    if (resource->semantic_parents.find(node) == resource->semantic_parents.end())
+    AndroidSemanticTree::Check check(resource->semantic_tree);
+    if (!check.remove(node))
         return NK_ERROR_INVALID_ARGUMENT;
     jvalue arguments[2]{};
     arguments[0].l = resource->view;
@@ -2531,13 +2536,8 @@ nk_result NK_CALL nk_surface_accessibility_remove_node(nk_handle handle,
     const auto result = java_void_surface(resource, "removeSurfaceAccessibilityNode",
                                           "(Landroid/view/SurfaceView;I)V", arguments);
     if (result == NK_OK) {
-        std::vector<nk_accessibility_node_id> removed{node};
-        for (std::size_t index = 0; index < removed.size(); ++index)
-            for (const auto &[candidate, parent] : resource->semantic_parents)
-                if (parent == removed[index])
-                    removed.push_back(candidate);
-        for (const auto id : removed)
-            resource->semantic_parents.erase(id);
+        std::vector<AndroidSemanticNode> none;
+        resource->semantic_tree.apply(check.removed(), none);
     }
     return result;
 }
@@ -2553,7 +2553,7 @@ nk_result NK_CALL nk_surface_accessibility_clear(nk_handle handle) {
     const auto result = java_void_surface(resource, "clearSurfaceAccessibility",
                                           "(Landroid/view/SurfaceView;)V", arguments);
     if (result == NK_OK)
-        resource->semantic_parents.clear();
+        resource->semantic_tree.clear();
     return result;
 }
 
@@ -2566,8 +2566,7 @@ nk_result NK_CALL nk_surface_accessibility_set_focus(nk_handle handle,
         return NK_ERROR_INVALID_HANDLE;
     if (node > INT_MAX)
         return NK_ERROR_INVALID_ARGUMENT;
-    if (node != NK_ACCESSIBILITY_ROOT &&
-        resource->semantic_parents.find(node) == resource->semantic_parents.end())
+    if (node != NK_ACCESSIBILITY_ROOT && !resource->semantic_tree.nodes.count(node))
         return NK_ERROR_INVALID_ARGUMENT;
     jvalue arguments[2]{};
     arguments[0].l = resource->view;
@@ -2592,21 +2591,15 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
         nk::core::set_error("invalid accessibility update");
         return NK_ERROR_INVALID_ARGUMENT;
     }
-    auto parents = resource->semantic_parents;
-    for (uint32_t index = 0; index < update->removed_node_count; ++index) {
-        const auto removed = update->removed_nodes[index];
-        if (!removed || parents.find(removed) == parents.end()) {
+    // Checked in full before Java sees it, so an invalid update leaves the tree as it was.
+    AndroidSemanticTree::Check check(resource->semantic_tree);
+    for (uint32_t index = 0; index < update->removed_node_count; ++index)
+        if (!check.remove(update->removed_nodes[index])) {
             nk::core::set_error("accessibility update removes an unknown node");
             return NK_ERROR_INVALID_ARGUMENT;
         }
-        std::vector<nk_accessibility_node_id> pending{removed};
-        for (std::size_t item = 0; item < pending.size(); ++item)
-            for (const auto &[candidate, parent] : parents)
-                if (parent == pending[item])
-                    pending.push_back(candidate);
-        for (const auto id : pending)
-            parents.erase(id);
-    }
+    std::vector<AndroidSemanticNode> set_nodes;
+    set_nodes.reserve(update->node_count);
     for (uint32_t index = 0; index < update->node_count; ++index) {
         const auto &node = update->nodes[index];
         constexpr auto all_states =
@@ -2644,23 +2637,19 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
             (node.role == NK_ACCESSIBILITY_SLIDER && (node.numeric_minimum > node.numeric_maximum ||
                                                       node.numeric_value < node.numeric_minimum ||
                                                       node.numeric_value > node.numeric_maximum)) ||
-            (node.parent_id && parents.find(node.parent_id) == parents.end())) {
+            (node.parent_id && !check.exists(node.parent_id))) {
             nk::core::set_error("invalid node in accessibility update");
             return NK_ERROR_INVALID_ARGUMENT;
         }
-        auto ancestor = node.parent_id;
-        for (std::size_t depth = 0; ancestor; ++depth) {
-            if (ancestor == node.id || depth > parents.size()) {
-                nk::core::set_error("accessibility update would create a cycle");
-                return NK_ERROR_INVALID_ARGUMENT;
-            }
-            const auto found = parents.find(ancestor);
-            ancestor = found == parents.end() ? 0 : found->second;
+        if (!check.may_attach(node.id, node.parent_id)) {
+            nk::core::set_error("accessibility update would create a cycle");
+            return NK_ERROR_INVALID_ARGUMENT;
         }
-        parents[node.id] = node.parent_id;
+        check.set(node.id, node.parent_id);
+        set_nodes.push_back({node.id, node.parent_id, node.child_index});
     }
     if ((update->flags & NK_ACCESSIBILITY_UPDATE_FOCUS) && update->focus &&
-        parents.find(update->focus) == parents.end()) {
+        !check.exists(update->focus)) {
         nk::core::set_error("accessibility update focuses an unknown node");
         return NK_ERROR_INVALID_ARGUMENT;
     }
@@ -2750,7 +2739,7 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
     env->DeleteLocalRef(removed);
     env->DeleteLocalRef(string_class);
     if (result == NK_OK)
-        resource->semantic_parents = std::move(parents);
+        resource->semantic_tree.apply(check.removed(), set_nodes);
     return result;
 }
 
@@ -2762,8 +2751,7 @@ nk_result NK_CALL nk_surface_accessibility_set_text_ranges(
     auto resource = surface(handle);
     if (!resource)
         return NK_ERROR_INVALID_HANDLE;
-    if (!node || node > INT_MAX ||
-        resource->semantic_parents.find(node) == resource->semantic_parents.end() ||
+    if (!node || node > INT_MAX || !resource->semantic_tree.nodes.count(node) ||
         (range_count && !ranges) || range_count > INT_MAX / 4) {
         nk::core::set_error("invalid accessibility text ranges");
         return NK_ERROR_INVALID_ARGUMENT;
