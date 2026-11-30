@@ -76,6 +76,19 @@
 }
 @end
 
+// A utility window: AppKit gives the utility style only to panels, and refuses it on an NSWindow.
+@interface NKPanel : NSPanel
+@end
+
+@implementation NKPanel
+- (BOOL)canBecomeKeyWindow {
+    return YES;
+}
+- (BOOL)canBecomeMainWindow {
+    return YES;
+}
+@end
+
 @interface NKWindowDelegate : NSObject <NSWindowDelegate>
 @property(nonatomic, assign) void *resource;
 @end
@@ -4065,19 +4078,31 @@ nk_result NK_CALL nk_window_create(const nk_window_options *options, nk_handle *
         auto resource = std::make_shared<MacWindowResource>();
         resource->owner = options->owner;
         resource->modal = (options->flags & NK_WINDOW_MODAL) != 0;
-        NSWindowStyleMask style = (options->flags & NK_WINDOW_BORDERLESS)
-                                      ? NSWindowStyleMaskBorderless
-                                      : NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                            NSWindowStyleMaskMiniaturizable;
-        if (options->kind == NK_WINDOW_UTILITY)
+        const bool borderless = (options->flags & NK_WINDOW_BORDERLESS) != 0;
+        const bool utility = options->kind == NK_WINDOW_UTILITY;
+        NSWindowStyleMask style = borderless ? NSWindowStyleMaskBorderless
+                                             : NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                   NSWindowStyleMaskMiniaturizable;
+        // The utility style needs a titled panel; a borderless utility window is a borderless panel.
+        if (utility && !borderless)
             style |= NSWindowStyleMaskUtilityWindow;
         if (options->flags & NK_WINDOW_RESIZABLE)
             style |= NSWindowStyleMaskResizable;
-        resource->window =
-            [[NKWindow alloc] initWithContentRect:NSMakeRect(0, 0, options->width, options->height)
-                                        styleMask:style
-                                          backing:NSBackingStoreBuffered
-                                            defer:NO];
+        const NSRect frame = NSMakeRect(0, 0, options->width, options->height);
+        if (utility) {
+            NKPanel *panel = [[NKPanel alloc] initWithContentRect:frame
+                                                        styleMask:style
+                                                          backing:NSBackingStoreBuffered
+                                                            defer:NO];
+            // A utility window stays shown while another app is active, as on the other platforms.
+            panel.hidesOnDeactivate = NO;
+            resource->window = panel;
+        } else {
+            resource->window = [[NKWindow alloc] initWithContentRect:frame
+                                                           styleMask:style
+                                                             backing:NSBackingStoreBuffered
+                                                               defer:NO];
+        }
         if (!resource->window)
             return fail(NK_ERROR_UNKNOWN, "could not create Cocoa window");
         NSString *title = string(options->title);
