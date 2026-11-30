@@ -67,6 +67,10 @@ add_library(nativekit_daisysp OBJECT
 target_compile_features(nativekit_daisysp PRIVATE cxx_std_17)
 # All Daisy headers and compiled sources must share the host random binding.
 target_compile_definitions(nativekit_daisysp PRIVATE DAISYSP_SCOPED_RANDOM)
+# Daisy uses math.h's M_E and M_PI, which the Windows C runtime declares only on request.
+if(WIN32)
+    target_compile_definitions(nativekit_daisysp PRIVATE _USE_MATH_DEFINES)
+endif()
 set_target_properties(nativekit_daisysp PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CXX_VISIBILITY_PRESET hidden
