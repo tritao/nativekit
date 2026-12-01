@@ -45,9 +45,7 @@
 #include <shobjidl.h>
 #include <shlobj.h>
 #include <shellapi.h>
-#if defined(NK_APPLICATION_ICON_RESOURCE_ID)
 #include <propkey.h>
-#endif
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
@@ -382,6 +380,8 @@ struct WinWindowResource final : nk::core::Resource {
     HWND window = nullptr;
     HICON icon_small = nullptr;
     HICON icon_big = nullptr;
+    // Whether the window has its own taskbar identity (application ID and icon), cleared before it is destroyed.
+    bool taskbar_identity = false;
     nk_handle handle = NK_INVALID_HANDLE;
     nk_handle owner = NK_INVALID_HANDLE;
     bool modal = false;
@@ -428,9 +428,9 @@ struct WinWindowResource final : nk::core::Resource {
         if (pointer_captured && GetCapture() == window)
             ReleaseCapture();
         if (owns_window && window && IsWindow(window)) {
-#if defined(NK_APPLICATION_ICON_RESOURCE_ID)
             Microsoft::WRL::ComPtr<IPropertyStore> properties;
-            if (SUCCEEDED(SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(&properties)))) {
+            if (taskbar_identity &&
+                SUCCEEDED(SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(&properties)))) {
                 // Window property-store values must be released before destruction.
                 const PROPVARIANT empty{};
                 properties->SetValue(PKEY_AppUserModel_ID, empty);
@@ -438,7 +438,6 @@ struct WinWindowResource final : nk::core::Resource {
                 properties->SetValue(PKEY_AppUserModel_RelaunchCommand, empty);
                 properties->SetValue(PKEY_AppUserModel_RelaunchDisplayNameResource, empty);
             }
-#endif
             DestroyWindow(window);
         }
         if (icon_small)
@@ -3468,6 +3467,52 @@ nk_result get_system_directory(nk_system_directory_kind kind, std::string &outpu
     return output.empty() ? fail(NK_ERROR_UNKNOWN, "could not encode system directory") : NK_OK;
 }
 
+std::wstring environment_text(const wchar_t *name) {
+    const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
+    if (!size)
+        return {};
+    std::wstring text(size, L'\0');
+    const DWORD length = GetEnvironmentVariableW(name, text.data(), size);
+    if (!length || length >= size)
+        return {};
+    text.resize(length);
+    return text;
+}
+
+// The icon Explorer shows for an application's taskbar group, as "<file>,<icon>": NK_APPLICATION_RELAUNCH_ICON when the
+// launcher sets one; the icon resource NK_APPLICATION_ICON_RESOURCE_ID of this library when it is built with one; otherwise
+// the first icon of nativekit_application_icon.dll, a resource-only library an application can put on its library path so
+// that it shares the one NativeKit build instead of compiling its own with an icon. Empty when the application has none:
+// its windows then keep the default taskbar identity.
+std::wstring application_icon_resource() {
+    if (auto relaunch_icon = environment_text(L"NK_APPLICATION_RELAUNCH_ICON"); !relaunch_icon.empty())
+        return relaunch_icon;
+#if defined(NK_APPLICATION_ICON_RESOURCE_ID)
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&nk_window_create), &module)) {
+        std::wstring path(32768, L'\0');
+        const DWORD length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+        if (length && length < path.size()) {
+            path.resize(length);
+            return path + L",-" + std::to_wstring(NK_APPLICATION_ICON_RESOURCE_ID);
+        }
+    }
+#endif
+    // Looked up once: the library path does not change while windows open.
+    static const std::wstring icon_library = [] {
+        std::wstring path(32768, L'\0');
+        const DWORD length = SearchPathW(nullptr, L"nativekit_application_icon.dll", nullptr,
+                                         static_cast<DWORD>(path.size()), path.data(), nullptr);
+        if (!length || length >= path.size())
+            return std::wstring{};
+        path.resize(length);
+        return path + L",0";
+    }();
+    return icon_library;
+}
+
 } // namespace
 
 namespace nk::core::system_backend {
@@ -3751,42 +3796,20 @@ nk_result NK_CALL nk_window_create(const nk_window_options *options, nk_handle *
             nullptr, GetModuleHandleW(nullptr), resource.get());
         if (!resource->window)
             return fail(NK_ERROR_UNKNOWN, "could not create Win32 window");
-#if defined(NK_APPLICATION_ICON_RESOURCE_ID)
-        if (!application_id.empty() && options->kind == NK_WINDOW_NORMAL) {
+        const auto icon_resource = !application_id.empty() && options->kind == NK_WINDOW_NORMAL
+                                       ? application_icon_resource()
+                                       : std::wstring{};
+        if (!icon_resource.empty()) {
             // An explicit window ID and resource icon prevent Explorer from using
             // the interpreter executable's generic icon for the taskbar group.
-            HMODULE module = nullptr;
-            if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                    reinterpret_cast<LPCWSTR>(&nk_window_create), &module))
-                return fail(NK_ERROR_UNKNOWN, "could not locate application icon module");
-            std::wstring path(32768, L'\0');
-            const DWORD length =
-                GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
-            if (!length || length >= path.size())
-                return fail(NK_ERROR_UNKNOWN, "could not read application icon module path");
-            path.resize(length);
-            const auto icon_resource =
-                path + L",-" + std::to_wstring(NK_APPLICATION_ICON_RESOURCE_ID);
             Microsoft::WRL::ComPtr<IPropertyStore> properties;
             if (FAILED(SHGetPropertyStoreForWindow(resource->window, IID_PPV_ARGS(&properties))))
                 return fail(NK_ERROR_UNKNOWN, "could not access Windows taskbar properties");
             PROPVARIANT value{};
             value.vt = VT_LPWSTR;
-            const auto environment_value = [](const wchar_t *name) {
-                const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
-                if (!size)
-                    return std::wstring{};
-                std::wstring text(size, L'\0');
-                const DWORD length = GetEnvironmentVariableW(name, text.data(), size);
-                if (!length || length >= size)
-                    return std::wstring{};
-                text.resize(length);
-                return text;
-            };
-            const auto relaunch_command = environment_value(L"NK_APPLICATION_RELAUNCH_COMMAND");
-            const auto relaunch_name = environment_value(L"NK_APPLICATION_RELAUNCH_DISPLAY_NAME");
-            const auto relaunch_icon = environment_value(L"NK_APPLICATION_RELAUNCH_ICON");
+            resource->taskbar_identity = true;
+            const auto relaunch_command = environment_text(L"NK_APPLICATION_RELAUNCH_COMMAND");
+            const auto relaunch_name = environment_text(L"NK_APPLICATION_RELAUNCH_DISPLAY_NAME");
             // Hosted applications can provide a launcher that restores their
             // arguments and environment. Windows requires command and name together.
             if (!relaunch_command.empty() && !relaunch_name.empty()) {
@@ -3798,8 +3821,7 @@ nk_result NK_CALL nk_window_create(const nk_window_options *options, nk_handle *
                         properties->SetValue(PKEY_AppUserModel_RelaunchDisplayNameResource, value)))
                     return fail(NK_ERROR_UNKNOWN, "could not set Windows taskbar relaunch name");
             }
-            value.pwszVal = const_cast<wchar_t *>(relaunch_icon.empty() ? icon_resource.c_str()
-                                                                        : relaunch_icon.c_str());
+            value.pwszVal = const_cast<wchar_t *>(icon_resource.c_str());
             if (FAILED(properties->SetValue(PKEY_AppUserModel_RelaunchIconResource, value)))
                 return fail(NK_ERROR_UNKNOWN, "could not set Windows taskbar icon resource");
             const auto id = wide(application_id.c_str());
@@ -3807,7 +3829,6 @@ nk_result NK_CALL nk_window_create(const nk_window_options *options, nk_handle *
             if (FAILED(properties->SetValue(PKEY_AppUserModel_ID, value)))
                 return fail(NK_ERROR_UNKNOWN, "could not set Windows taskbar window identity");
         }
-#endif
         resource->handle = nk::core::handles().insert(nk::core::ResourceType::window, resource);
         if (resource->handle == NK_INVALID_HANDLE)
             return fail(NK_ERROR_OUT_OF_MEMORY, "window handle registry is full");
