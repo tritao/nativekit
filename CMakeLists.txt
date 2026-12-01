@@ -74,6 +74,9 @@ if(ANDROID)
     set(NK_BUILD_SHARED ON)
 endif()
 
+# The format targets are for working on NativeKit itself: a project that adds it as a subdirectory does not get them, nor
+# the recursive glob, which CONFIGURE_DEPENDS would otherwise re-check before every build of that project.
+if(PROJECT_IS_TOP_LEVEL)
 find_program(NK_CLANG_FORMAT NAMES clang-format clang-format-20 clang-format-19
     clang-format-18 clang-format-17)
 file(GLOB_RECURSE NK_FORMAT_SOURCES CONFIGURE_DEPENDS
@@ -115,6 +118,7 @@ if(NK_CLANG_FORMAT)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckEmbeddedScript.cmake
         COMMENT "Checking NativeKit source formatting"
         VERBATIM)
+endif()
 endif()
 
 set(NK_LIBRARY_TYPE STATIC)
