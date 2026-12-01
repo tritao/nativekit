@@ -74,47 +74,51 @@ if(ANDROID)
     set(NK_BUILD_SHARED ON)
 endif()
 
-find_program(NK_CLANG_FORMAT NAMES clang-format clang-format-20 clang-format-19
-    clang-format-18 clang-format-17)
-file(GLOB_RECURSE NK_FORMAT_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.[ch]"
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/*.[ch]"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.[ch]"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cxx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hh"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hxx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.m"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.mm"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.[ch]"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cxx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.hh"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.hxx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/modules/*/examples/*.[ch]"
-    "${CMAKE_CURRENT_SOURCE_DIR}/modules/*/include/*.[ch]"
-    "${CMAKE_CURRENT_SOURCE_DIR}/modules/*/src/*.[ch]"
-    "${CMAKE_CURRENT_SOURCE_DIR}/modules/*/src/*.cpp"
-)
-if(NK_CLANG_FORMAT)
-    add_custom_target(format
-        COMMAND ${NK_CLANG_FORMAT} -i ${NK_FORMAT_SOURCES}
-        COMMENT "Formatting NativeKit sources"
-        VERBATIM)
-    # ClangFormat reads JavaScript in EM_ASM/EM_JS as C++ and splits `===` and `!==`; the check below catches any
-    # embedded script left outside a `// clang-format off` region.
-    string(REPLACE ";" "\n" NK_FORMAT_SOURCE_LINES "${NK_FORMAT_SOURCES}")
-    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/format-sources.txt" "${NK_FORMAT_SOURCE_LINES}\n")
-    add_custom_target(format-check
-        COMMAND ${NK_CLANG_FORMAT} --dry-run --Werror ${NK_FORMAT_SOURCES}
-        COMMAND ${CMAKE_COMMAND} -DNK_FORMAT_SOURCE_LIST=${CMAKE_CURRENT_BINARY_DIR}/format-sources.txt
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckEmbeddedScript.cmake
-        COMMENT "Checking NativeKit source formatting"
-        VERBATIM)
+# The format targets are for working on NativeKit itself: a project that adds it as a subdirectory does not get them, nor
+# the recursive glob, which CONFIGURE_DEPENDS would otherwise re-check before every build of that project.
+if(PROJECT_IS_TOP_LEVEL)
+    find_program(NK_CLANG_FORMAT NAMES clang-format clang-format-20 clang-format-19
+        clang-format-18 clang-format-17)
+    file(GLOB_RECURSE NK_FORMAT_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.[ch]"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/*.[ch]"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.[ch]"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cxx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hh"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hxx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.m"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.mm"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.[ch]"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cxx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.hh"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.hxx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/modules/*/examples/*.[ch]"
+        "${CMAKE_CURRENT_SOURCE_DIR}/modules/*/include/*.[ch]"
+        "${CMAKE_CURRENT_SOURCE_DIR}/modules/*/src/*.[ch]"
+        "${CMAKE_CURRENT_SOURCE_DIR}/modules/*/src/*.cpp"
+    )
+    if(NK_CLANG_FORMAT)
+        add_custom_target(format
+            COMMAND ${NK_CLANG_FORMAT} -i ${NK_FORMAT_SOURCES}
+            COMMENT "Formatting NativeKit sources"
+            VERBATIM)
+        # ClangFormat reads JavaScript in EM_ASM/EM_JS as C++ and splits `===` and `!==`; the check below catches any
+        # embedded script left outside a `// clang-format off` region.
+        string(REPLACE ";" "\n" NK_FORMAT_SOURCE_LINES "${NK_FORMAT_SOURCES}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/format-sources.txt" "${NK_FORMAT_SOURCE_LINES}\n")
+        add_custom_target(format-check
+            COMMAND ${NK_CLANG_FORMAT} --dry-run --Werror ${NK_FORMAT_SOURCES}
+            COMMAND ${CMAKE_COMMAND} -DNK_FORMAT_SOURCE_LIST=${CMAKE_CURRENT_BINARY_DIR}/format-sources.txt
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckEmbeddedScript.cmake
+            COMMENT "Checking NativeKit source formatting"
+            VERBATIM)
+    endif()
 endif()
 
 set(NK_LIBRARY_TYPE STATIC)
