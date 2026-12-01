@@ -224,6 +224,7 @@ struct GtkAccessibilityNode {
     nk_accessibility_role role = NK_ACCESSIBILITY_GROUP;
     nk_accessibility_states states = 0;
     nk_accessibility_actions actions = 0;
+    nk_accessibility_node_flags flags = 0;
     float x = 0;
     float y = 0;
     float width = 0;
@@ -365,6 +366,21 @@ const GtkAccessibilityNode *accessibility_node(const NkAccessibilityElement *ele
         return nullptr;
     const auto found = resource->accessibility.nodes.find(element->id);
     return found == resource->accessibility.nodes.end() ? nullptr : &found->second;
+}
+
+using GtkAccessibilityRect = nk::core::AccessibilityTree<GtkAccessibilityNode>::Rect;
+
+/* `element`'s bounds on the surface, resolved through the ancestors they are relative to. */
+GtkAccessibilityRect accessibility_bounds(const NkAccessibilityElement *element) {
+    const auto *resource = accessibility_resource(element ? element->root : nullptr);
+    return resource ? resource->accessibility.bounds(element->id) : GtkAccessibilityRect{};
+}
+
+/* The surface-local origin of the space `element`'s text ranges are given in. */
+GtkAccessibilityRect accessibility_space(const NkAccessibilityElement *element) {
+    const auto *resource = accessibility_resource(element ? element->root : nullptr);
+    const auto *node = accessibility_node(element);
+    return resource && node ? resource->accessibility.space_of(*node) : GtkAccessibilityRect{};
 }
 
 AtkRole gtk_accessibility_role(nk_accessibility_role role) {
@@ -911,16 +927,20 @@ void gtk_accessibility_text_extents(AtkText *text, gint offset, gint *x, gint *y
     gint top = 0;
     if (element)
         accessibility_origin(*element, coords, left, top);
+    const auto bounds = accessibility_bounds(element);
     if (x)
-        *x = left + (node ? static_cast<gint>(node->x) : 0);
+        *x = left + (node ? static_cast<gint>(bounds.x) : 0);
     if (y)
-        *y = top + (node ? static_cast<gint>(node->y) : 0);
+        *y = top + (node ? static_cast<gint>(bounds.y) : 0);
     if (width)
-        *width = node ? static_cast<gint>(node->width) : 0;
+        *width = node ? static_cast<gint>(bounds.width) : 0;
     if (height)
-        *height = node ? static_cast<gint>(node->height) : 0;
+        *height = node ? static_cast<gint>(bounds.height) : 0;
     if (!node)
         return;
+    const auto space = accessibility_space(element);
+    left += static_cast<gint>(space.x);
+    top += static_cast<gint>(space.y);
     const auto absolute =
         node->text_start + static_cast<nk_accessibility_text_position>(std::max(offset, 0));
     for (const auto &range : node->text_ranges) {
@@ -955,6 +975,9 @@ void gtk_accessibility_text_range_extents(AtkText *text, gint start, gint end, A
     gint origin_y = 0;
     if (element)
         accessibility_origin(*element, coords, origin_x, origin_y);
+    const auto space = accessibility_space(element);
+    origin_x += static_cast<gint>(space.x);
+    origin_y += static_cast<gint>(space.y);
     bool found = false;
     for (const auto &range : node->text_ranges) {
         const auto local_start =
@@ -991,6 +1014,9 @@ gint gtk_accessibility_text_offset_at_point(AtkText *text, gint x, gint y, AtkCo
     gint origin_x = 0;
     gint origin_y = 0;
     accessibility_origin(*element, coords, origin_x, origin_y);
+    const auto space = accessibility_space(element);
+    origin_x += static_cast<gint>(space.x);
+    origin_y += static_cast<gint>(space.y);
     for (const auto &range : node->text_ranges) {
         const gint left = origin_x + static_cast<gint>(range.x);
         const gint top = origin_y + static_cast<gint>(range.y);
@@ -1147,14 +1173,15 @@ void gtk_accessibility_component_extents(AtkComponent *component, gint *x, gint 
     gint origin_y = 0;
     if (element)
         accessibility_origin(*element, coords, origin_x, origin_y);
+    const auto bounds = accessibility_bounds(element);
     if (x)
-        *x = origin_x + (node ? static_cast<gint>(node->x) : 0);
+        *x = origin_x + (node ? static_cast<gint>(bounds.x) : 0);
     if (y)
-        *y = origin_y + (node ? static_cast<gint>(node->y) : 0);
+        *y = origin_y + (node ? static_cast<gint>(bounds.y) : 0);
     if (width)
-        *width = node ? static_cast<gint>(node->width) : 0;
+        *width = node ? static_cast<gint>(bounds.width) : 0;
     if (height)
-        *height = node ? static_cast<gint>(node->height) : 0;
+        *height = node ? static_cast<gint>(bounds.height) : 0;
 }
 
 gboolean gtk_accessibility_component_contains(AtkComponent *component, gint x, gint y,
@@ -1433,7 +1460,7 @@ bool copy_gtk_accessibility_node(const nk_accessibility_node &node,
                                  GtkAccessibilityNode &copy) {
     const char *value = node.value ? node.value : "";
     if (node.struct_size < sizeof(node) || node.id == NK_ACCESSIBILITY_ROOT ||
-        node.role > NK_ACCESSIBILITY_ALERT ||
+        (node.flags & ~nk::core::accessibility_node_flags) || node.role > NK_ACCESSIBILITY_ALERT ||
         node.orientation > NK_ACCESSIBILITY_ORIENTATION_VERTICAL ||
         !g_utf8_validate(value, -1, nullptr) ||
         (node.label && !g_utf8_validate(node.label, -1, nullptr)) ||
@@ -1479,6 +1506,7 @@ bool copy_gtk_accessibility_node(const nk_accessibility_node &node,
     copy.role = node.role;
     copy.states = node.states;
     copy.actions = node.actions;
+    copy.flags = node.flags;
     copy.x = node.x;
     copy.y = node.y;
     copy.width = node.width;
@@ -5251,12 +5279,14 @@ nk_result NK_CALL nk_surface_create(nk_handle parent_handle, const nk_surface_op
             gint width = options->width, height = options->height;
             if (resource->fill_window) {
                 gtk_window_get_size(GTK_WINDOW(parent->window), &width, &height);
-                g_signal_connect_object(parent->container, "size-allocate",
+                g_signal_connect_object(
+                    parent->container, "size-allocate",
                     G_CALLBACK(+[](GtkWidget *, GtkAllocation *bounds, GtkWidget *child) {
                         GtkAllocation child_bounds = *bounds;
                         child_bounds.x = child_bounds.y = 0;
                         gtk_widget_size_allocate(child, &child_bounds);
-                    }), resource->widget, G_CONNECT_AFTER);
+                    }),
+                    resource->widget, G_CONNECT_AFTER);
             }
             gtk_widget_set_size_request(resource->widget, width, height);
             gtk_fixed_put(GTK_FIXED(parent->container), resource->widget,
@@ -5644,8 +5674,9 @@ nk_result NK_CALL nk_surface_request_frame(nk_handle handle) {
     return NK_OK;
 }
 
-nk_result NK_CALL nk_surface_get_presentation_feedback(
-    nk_surface handle, int64_t frame_id, int64_t *out_frame_id, double *out_presentation_seconds) {
+nk_result NK_CALL nk_surface_get_presentation_feedback(nk_surface handle, int64_t frame_id,
+                                                       int64_t *out_frame_id,
+                                                       double *out_presentation_seconds) {
     if (const auto result = enter_ui(); result != NK_OK)
         return result;
     auto resource = surface(handle);
@@ -5797,8 +5828,9 @@ nk_result NK_CALL nk_webview_create(nk_handle parent_handle, const nk_webview_op
         gtk_widget_set_size_request(resource->widget, options->width, options->height);
         gtk_fixed_put(GTK_FIXED(parent->container), resource->widget, options->x, options->y);
 #ifdef GDK_WINDOWING_X11
-        // Over a GtkGLArea, a client-side child window is repainted with every GL frame, and the web content flickers
-        // as the GL area redraws; a native X window is stacked above the GL surface by the server instead.
+        // Over a GtkGLArea, a client-side child window is repainted with every GL frame, and the
+        // web content flickers as the GL area redraws; a native X window is stacked above the GL
+        // surface by the server instead.
         gtk_widget_realize(resource->widget);
         if (GdkWindow *own = gtk_widget_get_window(resource->widget); own && GDK_IS_X11_WINDOW(own))
             gdk_window_ensure_native(own);

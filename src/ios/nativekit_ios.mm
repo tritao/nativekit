@@ -10,6 +10,7 @@
 #include "nativekit_webview.h"
 #include "nativekit_window.h"
 
+#include "core/accessibility_tree.hpp"
 #include "core/event_queue.hpp"
 #include "core/boundary.hpp"
 #include "core/error.hpp"
@@ -158,6 +159,7 @@ struct IOSAccessibilityNode {
     nk_accessibility_role role = NK_ACCESSIBILITY_GROUP;
     nk_accessibility_states states = 0;
     nk_accessibility_actions actions = 0;
+    nk_accessibility_node_flags flags = 0;
     float x = 0;
     float y = 0;
     float width = 0;
@@ -634,7 +636,7 @@ bool copy_accessibility_node(
     std::vector<uint32_t> value_codepoints;
     if (!decode_utf8(node.value ? node.value : "", value_codepoints) || !valid_utf8(node.label) ||
         node.struct_size < sizeof(node) || node.id == NK_ACCESSIBILITY_ROOT ||
-        node.role > NK_ACCESSIBILITY_ALERT ||
+        (node.flags & ~nk::core::accessibility_node_flags) || node.role > NK_ACCESSIBILITY_ALERT ||
         node.orientation > NK_ACCESSIBILITY_ORIENTATION_VERTICAL ||
         (node.states & ~ios_accessibility_states) || (node.actions & ~ios_accessibility_actions) ||
         !std::isfinite(node.x) || !std::isfinite(node.y) || !std::isfinite(node.width) ||
@@ -674,6 +676,7 @@ bool copy_accessibility_node(
     copy.role = node.role;
     copy.states = node.states;
     copy.actions = node.actions;
+    copy.flags = node.flags;
     copy.x = node.x;
     copy.y = node.y;
     copy.width = node.width;
@@ -879,7 +882,10 @@ void refresh_accessibility_elements(IOSSurface &resource) noexcept {
                     element.accessibilityValue =
                         node.value.empty() ? nil : native_string(node.value.c_str());
                     element.accessibilityTraits = accessibility_traits(node);
-                    const CGRect local = CGRectMake(node.x, node.y, node.width, node.height);
+                    const auto bounds =
+                        nk::core::accessibility_bounds(resource.accessibility_nodes, id);
+                    const CGRect local =
+                        CGRectMake(bounds.x, bounds.y, bounds.width, bounds.height);
                     element.accessibilityFrame =
                         resource.input_view ? [resource.input_view convertRect:local toView:nil]
                                             : local;

@@ -155,6 +155,73 @@ static void check_incremental_updates(nk_surface surface) {
     assert(atk_object_get_n_accessible_children(root) == 0);
 }
 
+/* Extents relative to `reference`'s, as ATK reports them in window coordinates. */
+static void extents(AtkObject *object, AtkObject *reference, gint *x, gint *y, gint *width,
+                    gint *height) {
+    gint origin_x = 0, origin_y = 0, ignored = 0;
+    atk_component_get_extents(ATK_COMPONENT(reference), &origin_x, &origin_y, &ignored, &ignored,
+                              ATK_XY_WINDOW);
+    atk_component_get_extents(ATK_COMPONENT(object), x, y, width, height, ATK_XY_WINDOW);
+    *x -= origin_x;
+    *y -= origin_y;
+}
+
+/* Relative bounds are placed after the parent and clipped by what the ancestors clip, so moving a
+   scrolled container moves its rows without them being sent again. */
+static void check_relative_bounds(nk_surface surface) {
+    AtkObject *root = surface_accessible();
+    nk_accessibility_node tree[4];
+    tree[0] = make_node(1, NK_ACCESSIBILITY_ROOT, NK_ACCESSIBILITY_SCROLL_AREA, "Viewport", NULL);
+    tree[0].x = 10;
+    tree[0].y = 20;
+    tree[0].width = 100;
+    tree[0].height = 50;
+    tree[0].flags =
+        NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS | NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY;
+    tree[1] = make_node(2, 1, NK_ACCESSIBILITY_GROUP, "Content", NULL);
+    tree[1].width = 100;
+    tree[1].height = 200;
+    tree[1].flags = NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS;
+    tree[2] = make_node(3, 2, NK_ACCESSIBILITY_BUTTON, "Row", NULL);
+    tree[2].x = 5;
+    tree[2].y = 30;
+    tree[2].width = 150;
+    tree[2].height = 40;
+    tree[2].flags = NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS;
+    tree[3] = make_node(4, 2, NK_ACCESSIBILITY_BUTTON, "Popup", NULL);
+    tree[3].x = 200;
+    tree[3].y = 7;
+    tree[3].width = 30;
+    tree[3].height = 9;
+    tree[3].child_index = 1;
+    assert(apply(surface, tree, 4, NULL, 0) == NK_OK);
+    AtkObject *viewport = child_at(root, 0), *content = child_at(viewport, 0);
+    AtkObject *row = child_at(content, 0), *popup = child_at(content, 1);
+    gint x = 0, y = 0, width = 0, height = 0;
+    extents(row, viewport, &x, &y, &width, &height);
+    /* Placed at 15,50 on the surface, 5,30 from the viewport at 10,20, which clips it vertically
+       at 70 but not horizontally. */
+    assert(x == 5 && y == 30 && width == 150 && height == 20);
+    extents(popup, viewport, &x, &y, &width, &height);
+    assert(x == 190 && y == -13 && width == 30 && height == 9);
+
+    /* Scrolling moves the content alone. */
+    nk_accessibility_node scrolled = tree[1];
+    scrolled.y = -25;
+    assert(apply(surface, &scrolled, 1, NULL, 0) == NK_OK);
+    extents(row, viewport, &x, &y, &width, &height);
+    assert(x == 5 && y == 5 && width == 150 && height == 40);
+    scrolled.y = -100;
+    assert(apply(surface, &scrolled, 1, NULL, 0) == NK_OK);
+    extents(row, viewport, &x, &y, &width, &height);
+    assert(height == 0);
+
+    nk_accessibility_node unknown = tree[2];
+    unknown.flags = 1u << 7;
+    assert(apply(surface, &unknown, 1, NULL, 0) != NK_OK);
+    assert(nk_surface_accessibility_clear(surface) == NK_OK);
+}
+
 int main(void) {
     nk_init_options init = {0};
     init.struct_size = sizeof(init);
@@ -178,6 +245,7 @@ int main(void) {
     nk_surface surface = NK_INVALID_HANDLE;
     assert(nk_surface_create(window, &surface_options, &surface) == NK_OK);
     check_incremental_updates(surface);
+    check_relative_bounds(surface);
 
     nk_accessibility_node root =
         make_node(1, NK_ACCESSIBILITY_ROOT, NK_ACCESSIBILITY_GROUP, "Document", NULL);

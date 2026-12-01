@@ -75,6 +75,7 @@ struct WebAccessibilityNode {
     nk_accessibility_role role = NK_ACCESSIBILITY_GROUP;
     nk_accessibility_states states = 0;
     nk_accessibility_actions actions = 0;
+    nk_accessibility_node_flags flags = 0;
     float x = 0;
     float y = 0;
     float width = 0;
@@ -504,6 +505,8 @@ bool copy_web_accessibility_node(const nk_accessibility_node &node,
         return invalid_node("Web accessibility node has unknown state flags");
     if (node.actions & ~web_accessibility_actions)
         return invalid_node("Web accessibility node has unknown action flags");
+    if (node.flags & ~nk::core::accessibility_node_flags)
+        return invalid_node("Web accessibility node has unknown node flags");
     if (!std::isfinite(node.x) || !std::isfinite(node.y) || !std::isfinite(node.width) ||
         !std::isfinite(node.height) || node.width < 0 || node.height < 0)
         return invalid_node("Web accessibility node geometry is invalid");
@@ -538,6 +541,7 @@ bool copy_web_accessibility_node(const nk_accessibility_node &node,
     copy.role = node.role;
     copy.states = node.states;
     copy.actions = node.actions;
+    copy.flags = node.flags;
     copy.x = node.x;
     copy.y = node.y;
     copy.width = node.width;
@@ -771,6 +775,12 @@ void append_json_node(std::string &json, const WebAccessibilityNode &node,
     add_bool("hasPopup", (node.states & NK_ACCESSIBILITY_HAS_POPUP) != 0);
     json += ",\"canFocus\":";
     json += (node.actions & NK_ACCESSIBILITY_CAN_FOCUS) ? "true" : "false";
+    json += ",\"relative\":";
+    json += (node.flags & NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS) ? "true" : "false";
+    json += ",\"clipsX\":";
+    json += (node.flags & NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY) ? "true" : "false";
+    json += ",\"clipsY\":";
+    json += (node.flags & NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY) ? "true" : "false";
     json += ",\"x\":";
     append_json_number(json, node.x);
     json += ",\"y\":";

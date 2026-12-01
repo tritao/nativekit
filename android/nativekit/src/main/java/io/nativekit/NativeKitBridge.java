@@ -23,6 +23,7 @@ import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.PixelFormat;
+import android.graphics.PointF;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -348,6 +349,7 @@ final class NativeKitBridge {
             int role;
             int states;
             int actions;
+            int flags;
             float x;
             float y;
             float width;
@@ -412,16 +414,65 @@ final class NativeKitBridge {
 
         private int semanticNodeAt(float x, float y) {
             SemanticNode result = null;
+            RectF resultBounds = null;
             for (SemanticNode node : semanticNodes.values()) {
-                if (x < node.x || y < node.y || x >= node.x + node.width ||
-                    y >= node.y + node.height)
+                RectF bounds = semanticBounds(node);
+                if (x < bounds.left || y < bounds.top || x >= bounds.right || y >= bounds.bottom)
                     continue;
                 if (result == null || semanticDepth(node) > semanticDepth(result) ||
                     (semanticDepth(node) == semanticDepth(result) &&
-                     node.width * node.height < result.width * result.height))
+                     bounds.width() * bounds.height() <
+                         resultBounds.width() * resultBounds.height())) {
                     result = node;
+                    resultBounds = bounds;
+                }
             }
             return result == null ? 0 : result.id;
+        }
+
+        /* The surface-local origin of the space a node's x, y and text ranges are given in: the
+           surface's, or with relative bounds its parent's top-left corner, found the same way. */
+        private PointF semanticSpace(SemanticNode node) {
+            PointF origin = new PointF();
+            for (int depth = 0; (node.flags & ACCESSIBILITY_NODE_RELATIVE_BOUNDS) != 0 &&
+                                depth <= semanticNodes.size(); ++depth) {
+                SemanticNode parent = semanticNodes.get(node.parent);
+                if (parent == null)
+                    break;
+                node = parent;
+                origin.offset(node.x, node.y);
+            }
+            return origin;
+        }
+
+        /* Where a node is on the surface, in logical pixels: placed in its space and clipped by
+           the edges its ancestors clip, through those its bounds are relative to, as
+           core/accessibility_tree.hpp resolves it. */
+        private RectF semanticBounds(SemanticNode node) {
+            PointF space = semanticSpace(node);
+            float left = Float.NEGATIVE_INFINITY, top = Float.NEGATIVE_INFINITY;
+            float right = Float.POSITIVE_INFINITY, bottom = Float.POSITIVE_INFINITY;
+            SemanticNode at = node;
+            for (int depth = 0; (at.flags & ACCESSIBILITY_NODE_RELATIVE_BOUNDS) != 0 &&
+                                depth <= semanticNodes.size(); ++depth) {
+                SemanticNode parent = semanticNodes.get(at.parent);
+                if (parent == null)
+                    break;
+                at = parent;
+                PointF origin = semanticSpace(at);
+                if ((at.flags & ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY) != 0) {
+                    left = Math.max(left, origin.x + at.x);
+                    right = Math.min(right, origin.x + at.x + at.width);
+                }
+                if ((at.flags & ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY) != 0) {
+                    top = Math.max(top, origin.y + at.y);
+                    bottom = Math.min(bottom, origin.y + at.y + at.height);
+                }
+            }
+            float x = Math.max(space.x + node.x, left), y = Math.max(space.y + node.y, top);
+            float width = Math.max(0, Math.min(space.x + node.x + node.width, right) - x);
+            float height = Math.max(0, Math.min(space.y + node.y + node.height, bottom) - y);
+            return new RectF(x, y, x + width, y + height);
         }
 
         private int semanticDepth(SemanticNode node) {
@@ -631,8 +682,11 @@ final class NativeKitBridge {
                             absolute >= node.textRangePositions[range * 2 + 1])
                             continue;
                         int rectangle = range * 4;
-                        float left = node.textRangeBounds[rectangle] * density + screen[0];
-                        float top = node.textRangeBounds[rectangle + 1] * density + screen[1];
+                        PointF space = semanticSpace(node);
+                        float left = (space.x + node.textRangeBounds[rectangle]) * density +
+                                     screen[0];
+                        float top = (space.y + node.textRangeBounds[rectangle + 1]) * density +
+                                    screen[1];
                         location = new RectF(left, top,
                             left + node.textRangeBounds[rectangle + 2] * density,
                             top + node.textRangeBounds[rectangle + 3] * density);
@@ -676,17 +730,18 @@ final class NativeKitBridge {
                     (float)node.numericMaximum, (float)node.numericValue));
             addAccessibilityActions(info, node.actions);
             float density = getResources().getDisplayMetrics().density;
-            Rect parent = new Rect(Math.round(node.x * density), Math.round(node.y * density),
-                Math.round((node.x + node.width) * density),
-                Math.round((node.y + node.height) * density));
+            RectF placed = semanticBounds(node);
+            Rect parent = new Rect(Math.round(placed.left * density),
+                Math.round(placed.top * density), Math.round(placed.right * density),
+                Math.round(placed.bottom * density));
             info.setBoundsInParent(parent);
             int[] location = new int[2];
             getLocationOnScreen(location);
             Rect screen = new Rect(parent);
             screen.offset(location[0], location[1]);
             info.setBoundsInScreen(screen);
-            info.setVisibleToUser(getVisibility() == View.VISIBLE && node.width > 0 &&
-                                  node.height > 0);
+            info.setVisibleToUser(getVisibility() == View.VISIBLE && placed.width() > 0 &&
+                                  placed.height() > 0);
         }
 
         private void addAccessibilityActions(AccessibilityNodeInfo info, int actions) {
@@ -772,7 +827,7 @@ final class NativeKitBridge {
         }
 
         void setSemanticNode(int id, int parent, int childIndex, int role, int states,
-                             int actions, float x, float y, float width, float height,
+                             int actions, int flags, float x, float y, float width, float height,
                              String label, String value, double numericValue,
                              double numericMinimum, double numericMaximum, int textStart,
                              int documentLength, int selectionStart, int selectionEnd) {
@@ -783,6 +838,7 @@ final class NativeKitBridge {
             node.role = role;
             node.states = states;
             node.actions = actions;
+            node.flags = flags;
             node.x = x;
             node.y = y;
             node.width = width;
@@ -1471,13 +1527,14 @@ final class NativeKitBridge {
 
     static void setSurfaceAccessibilityNode(SurfaceView view, int id, int parent,
                                              int childIndex, int role, int states, int actions,
-                                             float x, float y, float width, float height,
+                                             int flags, float x, float y, float width,
+                                             float height,
                                              String label, String value, double numericValue,
                                              double numericMinimum, double numericMaximum,
                                              int textStart, int documentLength,
                                              int selectionStart, int selectionEnd) {
         ((NativeSurfaceView)view).setSemanticNode(id, parent, childIndex, role, states, actions,
-            x, y, width, height, label, value, numericValue, numericMinimum, numericMaximum,
+            flags, x, y, width, height, label, value, numericValue, numericMinimum, numericMaximum,
             textStart, documentLength, selectionStart, selectionEnd);
     }
 
@@ -1502,12 +1559,13 @@ final class NativeKitBridge {
             for (int id : removed)
                 surface.removeSemanticNode(id);
             for (int index = 0; index < labels.length; ++index) {
-                int integers = index * 10;
+                int integers = index * 11;
                 int rectangle = index * 4;
                 int range = index * 3;
                 surface.setSemanticNode(nodes[integers], nodes[integers + 1],
                     nodes[integers + 2], nodes[integers + 3], nodes[integers + 4],
-                    nodes[integers + 5], bounds[rectangle], bounds[rectangle + 1],
+                    nodes[integers + 5], nodes[integers + 10], bounds[rectangle],
+                    bounds[rectangle + 1],
                     bounds[rectangle + 2], bounds[rectangle + 3], labels[index], values[index],
                     ranges[range], ranges[range + 1], ranges[range + 2], nodes[integers + 6],
                     nodes[integers + 7], nodes[integers + 8], nodes[integers + 9]);

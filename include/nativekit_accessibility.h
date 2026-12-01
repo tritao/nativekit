@@ -22,7 +22,9 @@ extern "C" {
  * semantics to the platform screen reader. The tree is owned by the caller;
  * NativeKit copies node data and strings during each call. All tree updates
  * are UI-thread-only and require NK_CAP_ACCESSIBILITY on the active backend.
- * Node geometry uses surface-local logical pixels. Text offsets use Unicode
+ * Node geometry uses logical pixels, surface-local or, for a node with
+ * NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS, relative to its parent; a scroll then
+ * moves one node rather than every node it scrolls. Text offsets use Unicode
  * code points, while event payload byte lengths are UTF-8 byte counts.
  */
 
@@ -259,6 +261,21 @@ enum NK_ENUM(nk_accessibility_text_granularity) {
     NK_ACCESSIBILITY_GRANULARITY_PAGE = 5
 };
 
+/** Bit flags describing how a node's geometry is given. */
+typedef uint32_t nk_accessibility_node_flags;
+enum NK_FLAGS(nk_accessibility_node_flags) {
+    /**
+     * The node's x and y are relative to its parent's top-left corner, and the
+     * node is clipped by what its ancestors clip. Without it they are
+     * surface-local and final: neither placed nor clipped by the ancestors.
+     */
+    NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS = 1u << 0,
+    /** Descendants with relative bounds are clipped at this node's left and right edges. */
+    NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY = 1u << 1,
+    /** Descendants with relative bounds are clipped at this node's top and bottom edges. */
+    NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY = 1u << 2
+};
+
 /** Unicode code-point offset used by accessibility text APIs. */
 typedef uint32_t nk_accessibility_text_position;
 enum {
@@ -293,11 +310,11 @@ typedef struct nk_accessibility_node {
     nk_accessibility_states states;
     /** Supported NK_ACCESSIBILITY_CAN_* action flags. */
     nk_accessibility_actions actions;
-    /** Reserved; set to zero. */
-    uint32_t reserved0;
-    /** Left edge in surface-local logical pixels. */
+    /** NK_ACCESSIBILITY_NODE_* flags; zero gives surface-local bounds. */
+    nk_accessibility_node_flags flags;
+    /** Left edge in logical pixels, surface-local or relative to the parent (see flags). */
     float x;
-    /** Top edge in surface-local logical pixels. */
+    /** Top edge in logical pixels, surface-local or relative to the parent (see flags). */
     float y;
     /** Node width in logical pixels; must be non-negative. */
     float width;
@@ -411,9 +428,9 @@ typedef struct nk_accessibility_text_range {
     nk_accessibility_text_position start;
     /** Exclusive end code-point offset in the complete document. */
     nk_accessibility_text_position end;
-    /** Left edge in surface-local logical pixels. */
+    /** Left edge in logical pixels, in the space of its node's x and y. */
     float x;
-    /** Top edge in surface-local logical pixels. */
+    /** Top edge in logical pixels, in the space of its node's x and y. */
     float y;
     /** Range width in logical pixels; must be non-negative. */
     float width;

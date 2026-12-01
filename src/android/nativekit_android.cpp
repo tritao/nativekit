@@ -1198,7 +1198,8 @@ nk_result mobile_host_destroy(nk_handle handle) {
             });
         if (leaf == surfaces.end())
             break;
-        // A surface that cannot be destroyed now (a frame in flight, retained images) would be found again for ever.
+        // A surface that cannot be destroyed now (a frame in flight, retained images) would be
+        // found again for ever.
         if (destroy_surface(leaf->first) != NK_OK)
             break;
     }
@@ -2443,11 +2444,12 @@ nk_result NK_CALL nk_surface_accessibility_set_node(nk_handle handle,
         node->selection_start <= node->selection_end && node->selection_start >= node->text_start &&
         node->selection_end <= text_end;
     if (!node || node->struct_size < sizeof(*node) || node->id == NK_ACCESSIBILITY_ROOT ||
-        node->id > INT_MAX || node->parent_id > INT_MAX || node->id == node->parent_id ||
-        node->child_index > INT_MAX || node->role > NK_ACCESSIBILITY_SCROLL_AREA ||
-        (node->states & ~all_states) || (node->actions & ~all_actions) || !std::isfinite(node->x) ||
-        !std::isfinite(node->y) || !std::isfinite(node->width) || !std::isfinite(node->height) ||
-        node->width < 0.f || node->height < 0.f || !std::isfinite(node->numeric_value) ||
+        (node->flags & ~nk::core::accessibility_node_flags) || node->id > INT_MAX ||
+        node->parent_id > INT_MAX || node->id == node->parent_id || node->child_index > INT_MAX ||
+        node->role > NK_ACCESSIBILITY_SCROLL_AREA || (node->states & ~all_states) ||
+        (node->actions & ~all_actions) || !std::isfinite(node->x) || !std::isfinite(node->y) ||
+        !std::isfinite(node->width) || !std::isfinite(node->height) || node->width < 0.f ||
+        node->height < 0.f || !std::isfinite(node->numeric_value) ||
         !std::isfinite(node->numeric_minimum) || !std::isfinite(node->numeric_maximum) ||
         (node->role == NK_ACCESSIBILITY_SLIDER && (node->numeric_minimum > node->numeric_maximum ||
                                                    node->numeric_value < node->numeric_minimum ||
@@ -2480,7 +2482,7 @@ nk_result NK_CALL nk_surface_accessibility_set_node(nk_handle handle,
             env->DeleteLocalRef(value);
         return NK_ERROR_OUT_OF_MEMORY;
     }
-    jvalue arguments[20]{};
+    jvalue arguments[21]{};
     arguments[0].l = resource->view;
     arguments[1].i = static_cast<jint>(node->id);
     arguments[2].i = static_cast<jint>(node->parent_id);
@@ -2488,26 +2490,27 @@ nk_result NK_CALL nk_surface_accessibility_set_node(nk_handle handle,
     arguments[4].i = static_cast<jint>(node->role);
     arguments[5].i = static_cast<jint>(node->states);
     arguments[6].i = static_cast<jint>(node->actions);
-    arguments[7].f = node->x;
-    arguments[8].f = node->y;
-    arguments[9].f = node->width;
-    arguments[10].f = node->height;
-    arguments[11].l = label;
-    arguments[12].l = value;
-    arguments[13].d = node->numeric_value;
-    arguments[14].d = node->numeric_minimum;
-    arguments[15].d = node->numeric_maximum;
-    arguments[16].i = static_cast<jint>(node->text_start);
-    arguments[17].i = static_cast<jint>(node->document_length);
-    arguments[18].i = node->selection_start == NK_ACCESSIBILITY_TEXT_POSITION_NONE
+    arguments[7].i = static_cast<jint>(node->flags);
+    arguments[8].f = node->x;
+    arguments[9].f = node->y;
+    arguments[10].f = node->width;
+    arguments[11].f = node->height;
+    arguments[12].l = label;
+    arguments[13].l = value;
+    arguments[14].d = node->numeric_value;
+    arguments[15].d = node->numeric_minimum;
+    arguments[16].d = node->numeric_maximum;
+    arguments[17].i = static_cast<jint>(node->text_start);
+    arguments[18].i = static_cast<jint>(node->document_length);
+    arguments[19].i = node->selection_start == NK_ACCESSIBILITY_TEXT_POSITION_NONE
                           ? -1
                           : static_cast<jint>(node->selection_start);
-    arguments[19].i = node->selection_end == NK_ACCESSIBILITY_TEXT_POSITION_NONE
+    arguments[20].i = node->selection_end == NK_ACCESSIBILITY_TEXT_POSITION_NONE
                           ? -1
                           : static_cast<jint>(node->selection_end);
     const auto result = java_void_surface(
         resource, "setSurfaceAccessibilityNode",
-        "(Landroid/view/SurfaceView;IIIIIIFFFFLjava/lang/String;Ljava/lang/String;DDDIIII)V",
+        "(Landroid/view/SurfaceView;IIIIIIIFFFFLjava/lang/String;Ljava/lang/String;DDDIIII)V",
         arguments);
     env->DeleteLocalRef(label);
     env->DeleteLocalRef(value);
@@ -2626,7 +2629,8 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
                                      node.selection_start >= node.text_start &&
                                      node.selection_end <= text_end;
         if (node.struct_size < sizeof(node) || !node.id || node.id > INT_MAX ||
-            node.parent_id > INT_MAX || node.id == node.parent_id || node.child_index > INT_MAX ||
+            (node.flags & ~nk::core::accessibility_node_flags) || node.parent_id > INT_MAX ||
+            node.id == node.parent_id || node.child_index > INT_MAX ||
             node.role > NK_ACCESSIBILITY_SCROLL_AREA || (node.states & ~all_states) ||
             (node.actions & ~all_actions) || node.text_start > INT_MAX ||
             node.document_length > INT_MAX || text_end > node.document_length ||
@@ -2658,7 +2662,7 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
     if (!env)
         return NK_ERROR_WRONG_THREAD;
     const auto node_count = static_cast<jsize>(update->node_count);
-    auto integers = env->NewIntArray(node_count * 10);
+    auto integers = env->NewIntArray(node_count * 11);
     auto bounds = env->NewFloatArray(node_count * 4);
     auto ranges = env->NewDoubleArray(node_count * 3);
     auto removed = env->NewIntArray(static_cast<jsize>(update->removed_node_count));
@@ -2669,13 +2673,13 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
         clear_java_exception(env, "Android accessibility update allocation failed");
         return NK_ERROR_OUT_OF_MEMORY;
     }
-    std::vector<jint> integer_values(update->node_count * 10);
+    std::vector<jint> integer_values(update->node_count * 11);
     std::vector<jfloat> bound_values(update->node_count * 4);
     std::vector<jdouble> range_values(update->node_count * 3);
     std::vector<jint> removed_values(update->removed_node_count);
     for (uint32_t index = 0; index < update->node_count; ++index) {
         const auto &node = update->nodes[index];
-        const auto integer = index * 10;
+        const auto integer = index * 11;
         integer_values[integer] = static_cast<jint>(node.id);
         integer_values[integer + 1] = static_cast<jint>(node.parent_id);
         integer_values[integer + 2] = static_cast<jint>(node.child_index);
@@ -2690,6 +2694,7 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
         integer_values[integer + 9] = node.selection_end == NK_ACCESSIBILITY_TEXT_POSITION_NONE
                                           ? -1
                                           : static_cast<jint>(node.selection_end);
+        integer_values[integer + 10] = static_cast<jint>(node.flags);
         const auto rectangle = index * 4;
         bound_values[rectangle] = node.x;
         bound_values[rectangle + 1] = node.y;
@@ -2712,7 +2717,7 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
     }
     for (uint32_t index = 0; index < update->removed_node_count; ++index)
         removed_values[index] = static_cast<jint>(update->removed_nodes[index]);
-    env->SetIntArrayRegion(integers, 0, node_count * 10, integer_values.data());
+    env->SetIntArrayRegion(integers, 0, node_count * 11, integer_values.data());
     env->SetFloatArrayRegion(bounds, 0, node_count * 4, bound_values.data());
     env->SetDoubleArrayRegion(ranges, 0, node_count * 3, range_values.data());
     if (!removed_values.empty())

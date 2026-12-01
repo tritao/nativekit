@@ -50,6 +50,7 @@ struct SemanticNode {
     nk_accessibility_role role = NK_ACCESSIBILITY_GROUP;
     nk_accessibility_states states = 0;
     nk_accessibility_actions actions = 0;
+    nk_accessibility_node_flags flags = 0;
     float x = 0;
     float y = 0;
     float width = 0;
@@ -188,6 +189,7 @@ constexpr nk_accessibility_actions all_actions =
 
 bool valid_node(const nk_accessibility_node &node, SemanticNode &copy) {
     if (node.struct_size < sizeof(node) || node.id == NK_ACCESSIBILITY_ROOT ||
+        (node.flags & ~nk::core::accessibility_node_flags) ||
         node.id > static_cast<uint32_t>(INT_MAX) ||
         node.parent_id > static_cast<uint32_t>(INT_MAX) || node.id == node.parent_id ||
         node.child_index > static_cast<uint32_t>(INT_MAX) || node.role > NK_ACCESSIBILITY_ALERT ||
@@ -221,6 +223,7 @@ bool valid_node(const nk_accessibility_node &node, SemanticNode &copy) {
     copy.role = node.role;
     copy.states = node.states;
     copy.actions = node.actions;
+    copy.flags = node.flags;
     copy.x = node.x;
     copy.y = node.y;
     copy.width = node.width;
@@ -646,6 +649,12 @@ HRESULT AccessibilityProvider::snapshot(SemanticNode &node) const noexcept {
         if (found == host_->tree.nodes.end())
             return UIA_E_ELEMENTNOTAVAILABLE;
         node = found->second;
+        // As placed on the surface: relative bounds resolved, ancestors' clips applied.
+        const auto bounds = host_->tree.bounds(node_);
+        node.x = bounds.x;
+        node.y = bounds.y;
+        node.width = bounds.width;
+        node.height = bounds.height;
         return S_OK;
     }
 }
@@ -1057,13 +1066,13 @@ HRESULT AccessibilityProvider::ElementProviderFromPoint(double x, double y,
         hit = [&](nk_accessibility_node_id parent) -> std::optional<nk_accessibility_node_id> {
             const auto &children = host_->tree.children(parent);
             for (auto id = children.rbegin(); id != children.rend(); ++id) {
-                const auto &child = host_->tree.nodes.at(*id);
+                const auto child = host_->tree.bounds(*id);
                 if (local_x < child.x || local_y < child.y || local_x >= child.x + child.width ||
                     local_y >= child.y + child.height)
                     continue;
-                if (const auto nested = hit(child.id))
+                if (const auto nested = hit(*id))
                     return nested;
-                return child.id;
+                return *id;
             }
             return std::nullopt;
         };

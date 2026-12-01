@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -12,16 +13,84 @@
 
 namespace nk::core {
 
+/* Every NK_ACCESSIBILITY_NODE_* flag; a node with another is rejected. */
+constexpr nk_accessibility_node_flags accessibility_node_flags =
+    NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS | NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY |
+    NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY;
+
+/* A rectangle in surface-local logical pixels. */
+struct AccessibilityRect {
+    float x = 0, y = 0, width = 0, height = 0;
+};
+
+/*
+ * The surface-local origin of the space `node`'s x, y and text ranges are given in: the surface's,
+ * or with NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS its parent's top-left corner, found the same way.
+ * `Nodes` maps ids to nodes with `parent`, `flags`, `x` and `y`.
+ */
+template <typename Nodes, typename Node>
+AccessibilityRect accessibility_space(const Nodes &nodes, const Node &node) {
+    AccessibilityRect origin;
+    for (const Node *at = &node; at->flags & NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS;) {
+        const auto parent = nodes.find(at->parent);
+        if (parent == nodes.end())
+            break;
+        at = &parent->second;
+        origin.x += at->x;
+        origin.y += at->y;
+    }
+    return origin;
+}
+
+/*
+ * Where `id` is on the surface: its bounds placed in their space (`accessibility_space`) and
+ * clipped by the edges its ancestors clip, through those its bounds are relative to, with no size
+ * left when it is clipped away. Resolved when asked, so a node keeps its record while an ancestor
+ * moves; the cost is the node's depth.
+ */
+template <typename Nodes>
+AccessibilityRect accessibility_bounds(const Nodes &nodes, nk_accessibility_node_id id) {
+    const auto found = nodes.find(id);
+    if (found == nodes.end())
+        return {};
+    const auto &node = found->second;
+    const AccessibilityRect space = accessibility_space(nodes, node);
+    constexpr float infinity = std::numeric_limits<float>::infinity();
+    float left = -infinity, top = -infinity, right = infinity, bottom = infinity;
+    for (const auto *at = &node; at->flags & NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS;) {
+        const auto parent = nodes.find(at->parent);
+        if (parent == nodes.end())
+            break;
+        at = &parent->second;
+        const AccessibilityRect origin = accessibility_space(nodes, *at);
+        if (at->flags & NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY) {
+            left = std::max(left, origin.x + at->x);
+            right = std::min(right, origin.x + at->x + at->width);
+        }
+        if (at->flags & NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY) {
+            top = std::max(top, origin.y + at->y);
+            bottom = std::min(bottom, origin.y + at->y + at->height);
+        }
+    }
+    AccessibilityRect result;
+    result.x = std::max(space.x + node.x, left);
+    result.y = std::max(space.y + node.y, top);
+    result.width = std::max(0.0f, std::min(space.x + node.x + node.width, right) - result.x);
+    result.height = std::max(0.0f, std::min(space.y + node.y + node.height, bottom) - result.y);
+    return result;
+}
+
 /*
  * The platform-neutral half of a custom surface's accessibility tree: its nodes by id and each
  * parent's children in child_index order, changed in place by updates. A backend keeps one per
  * surface and mirrors into its platform objects only what an update changed, so an update costs
  * what it changes, not the size of the tree.
  *
- * `Node` has `id`, `parent` and `child_index`, and may have `text_ranges`, which are set apart from
- * updates and so are kept when an update sets the node again. `nodes` is read freely and a node's
- * other fields may be changed in place; its place in the tree changes only through `apply` and
- * `clear`.
+ * `Node` has `id`, `parent`, `child_index`, `flags` and its bounds `x`, `y`, `width` and `height`,
+ * as given (see `bounds` for where they are on the surface), and may have `text_ranges`, which are
+ * set apart from updates and so are kept when an update sets the node again. `nodes` is read freely
+ * and a node's other fields may be changed in place; its place in the tree changes only through
+ * `apply` and `clear`.
  */
 template <typename Node> class AccessibilityTree {
     template <typename T, typename = void> struct has_text_ranges : std::false_type {};
@@ -181,6 +250,14 @@ template <typename Node> class AccessibilityTree {
         nodes.clear();
         children_.clear();
     }
+
+    using Rect = AccessibilityRect;
+
+    /* Where `id` is on the surface: see `accessibility_bounds`. */
+    Rect bounds(Id id) const { return accessibility_bounds(nodes, id); }
+
+    /* The surface-local origin of the space `node`'s x, y and text ranges are given in. */
+    Rect space_of(const Node &node) const { return accessibility_space(nodes, node); }
 
   private:
     void detach(Id parent, Id child) {

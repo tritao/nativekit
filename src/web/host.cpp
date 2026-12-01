@@ -867,7 +867,12 @@ EM_JS(void, nk_web_set_accessibility_tree,
                                                 utf16Offset(element.value, end));
                   }
               } else {
-                  element.textContent = node.value || "";
+                  // Its own text node, as textContent would also drop the children's elements.
+                  if (!element._nkText) {
+                      element._nkText = document.createTextNode("");
+                      element.insertBefore(element._nkText, element.firstChild);
+                  }
+                  element._nkText.data = node.value || "";
               }
               if (node.value && node.role !== "text_field")
                   element.setAttribute("aria-valuetext", node.value);
@@ -1083,8 +1088,14 @@ EM_JS(void, nk_web_set_accessibility_tree,
                   const element = elements.get(String(node.id));
                   if (!element)
                       continue;
-                  element.style.left = node.x * scaleX + "px";
-                  element.style.top = node.y * scaleY + "px";
+                  // An element nests in its parent's, so relative bounds are its offset there and
+                  // the parent's overflow clips it; surface-local bounds escape both, as fixed.
+                  element.style.position = node.relative ? "absolute" : "fixed";
+                  element.style.overflowX = node.clipsX ? "clip" : "visible";
+                  element.style.overflowY = node.clipsY ? "clip" : "visible";
+                  const left = node.relative ? 0 : rect.left, top = node.relative ? 0 : rect.top;
+                  element.style.left = left + node.x * scaleX + "px";
+                  element.style.top = top + node.y * scaleY + "px";
                   element.style.width = Math.max(0, node.width * scaleX) + "px";
                   element.style.height = Math.max(0, node.height * scaleY) + "px";
               }

@@ -158,6 +158,7 @@ struct MacAccessibilityNode {
     nk_accessibility_role role = NK_ACCESSIBILITY_GROUP;
     nk_accessibility_states states = 0;
     nk_accessibility_actions actions = 0;
+    nk_accessibility_node_flags flags = 0;
     float x = 0;
     float y = 0;
     float width = 0;
@@ -1016,7 +1017,7 @@ bool copy_mac_accessibility_node(const nk_accessibility_node &node,
     std::vector<uint32_t> value_codepoints;
     if (!decode_utf8(node.value ? node.value : "", value_codepoints) || !valid_utf8(node.label) ||
         node.struct_size < sizeof(node) || node.id == NK_ACCESSIBILITY_ROOT ||
-        node.role > NK_ACCESSIBILITY_ALERT ||
+        (node.flags & ~nk::core::accessibility_node_flags) || node.role > NK_ACCESSIBILITY_ALERT ||
         node.orientation > NK_ACCESSIBILITY_ORIENTATION_VERTICAL ||
         (node.states & ~mac_accessibility_states) || (node.actions & ~mac_accessibility_actions) ||
         !std::isfinite(node.x) || !std::isfinite(node.y) || !std::isfinite(node.width) ||
@@ -1046,6 +1047,7 @@ bool copy_mac_accessibility_node(const nk_accessibility_node &node,
     copy.role = node.role;
     copy.states = node.states;
     copy.actions = node.actions;
+    copy.flags = node.flags;
     copy.x = node.x;
     copy.y = node.y;
     copy.width = node.width;
@@ -3312,8 +3314,9 @@ void emit_window_state(MacWindowResource &resource) noexcept {
     const auto found = resource->accessibility.nodes.find(self.node);
     if (found == resource->accessibility.nodes.end())
         return NSZeroRect;
-    const auto &node = found->second;
-    return mac_accessibility_screen_frame(*resource, node.x, node.y, node.width, node.height);
+    const auto bounds = resource->accessibility.bounds(found->first);
+    return mac_accessibility_screen_frame(*resource, bounds.x, bounds.y, bounds.width,
+                                          bounds.height);
 }
 
 - (id)accessibilityAttributeValue:(NSString *)attribute {
@@ -3363,17 +3366,21 @@ void emit_window_state(MacWindowResource &resource) noexcept {
         return NSAccessibilityUnknownOrientationValue;
     }
     if ([attribute isEqualToString:NKMacAccessibilityFrameAttribute]) {
-        const NSRect frame =
-            mac_accessibility_screen_frame(*resource, node.x, node.y, node.width, node.height);
+        const auto bounds = resource->accessibility.bounds(node.id);
+        const NSRect frame = mac_accessibility_screen_frame(*resource, bounds.x, bounds.y,
+                                                            bounds.width, bounds.height);
         return [NSValue valueWithRect:frame];
     }
     if ([attribute isEqualToString:NSAccessibilityPositionAttribute]) {
-        const NSRect frame =
-            mac_accessibility_screen_frame(*resource, node.x, node.y, node.width, node.height);
+        const auto bounds = resource->accessibility.bounds(node.id);
+        const NSRect frame = mac_accessibility_screen_frame(*resource, bounds.x, bounds.y,
+                                                            bounds.width, bounds.height);
         return [NSValue valueWithPoint:frame.origin];
     }
-    if ([attribute isEqualToString:NSAccessibilitySizeAttribute])
-        return [NSValue valueWithSize:NSMakeSize(node.width, node.height)];
+    if ([attribute isEqualToString:NSAccessibilitySizeAttribute]) {
+        const auto bounds = resource->accessibility.bounds(node.id);
+        return [NSValue valueWithSize:NSMakeSize(bounds.width, bounds.height)];
+    }
     if ([attribute isEqualToString:NSAccessibilityParentAttribute])
         return self.nativeParent;
     if ([attribute isEqualToString:NSAccessibilityChildrenAttribute])
@@ -3442,8 +3449,10 @@ void emit_window_state(MacWindowResource &resource) noexcept {
                 NSMakeRange(start, utf16_offset_for_codepoint(codepoints, local_end) - start);
             if (NSIntersectionRange(requested, native).length == 0)
                 continue;
+            const auto space = resource->accessibility.space_of(node);
             return [NSValue
-                valueWithRect:mac_accessibility_screen_frame(*resource, text_range.x, text_range.y,
+                valueWithRect:mac_accessibility_screen_frame(*resource, space.x + text_range.x,
+                                                             space.y + text_range.y,
                                                              text_range.width, text_range.height)];
         }
         return nil;
@@ -3453,9 +3462,11 @@ void emit_window_state(MacWindowResource &resource) noexcept {
         std::vector<uint32_t> codepoints;
         if (!decode_utf8(node.value, codepoints))
             return nil;
+        const auto space = resource->accessibility.space_of(node);
         for (const auto &text_range : node.text_ranges) {
             const NSRect frame = mac_accessibility_screen_frame(
-                *resource, text_range.x, text_range.y, text_range.width, text_range.height);
+                *resource, space.x + text_range.x, space.y + text_range.y, text_range.width,
+                text_range.height);
             if (!NSPointInRect(point, frame) || text_range.start < node.text_start ||
                 text_range.end < text_range.start)
                 continue;
@@ -3990,8 +4001,8 @@ void install_default_main_menu(const char *window_title) {
         name = NSProcessInfo.processInfo.processName;
     NSMenu *main_menu = [[NSMenu alloc] initWithTitle:@""];
     NSMenuItem *application_item = [[NSMenuItem alloc] initWithTitle:name
-                                                               action:nil
-                                                        keyEquivalent:@""];
+                                                              action:nil
+                                                       keyEquivalent:@""];
     NSMenu *application_menu = [[NSMenu alloc] initWithTitle:name];
     [application_menu addItemWithTitle:[@"Hide " stringByAppendingString:name]
                                 action:@selector(hide:)
@@ -4083,7 +4094,8 @@ nk_result NK_CALL nk_window_create(const nk_window_options *options, nk_handle *
         NSWindowStyleMask style = borderless ? NSWindowStyleMaskBorderless
                                              : NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                    NSWindowStyleMaskMiniaturizable;
-        // The utility style needs a titled panel; a borderless utility window is a borderless panel.
+        // The utility style needs a titled panel; a borderless utility window is a borderless
+        // panel.
         if (utility && !borderless)
             style |= NSWindowStyleMaskUtilityWindow;
         if (options->flags & NK_WINDOW_RESIZABLE)
@@ -4136,7 +4148,8 @@ nk_result NK_CALL nk_window_create(const nk_window_options *options, nk_handle *
                     resource->child_attached = true;
                 }
                 [resource->window makeKeyAndOrderFront:nil];
-                // Bring a launched-from-terminal app forward, but never let a child window steal focus.
+                // Bring a launched-from-terminal app forward, but never let a child window steal
+                // focus.
                 if (!owner)
                     [NSApp activateIgnoringOtherApps:YES];
             }
@@ -5227,9 +5240,9 @@ nk_result NK_CALL nk_surface_create(nk_handle parent_handle, const nk_surface_op
         "unexpected error while creating Metal surface", [&]() -> nk_result {
             if (const auto result = enter_ui(); result != NK_OK)
                 return result;
-            constexpr nk_surface_flags supported_flags = NK_SURFACE_HIDDEN | NK_SURFACE_ALPHA |
-                                                         NK_SURFACE_DEPTH | NK_SURFACE_STENCIL |
-                                                         NK_SURFACE_DEBUG_CONTEXT | NK_SURFACE_FILL_WINDOW;
+            constexpr nk_surface_flags supported_flags =
+                NK_SURFACE_HIDDEN | NK_SURFACE_ALPHA | NK_SURFACE_DEPTH | NK_SURFACE_STENCIL |
+                NK_SURFACE_DEBUG_CONTEXT | NK_SURFACE_FILL_WINDOW;
             if (!options || options->struct_size < sizeof(*options) || !out_surface ||
                 options->width <= 0 || options->height <= 0 || options->api != NK_GRAPHICS_METAL ||
                 (options->flags & ~supported_flags) != 0)
@@ -5672,10 +5685,10 @@ nk_result NK_CALL nk_surface_set_frame_callback(nk_handle handle,
                                    // Keep the next request pending until RENDER returns its ticket.
                                    if (nk::core::surface_has_open_frame(handle))
                                        return;
-                                   // A covered, hidden or minimized window has no drawable. Keep the
-                                   // request pending until it can draw: consuming it here dropped the
-                                   // frame, and the caller, still waiting for this frame's callback,
-                                   // never asked again.
+                                   // A covered, hidden or minimized window has no drawable. Keep
+                                   // the request pending until it can draw: consuming it here
+                                   // dropped the frame, and the caller, still waiting for this
+                                   // frame's callback, never asked again.
                                    if (!surface_frame_available(*active))
                                        return;
                                    active->frame_requests.begin_frame();

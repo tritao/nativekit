@@ -124,6 +124,66 @@ int main(void) {
                    ? 1 : 0;
     }) == 1);
     // clang-format on
+
+    /* Relative bounds nest: a row is placed in the content, which moves alone when it scrolls,
+       inside a viewport that clips it. */
+    nk_accessibility_node scroll[3];
+    scroll[0] = make_node(10, 1, NK_ACCESSIBILITY_SCROLL_AREA, 0, "Viewport", NULL);
+    scroll[0].child_index = 9;
+    scroll[0].x = 10;
+    scroll[0].y = 20;
+    scroll[0].width = 100;
+    scroll[0].height = 50;
+    scroll[0].flags =
+        NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS | NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY;
+    scroll[1] = make_node(11, 10, NK_ACCESSIBILITY_GROUP, 0, "Content", NULL);
+    scroll[1].width = 100;
+    scroll[1].height = 200;
+    scroll[1].flags = NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS;
+    scroll[2] =
+        make_node(12, 11, NK_ACCESSIBILITY_BUTTON, NK_ACCESSIBILITY_CAN_ACTIVATE, "Row", NULL);
+    scroll[2].x = 5;
+    scroll[2].y = 30;
+    scroll[2].width = 150;
+    scroll[2].height = 40;
+    scroll[2].flags = NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS;
+    update.nodes = scroll;
+    update.node_count = 3;
+    update.removed_nodes = NULL;
+    update.removed_node_count = 0;
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    assert(EM_ASM_INT({
+        const at = id => document.querySelector("[data-nativekit-accessibility-node='" + id + "']");
+        const viewport = at(10).getBoundingClientRect();
+        const row = at(12).getBoundingClientRect();
+        const scale = viewport.width / 100;
+        const near = (a, b) => Math.abs(a - b) < 0.5;
+        return near(row.left - viewport.left, 5 * scale) && near(row.top - viewport.top, 30 * scale) &&
+               getComputedStyle(at(10)).overflowY === "clip" && getComputedStyle(at(10)).overflowX !== "clip"
+                   ? 1 : 0;
+    }) == 1);
+    // clang-format on
+    nk_accessibility_node scrolled = scroll[1];
+    scrolled.y = -25;
+    update.nodes = &scrolled;
+    update.node_count = 1;
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    assert(EM_ASM_INT({
+        const at = id => document.querySelector("[data-nativekit-accessibility-node='" + id + "']");
+        const viewport = at(10).getBoundingClientRect();
+        const row = at(12).getBoundingClientRect();
+        const scale = viewport.width / 100;
+        return Math.abs(row.top - viewport.top - 5 * scale) < 0.5 ? 1 : 0;
+    }) == 1);
+    // clang-format on
+    const nk_accessibility_node_id scroll_removed = 10;
+    update.nodes = NULL;
+    update.node_count = 0;
+    update.removed_nodes = &scroll_removed;
+    update.removed_node_count = 1;
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
 #endif
 
 #ifdef __EMSCRIPTEN__
