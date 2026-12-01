@@ -5796,6 +5796,13 @@ nk_result NK_CALL nk_webview_create(nk_handle parent_handle, const nk_webview_op
         resource->navigation_policy = (options->flags & NK_WEBVIEW_NAVIGATION_POLICY) != 0;
         gtk_widget_set_size_request(resource->widget, options->width, options->height);
         gtk_fixed_put(GTK_FIXED(parent->container), resource->widget, options->x, options->y);
+#ifdef GDK_WINDOWING_X11
+        // Over a GtkGLArea, a client-side child window is repainted with every GL frame, and the web content flickers
+        // as the GL area redraws; a native X window is stacked above the GL surface by the server instead.
+        gtk_widget_realize(resource->widget);
+        if (GdkWindow *own = gtk_widget_get_window(resource->widget); own && GDK_IS_X11_WINDOW(own))
+            gdk_window_ensure_native(own);
+#endif
         resource->handle = nk::core::handles().insert(nk::core::ResourceType::webview, resource);
         if (resource->handle == NK_INVALID_HANDLE) {
             gtk_widget_destroy(resource->widget);
