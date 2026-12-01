@@ -302,7 +302,12 @@ typedef struct nk_accessibility_node {
     nk_accessibility_node_id id;
     /** Parent ID, or NK_ACCESSIBILITY_ROOT for a top-level node. */
     nk_accessibility_node_id parent_id;
-    /** Zero-based order among the parent's children. */
+    /**
+     * Order among the parent's children: lower first, equal ones by id. Only
+     * compared, so it need not be contiguous: a caller can leave gaps and keep
+     * a node's value while siblings come and go, sending only those. Below
+     * 2^31, as Android carries it in a Java int.
+     */
     uint32_t child_index;
     /** Role announced to the platform accessibility service. */
     nk_accessibility_role role;
