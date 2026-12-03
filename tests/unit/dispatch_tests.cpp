@@ -37,9 +37,42 @@ nk_event_kind poll_once() {
     return kind;
 }
 
+/* Starts a runtime on `render_thread`; returns nk_init's result, with the runtime shut down again.
+   A dedicated render thread is not the init thread; the UI thread is. */
+nk_result init_rendering_on(nk_render_thread render_thread) {
+    nk_init_options options{};
+    options.struct_size = sizeof(options);
+    options.api_version = NK_API_VERSION;
+    options.render_thread = render_thread;
+    const nk_result result = nk_init(&options);
+    if (result != NK_OK) {
+        assert(nk_runtime_generation() == 0);
+        return result;
+    }
+    assert(nk_executor_is_current(NK_EXECUTOR_RENDER) ==
+           (render_thread == NK_RENDER_THREAD_UI ? 1 : 0));
+    nk_shutdown();
+    return result;
+}
+
+void check_render_thread_choice() {
+    /* Every backend has one of the two; the web only the UI thread, and the backends without GTK's
+       copy only a dedicated one. */
+    const nk_result dedicated = init_rendering_on(NK_RENDER_THREAD_DEDICATED);
+    const nk_result ui = init_rendering_on(NK_RENDER_THREAD_UI);
+    assert(dedicated == NK_OK || dedicated == NK_ERROR_UNSUPPORTED);
+    assert(ui == NK_OK || ui == NK_ERROR_UNSUPPORTED);
+    assert(dedicated == NK_OK || ui == NK_OK);
+    if (dedicated == NK_OK)
+        assert(init_rendering_on(NK_RENDER_THREAD_DEFAULT) == NK_OK);
+    assert(init_rendering_on(static_cast<nk_render_thread>(42)) == NK_ERROR_INVALID_ARGUMENT);
+}
+
 } // namespace
 
 int main() {
+    check_render_thread_choice();
+
     TaskRecord record;
     assert(nk_runtime_generation() == 0);
     assert(nk_executor_current() == NK_EXECUTOR_WORKER);

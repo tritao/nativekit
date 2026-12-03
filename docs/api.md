@@ -55,16 +55,17 @@ NativeKit describes thread affinity with logical executors rather than threads:
 `NK_EXECUTOR_RENDER` for rendering against an immutable frame target; and
 `NK_EXECUTOR_WORKER` for CPU work on arbitrary native threads. `nk_init()` binds
 the platform and application executors to the calling thread. The render
-executor has a thread of its own on macOS, Windows, iOS and Android; on GTK and
-the web it is an alias of the UI thread.
+executor has a thread of its own on every backend but the web, where it is an
+alias of the UI thread. `nk_init_options.render_thread` chooses otherwise where
+a backend can: GTK renders on its UI thread with `NK_RENDER_THREAD_UI`. A choice
+the backend cannot make fails `nk_init()` with `NK_ERROR_UNSUPPORTED`.
 
-`NK_GTK_RENDER_THREAD=1` in the environment at `nk_init()` gives GTK a render
-thread too, so the threaded frame path the other platforms ship can be tested on
-Linux. A `GtkGLArea`'s context belongs to GTK's main thread, so the render thread
+A `GtkGLArea`'s context belongs to GTK's main thread, so GTK's render thread
 draws each frame offscreen, in a GL context of its own that shares objects with
 the area's (GLX on X11, EGL on Wayland), and the area copies the frame in at its
-next render signal. It is a test option: GL work outside surface frames still
-expects the UI thread.
+next render signal. On its UI thread GTK draws straight into the area, with no
+second context, for drivers that share contexts badly. GL work outside surface
+frames expects the UI thread either way.
 
 `nk_executor_current()` reports the executor of the calling thread and returns
 `NK_EXECUTOR_WORKER` for any thread that is not bound to a runtime.

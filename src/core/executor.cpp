@@ -12,7 +12,6 @@
 #include <mutex>
 #include <new>
 #include <cstdlib>
-#include <cstring>
 #include <thread>
 #include <utility>
 
@@ -58,24 +57,12 @@ constexpr std::size_t app_task_capacity = 4096;
 constexpr std::size_t app_task_byte_capacity = 4u * 1024u * 1024u;
 std::size_t pending_task_bytes = 0;
 
-/* Whether RENDER has a thread of its own, decided when the executor starts: always on the backends
-   that render on one, never on the web, and on GTK only when NK_GTK_RENDER_THREAD asks for it (a
-   test option, see gtk_render_thread.hpp). Set before the render thread starts, and only then. */
+/* Whether RENDER has a thread of its own, as nk_init_options.render_thread chose. Set when the
+   executor starts, before the render thread does, and only then. */
 std::atomic<bool> physical_render_backend_selected{false};
 
 bool physical() noexcept {
     return physical_render_backend_selected.load(std::memory_order_acquire);
-}
-
-bool physical_render_backend_wanted() noexcept {
-#if defined(NK_BACKEND_WEB)
-    return false;
-#elif defined(NK_BACKEND_GTK)
-    const char *value = std::getenv("NK_GTK_RENDER_THREAD");
-    return value && *value && std::strcmp(value, "0") != 0;
-#else
-    return true;
-#endif
 }
 
 bool bound_to_main_thread(nk_executor executor) noexcept {
@@ -149,9 +136,36 @@ void unbind_main_thread() noexcept {
     main_thread_id = std::thread::id{};
 }
 
-nk_result start_render_executor() noexcept {
-    physical_render_backend_selected.store(physical_render_backend_wanted(),
-                                           std::memory_order_release);
+nk_result start_render_executor(nk_render_thread choice) noexcept {
+#if defined(NK_BACKEND_WEB)
+    constexpr bool can_dedicate = false, can_share_ui = true;
+#elif defined(NK_BACKEND_GTK)
+    constexpr bool can_dedicate = true, can_share_ui = true;
+#else
+    constexpr bool can_dedicate = true, can_share_ui = false;
+#endif
+    bool dedicated = can_dedicate;
+    switch (choice) {
+    case NK_RENDER_THREAD_DEFAULT:
+        break;
+    case NK_RENDER_THREAD_DEDICATED:
+        if (!can_dedicate) {
+            set_error("this backend renders only on its UI thread");
+            return NK_ERROR_UNSUPPORTED;
+        }
+        break;
+    case NK_RENDER_THREAD_UI:
+        if (!can_share_ui) {
+            set_error("this backend renders only on a dedicated thread");
+            return NK_ERROR_UNSUPPORTED;
+        }
+        dedicated = false;
+        break;
+    default:
+        set_error("unknown nk_render_thread");
+        return NK_ERROR_INVALID_ARGUMENT;
+    }
+    physical_render_backend_selected.store(dedicated, std::memory_order_release);
     if (!physical())
         return NK_OK;
     {

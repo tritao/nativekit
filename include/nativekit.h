@@ -336,7 +336,8 @@ enum NK_ENUM(nk_event_kind) {
     NK_EVENT_SURFACE_LOST = 702,
     /** A custom-surface accessibility action was requested. */
     NK_EVENT_ACCESSIBILITY_ACTION = 703,
-    /** A submitted surface frame finished. source is the surface and request_id is the frame token. */
+    /** A submitted surface frame finished. source is the surface and request_id is the frame token.
+     */
     NK_EVENT_SURFACE_FRAME_COMPLETE = 704,
     /** A mobile host opened one or more resources. */
     NK_EVENT_RESOURCE_OPENED = 800,
@@ -427,11 +428,11 @@ enum NK_ENUM(nk_event_kind) {
  * Logical executor that owns an API contract or callback.
  *
  * Executors name thread-affinity domains rather than threads. PLATFORM and APP
- * remain bound to the thread that called nk_init(). Backends that support a
- * physical render executor bind RENDER to a dedicated thread; GTK and default
- * Web backends continue to alias it to APP until their native context model is
- * migrated. The distinction is part of the contract so callers do not need to
- * redesign APIs when a backend changes its physical ownership.
+ * remain bound to the thread that called nk_init(). RENDER is a dedicated
+ * thread, or an alias of APP on the web and when nk_init_options.render_thread
+ * asks for the UI thread (nk_render_thread). The distinction is part of the
+ * contract so callers do not need to redesign APIs when a backend changes its
+ * physical ownership.
  */
 typedef uint32_t nk_executor;
 
@@ -456,6 +457,26 @@ typedef void(NK_CALL *nk_task_fn)(void *NK_NULLABLE user_data);
 /* Initialization and event data                                             */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * The thread surface frames render on (NK_EXECUTOR_RENDER), chosen at nk_init().
+ * A backend that cannot render where asked fails nk_init() with
+ * NK_ERROR_UNSUPPORTED.
+ */
+typedef uint32_t nk_render_thread;
+
+enum NK_ENUM(nk_render_thread) {
+    /** The backend's own: a dedicated thread on every backend but the web. */
+    NK_RENDER_THREAD_DEFAULT = 0,
+    /** A thread of its own; not on the web, whose canvas only its thread reaches. */
+    NK_RENDER_THREAD_DEDICATED = 1,
+    /**
+     * The UI thread that called nk_init(), on GTK and the web. On GTK it avoids
+     * the second GL context a dedicated thread draws in, for drivers that share
+     * contexts badly.
+     */
+    NK_RENDER_THREAD_UI = 2
+};
+
 /** Options used to start one NativeKit runtime generation. */
 typedef struct nk_init_options {
     /** Size of this structure in bytes; old prefixes remain valid. */
@@ -464,8 +485,8 @@ typedef struct nk_init_options {
     uint32_t api_version;
     /** Event queue capacity; zero selects the backend default. */
     uint32_t event_queue_capacity;
-    /** Reserved for compatible extensions; initialize to zero. */
-    uint32_t reserved;
+    /** The thread surface frames render on; zero selects the backend's own. */
+    nk_render_thread render_thread;
     /** Stable reverse-DNS or package-style application identifier. */
     const char *application_id NK_NULLABLE_UTF8;
     /** Optional human-readable application name. */

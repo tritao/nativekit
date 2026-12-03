@@ -190,12 +190,14 @@ nk_result NK_CALL nk_init(const nk_init_options *options) {
     nk::core::system_initialize(options);
     event_queue = std::make_unique<nk::core::EventQueue>(capacity);
     nk::core::bind_main_thread();
-    const auto render_result = nk::core::start_render_executor();
+    const auto render_result = nk::core::start_render_executor(options->render_thread);
     if (render_result != NK_OK) {
         nk::core::unbind_main_thread();
         event_queue.reset();
         nk::core::system_shutdown();
-        nk::core::set_error("could not initialize the render executor");
+        /* An unsupported or unknown choice keeps its own message. */
+        if (render_result != NK_ERROR_UNSUPPORTED && render_result != NK_ERROR_INVALID_ARGUMENT)
+            nk::core::set_error("could not initialize the render executor");
         return render_result;
     }
     auto generation = generation_counter.fetch_add(1, std::memory_order_relaxed) + 1;

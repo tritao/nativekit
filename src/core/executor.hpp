@@ -26,8 +26,9 @@ void bind_main_thread() noexcept;
 /** Releases the executor binding; no thread is bound afterwards. */
 void unbind_main_thread() noexcept;
 
-/** Starts and stops the physical render executor when the backend supports it. */
-nk_result start_render_executor() noexcept;
+/** Starts the render executor on the thread `choice` names (nk_render_thread), and stops
+ * it. */
+nk_result start_render_executor(nk_render_thread choice) noexcept;
 void stop_render_executor() noexcept;
 
 /** Enables strict render affinity after the UI handoff has moved to RENDER. */

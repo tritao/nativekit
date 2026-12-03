@@ -1,7 +1,7 @@
 #pragma once
 
 /*
- * GTK rendering on the render executor (ADR 0017), switched on by NK_GTK_RENDER_THREAD=1.
+ * GTK rendering on a dedicated render thread (ADR 0017), the default (nk_render_thread).
  *
  * A GtkGLArea's context is GTK's: it is current only on the main thread, inside the area's render
  * signal, and the area shows its framebuffer when that signal returns. So the render thread draws
