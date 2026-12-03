@@ -351,6 +351,7 @@ elseif(TARGET PkgConfig::GTK3)
     # so WebViews depend on the running system, not on the build machine.
     target_sources(nativekit PRIVATE
         src/linux/nativekit_gtk.cpp
+        src/linux/gtk_render_thread.cpp
         src/linux/nativekit_gtk_menu.cpp
         src/linux/nativekit_linux_joystick.cpp
         src/linux/webkitgtk_runtime.cpp)

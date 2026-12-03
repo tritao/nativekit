@@ -12,6 +12,7 @@
 #include <mutex>
 #include <new>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
 #include <utility>
 
@@ -57,12 +58,25 @@ constexpr std::size_t app_task_capacity = 4096;
 constexpr std::size_t app_task_byte_capacity = 4u * 1024u * 1024u;
 std::size_t pending_task_bytes = 0;
 
-constexpr bool physical_render_backend =
-#if defined(NK_BACKEND_GTK) || defined(NK_BACKEND_WEB)
-    false;
+/* Whether RENDER has a thread of its own, decided when the executor starts: always on the backends
+   that render on one, never on the web, and on GTK only when NK_GTK_RENDER_THREAD asks for it (a
+   test option, see gtk_render_thread.hpp). Set before the render thread starts, and only then. */
+std::atomic<bool> physical_render_backend_selected{false};
+
+bool physical() noexcept {
+    return physical_render_backend_selected.load(std::memory_order_acquire);
+}
+
+bool physical_render_backend_wanted() noexcept {
+#if defined(NK_BACKEND_WEB)
+    return false;
+#elif defined(NK_BACKEND_GTK)
+    const char *value = std::getenv("NK_GTK_RENDER_THREAD");
+    return value && *value && std::strcmp(value, "0") != 0;
 #else
-    true;
+    return true;
 #endif
+}
 
 bool bound_to_main_thread(nk_executor executor) noexcept {
     return executor == NK_EXECUTOR_PLATFORM || executor == NK_EXECUTOR_APP ||
@@ -136,7 +150,9 @@ void unbind_main_thread() noexcept {
 }
 
 nk_result start_render_executor() noexcept {
-    if (!physical_render_backend)
+    physical_render_backend_selected.store(physical_render_backend_wanted(),
+                                           std::memory_order_release);
+    if (!physical())
         return NK_OK;
     {
         std::lock_guard lock(render_task_mutex);
@@ -148,7 +164,8 @@ nk_result start_render_executor() noexcept {
         render_task_bytes = 0;
     }
     render_thread = std::thread(render_loop);
-    // Registered after the libraries' statics are constructed, so it runs before they are destroyed.
+    // Registered after the libraries' statics are constructed, so it runs before they are
+    // destroyed.
     static std::once_flag exit_cleanup;
     std::call_once(exit_cleanup, [] { std::atexit([] { nk::core::stop_render_executor(); }); });
     std::unique_lock lock(render_task_mutex);
@@ -161,7 +178,7 @@ nk_result start_render_executor() noexcept {
 }
 
 void stop_render_executor() noexcept {
-    if (!physical_render_backend)
+    if (!physical())
         return;
     {
         std::lock_guard lock(render_task_mutex);
@@ -188,7 +205,7 @@ void set_render_executor_exclusive(bool exclusive) noexcept {
 }
 
 bool render_executor_physical() noexcept {
-    return physical_render_backend;
+    return physical();
 }
 
 void set_render_surface_api_guard(bool enabled) noexcept {
@@ -205,7 +222,7 @@ std::uint64_t render_surface_api_violations() noexcept {
 
 nk_executor executor_current() noexcept {
     std::lock_guard lock(executor_mutex);
-    if (physical_render_backend && executor_bound && std::this_thread::get_id() == render_thread_id)
+    if (physical() && executor_bound && std::this_thread::get_id() == render_thread_id)
         return NK_EXECUTOR_RENDER;
     if (executor_bound && std::this_thread::get_id() == main_thread_id)
         return NK_EXECUTOR_APP;
@@ -217,8 +234,7 @@ bool executor_satisfies(nk_executor executor) noexcept {
     if (!executor_bound)
         return false;
     const bool on_main_thread = std::this_thread::get_id() == main_thread_id;
-    const bool on_render_thread =
-        physical_render_backend && std::this_thread::get_id() == render_thread_id;
+    const bool on_render_thread = physical() && std::this_thread::get_id() == render_thread_id;
     if (executor == NK_EXECUTOR_WORKER)
         return !on_main_thread && !on_render_thread;
     if (executor == NK_EXECUTOR_RENDER)
@@ -237,8 +253,7 @@ nk_result require_executor(nk_executor executor) noexcept {
         return NK_ERROR_NOT_INITIALIZED;
     }
     const bool on_main_thread = std::this_thread::get_id() == main_thread_id;
-    const bool on_render_thread =
-        physical_render_backend && std::this_thread::get_id() == render_thread_id;
+    const bool on_render_thread = physical() && std::this_thread::get_id() == render_thread_id;
     if (on_render_thread && executor != NK_EXECUTOR_RENDER &&
         render_surface_api_guard.load(std::memory_order_acquire))
         render_surface_api_violation_count.fetch_add(1, std::memory_order_relaxed);
@@ -275,7 +290,7 @@ nk_result dispatch_to_executor(nk_executor executor, nk_task_fn fn, void *user_d
         set_error("injected platform dispatch failure");
         return NK_ERROR_QUEUE_FULL;
     }
-    if (executor == NK_EXECUTOR_RENDER && physical_render_backend)
+    if (executor == NK_EXECUTOR_RENDER && physical())
         return dispatch_to_render(fn, user_data, cleanup, bytes);
     {
         std::lock_guard lock(executor_mutex);
@@ -320,7 +335,7 @@ nk_result dispatch_to_render(nk_task_fn fn, void *user_data, void (*cleanup)(voi
         set_error("nk_task_fn is null");
         return NK_ERROR_INVALID_ARGUMENT;
     }
-    if (!physical_render_backend)
+    if (!physical())
         return dispatch_to_executor(NK_EXECUTOR_APP, fn, user_data, cleanup, bytes);
     if (bytes == 0)
         bytes = sizeof(AppTask);

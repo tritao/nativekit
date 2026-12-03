@@ -54,9 +54,17 @@ NativeKit describes thread affinity with logical executors rather than threads:
 `NK_EXECUTOR_APP` for application callbacks and event delivery;
 `NK_EXECUTOR_RENDER` for rendering against an immutable frame target; and
 `NK_EXECUTOR_WORKER` for CPU work on arbitrary native threads. `nk_init()` binds
-the platform, application, and render executors to the calling thread, so today
-they are aliases of the UI thread; the names are the contract that lets a later
-change move render or application work onto another thread.
+the platform and application executors to the calling thread. The render
+executor has a thread of its own on macOS, Windows, iOS and Android; on GTK and
+the web it is an alias of the UI thread.
+
+`NK_GTK_RENDER_THREAD=1` in the environment at `nk_init()` gives GTK a render
+thread too, so the threaded frame path the other platforms ship can be tested on
+Linux. A `GtkGLArea`'s context belongs to GTK's main thread, so the render thread
+draws each frame offscreen, in a GL context of its own that shares objects with
+the area's (GLX on X11, EGL on Wayland), and the area copies the frame in at its
+next render signal. It is a test option: GL work outside surface frames still
+expects the UI thread.
 
 `nk_executor_current()` reports the executor of the calling thread and returns
 `NK_EXECUTOR_WORKER` for any thread that is not bound to a runtime.
@@ -76,7 +84,8 @@ platform executor, and sealed batch submission (`nkgpu_batch_submit()`) belongs
 to the render executor, so a submission never owns the surface it draws into.
 While the executors are aliased the `nk_init()` thread satisfies both; a call
 from any other thread is rejected with `NK_ERROR_WRONG_THREAD` or
-`NKGPU_ERROR_WRONG_THREAD`.
+`NKGPU_ERROR_WRONG_THREAD`. With a render thread, submission runs there and
+acquisition and presentation stay on the `nk_init()` thread.
 
 ## Handles
 

@@ -10,8 +10,10 @@ and replays one frame; UI render-plan execution records frames into a batch
 instead of drawing them inline; and submission declares render-executor
 affinity while acquisition and presentation keep platform-executor affinity.
 
-GTK and web alias the platform, application, and render executors. Other
-backends dispatch render work to a dedicated executor. On the platform executor,
+GTK and web alias the platform, application, and render executors; GTK takes a
+dedicated render executor when `NK_GTK_RENDER_THREAD=1` asks for one, as a test
+option (docs/api.md, Logical executors). Other backends dispatch render work to
+a dedicated executor. On the platform executor,
 `nkgpu_frame_step_batch` retains a sealed batch for `nk_surface_frame_submit`.
 Submission transfers the frame and its ordered steps. NativeKit runs those
 steps on the render executor, then presents or cancels on the platform executor.

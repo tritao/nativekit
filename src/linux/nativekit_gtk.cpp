@@ -29,6 +29,8 @@
 #include "core/surface_frame.hpp"
 #include "core/trace.hpp"
 #include "linux/webkitgtk_runtime.hpp"
+#include "linux/gtk_render_thread.hpp"
+#include "core/executor.hpp"
 
 #include <clocale>
 #include <gtk/gtk.h>
@@ -283,6 +285,10 @@ struct GtkSurfaceResource final : nk::core::Resource {
        real size, or at creation for a hidden surface, which GTK never allocates. */
     bool ready_queued = false;
     std::shared_ptr<GtkSurfaceResource> shared_surface;
+    /* With a render thread (gtk_render_thread.hpp): the device's render context, on the surface
+       that owns the device, and the images this surface's frames are drawn into. */
+    std::shared_ptr<nk::gtk::RenderContext> render_context;
+    std::shared_ptr<nk::gtk::OffscreenFrames> offscreen;
     nk::core::AccessibilityTree<GtkAccessibilityNode> accessibility;
     /* The ATK object of each node, kept while the node is, so an update touches only what changed
        and assistive technology keeps the objects it holds. Each entry owns a reference. */
@@ -2245,12 +2251,24 @@ gboolean on_surface_tick(GtkWidget *widget, GdkFrameClock *, gpointer data) {
 
 gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
     auto *resource = static_cast<GtkSurfaceResource *>(data);
-    if (!resource || !nk::core::is_runtime_generation(resource->generation) ||
-        !resource->frame_callback)
+    if (!resource || !nk::core::is_runtime_generation(resource->generation))
+        return TRUE;
+    /* With a render thread the area shows the last frame it completed; a new one comes with a later
+     * signal. */
+    if (resource->offscreen)
+        resource->offscreen->copy_shown_into_current_framebuffer();
+    if (!resource->frame_callback)
         return TRUE;
     const bool scheduled = std::exchange(resource->frame_render_scheduled, false);
     if (!scheduled && !resource->frame_requests.continuous())
         return TRUE;
+    /* The render thread still has the previous frame: keep the request for the tick after it
+     * completes. */
+    if (nk::core::surface_has_open_frame(resource->handle)) {
+        if (scheduled)
+            resource->frame_requests.request();
+        return TRUE;
+    }
     const int scale = gtk_widget_get_scale_factor(GTK_WIDGET(area));
     nk::core::run_surface_frame([&] {
         const auto callback = resource->frame_callback;
@@ -5327,6 +5345,38 @@ nk_result NK_CALL nk_surface_create(nk_handle parent_handle, const nk_surface_op
         });
 }
 
+namespace {
+
+/* Deletes what the render thread made for a surface that closes: its images on the render thread,
+   the copy's framebuffer in the area's context, and, on the surface that owns the device, the
+   render context once nothing on the render thread has it current. A stopped executor ran its last
+   frame already; its context may still be current on that thread, so nothing is deleted then and
+   the objects go with the context. */
+void release_render_thread_objects(GtkSurfaceResource &resource) {
+    if (auto frames = std::move(resource.offscreen)) {
+        nk::gtk::run_on_render_and_wait(
+            [](void *data) {
+                static_cast<nk::gtk::OffscreenFrames *>(data)->release_render_objects();
+            },
+            frames.get());
+        if (resource.widget) {
+            gtk_gl_area_make_current(GTK_GL_AREA(resource.widget));
+            if (!gtk_gl_area_get_error(GTK_GL_AREA(resource.widget)))
+                frames->release_area_objects();
+        }
+    }
+    if (auto context = std::move(resource.render_context))
+        nk::gtk::run_on_render_and_wait(
+            [](void *data) {
+                auto *context = static_cast<nk::gtk::RenderContext *>(data);
+                if (context->is_current())
+                    context->release_current();
+            },
+            context.get());
+}
+
+} // namespace
+
 nk_result NK_CALL nk_surface_destroy(nk_handle handle) {
     if (const auto result = enter_ui(); result != NK_OK)
         return result;
@@ -5343,6 +5393,7 @@ nk_result NK_CALL nk_surface_destroy(nk_handle handle) {
         nk_core_graphics_device_has_references(nk_graphics_device{resource->handle}))
         return fail(NK_ERROR_INVALID_REQUEST,
                     "graphics surface still owns retained sampled images");
+    release_render_thread_objects(*resource);
     g_signal_handlers_disconnect_by_data(resource->widget, resource.get());
     g_object_set_data(G_OBJECT(resource->widget), k_accessibility_resource_data, nullptr);
     gtk_widget_destroy(resource->widget);
@@ -5606,22 +5657,49 @@ nk_result NK_CALL nk_surface_present(nk_handle handle) {
     return NK_OK;
 }
 
-nk_result NK_CALL nk_graphics_bind_frame_target(const nk_surface_frame_target *) {
-    return NK_OK;
+namespace {
+
+/* The offscreen images a render-thread frame target names (gtk_render_thread.hpp), or null without
+   a render thread. */
+nk::gtk::OffscreenFrames *offscreen_frames(const nk_surface_frame_target *target) {
+    if (!nk::core::render_executor_physical() || !target)
+        return nullptr;
+    return reinterpret_cast<nk::gtk::OffscreenFrames *>(
+        static_cast<uintptr_t>(target->native_present_target));
+}
+
+} // namespace
+
+nk_result NK_CALL nk_graphics_bind_frame_target(const nk_surface_frame_target *target) {
+    /* Without a render thread the GL area's context is current in its render signal already. */
+    if (!nk::core::render_executor_physical())
+        return NK_OK;
+    auto *frames = offscreen_frames(target);
+    if (!frames)
+        return fail(NK_ERROR_INVALID_ARGUMENT, "the frame target names no render-thread images");
+    return frames->bind(*target);
 }
 
 nk_result NK_CALL nk_graphics_unbind_frame_target(const nk_surface_frame_target *) {
+    /* The render context stays current on the render thread, the only thread it is made current on.
+     */
     return NK_OK;
 }
 
-nk_result NK_CALL nk_frame_backend_submit(const nk_surface_frame_target *) {
-    /* GTK owns the GtkGLArea callback/context, so PLATFORM remains the
-       submitter while this backend is not physically split. */
-    return NK_OK;
+nk_result NK_CALL nk_frame_backend_submit(const nk_surface_frame_target *target) {
+    auto *frames = offscreen_frames(target);
+    return frames ? frames->submit(*target) : NK_OK;
 }
 
-nk_result NK_CALL nk_frame_backend_finish(nk_handle, const nk_surface_frame_target *) {
-    /* GtkGLArea presents its current framebuffer when the render callback returns. */
+nk_result NK_CALL nk_frame_backend_finish(nk_handle handle, const nk_surface_frame_target *target) {
+    /* Without a render thread GtkGLArea presents its framebuffer when the render signal returns.
+       With one, a frame whose drawing was submitted is shown at the area's next render signal; a
+       cancelled one never was. */
+    auto *frames = offscreen_frames(target);
+    if (!frames || !frames->show(target->frame))
+        return NK_OK;
+    if (auto resource = surface(handle); resource && resource->widget)
+        gtk_gl_area_queue_render(GTK_GL_AREA(resource->widget));
     return NK_OK;
 }
 
@@ -5748,6 +5826,21 @@ nk_result NK_CALL nk_surface_get_frame_target(nk_handle handle,
     while (device_surface->shared_surface)
         device_surface = device_surface->shared_surface.get();
     target.device.id = device_surface->handle;
+    if (nk::core::render_executor_physical()) {
+        /* The render thread draws into this surface's offscreen images, in its device's render
+           context; both are made from the area's context, current here. */
+        if (!resource->offscreen) {
+            if (!device_surface->render_context)
+                device_surface->render_context = nk::gtk::RenderContext::create_sharing_current(
+                    resource->api == NK_GRAPHICS_OPENGL_ES);
+            if (!device_surface->render_context)
+                return fail(NK_ERROR_UNKNOWN, nk_last_error());
+            resource->offscreen = nk::gtk::OffscreenFrames::create(device_surface->render_context);
+            if (!resource->offscreen)
+                return fail(NK_ERROR_UNKNOWN, nk_last_error());
+        }
+        resource->offscreen->describe_target(target, width, height);
+    }
     nk::core::write_surface_frame_target(out_target, target);
     return NK_OK;
 }
