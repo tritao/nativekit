@@ -375,12 +375,9 @@ pipe_type create_local_pipe(const std::string &path, bool first = false) {
     CurrentUserPipeSecurity security;
     if (!security.initialize())
         return invalid_pipe;
-    // Overlapped: the transport's worker sleeps on its reads, writes and wake event instead of
-    // polling the pipe (TransportResource::pump_local_pipe).
     return CreateNamedPipeW(
-        wide_path.c_str(),
-        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        wide_path.c_str(), PIPE_ACCESS_DUPLEX | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
         PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, &security.attributes);
 }
 
@@ -443,8 +440,7 @@ nk_result connect_local_pipe(const TransportOptions &options, pipe_type &out_pip
             return NK_TRANSPORT_ERROR_CONNECTION;
         }
         HANDLE pipe = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
-                                  nullptr);
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (pipe == INVALID_HANDLE_VALUE) {
             const DWORD error = GetLastError();
             if (error == ERROR_PIPE_BUSY || error == ERROR_FILE_NOT_FOUND)
@@ -460,7 +456,7 @@ nk_result connect_local_pipe(const TransportOptions &options, pipe_type &out_pip
             return NK_ERROR_PERMISSION_DENIED;
         }
         out_peer_process = server_process;
-        DWORD mode = PIPE_READMODE_BYTE | PIPE_WAIT;
+        DWORD mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
         if (!SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr)) {
             CloseHandle(pipe);
             return NK_TRANSPORT_ERROR_CONNECTION;
@@ -471,6 +467,42 @@ nk_result connect_local_pipe(const TransportOptions &options, pipe_type &out_pip
     }
 }
 
+int wait_pipe(pipe_type pipe, bool readable, bool writable, uint32_t timeout_ms,
+              std::condition_variable &condition, std::mutex &mutex,
+              const std::deque<std::vector<uint8_t>> &outgoing,
+              const std::atomic<bool> &stopping) noexcept {
+    if (pipe == invalid_pipe)
+        return -1;
+    const auto deadline = clock_type::now() + std::chrono::milliseconds(timeout_ms);
+    do {
+        DWORD available = 0;
+        if (readable && !PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) {
+            const DWORD error = GetLastError();
+            if (error == ERROR_NO_DATA)
+                available = 0;
+            else if (error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED)
+                return 1;
+            else
+                return -1;
+        }
+        int ready = readable && available != 0 ? 1 : 0;
+        if (writable)
+            ready |= 2;
+        if (ready != 0)
+            return ready;
+        if (timeout_ms == 0 || clock_type::now() >= deadline)
+            return 0;
+        std::unique_lock lock(mutex);
+        condition.wait_for(lock, std::chrono::milliseconds(5), [&] {
+            return stopping.load(std::memory_order_acquire) || !outgoing.empty();
+        });
+        if (!outgoing.empty())
+            return 2;
+        if (stopping.load(std::memory_order_acquire))
+            return 0;
+    } while (clock_type::now() < deadline);
+    return 0;
+}
 #endif
 
 void shutdown_socket(socket_type socket) noexcept {
@@ -1129,20 +1161,6 @@ class TransportResource final : public nk::core::Resource,
     socket_type socket = invalid_socket;
 #if defined(_WIN32)
     pipe_type pipe = invalid_pipe;
-    /**
-     * A local transport's worker waits on these instead of polling the pipe: `pipe_wake`
-     * (auto-reset, set by wake_service for a send or a stop) and the events of its one posted
-     * read and its one write in flight. Idle, it wakes only for its 100 ms stop check.
-     */
-    HANDLE pipe_wake = nullptr;
-    HANDLE pipe_read_event = nullptr;
-    HANDLE pipe_write_event = nullptr;
-    OVERLAPPED read_overlapped{};
-    OVERLAPPED write_overlapped{};
-    bool read_pending = false;
-    bool write_pending = false;
-    std::array<uint8_t, read_chunk> pipe_read_buffer{};
-    std::array<uint8_t, local_pipe_write_chunk> pipe_write_buffer{};
 #endif
     /** For a local transport, the peer's process id once connected (0 when unknown). */
     std::atomic<uint64_t> peer_process{0};
@@ -1190,9 +1208,6 @@ class TransportResource final : public nk::core::Resource,
 #if defined(_WIN32)
         close_pipe(pipe);
         pipe = invalid_pipe;
-        for (HANDLE event : {pipe_wake, pipe_read_event, pipe_write_event})
-            if (event)
-                CloseHandle(event);
 #endif
     }
 
@@ -1205,15 +1220,6 @@ class TransportResource final : public nk::core::Resource,
             socket_worker = false;
         if (socket_worker && !wakeup.initialize())
             return false;
-#if defined(_WIN32)
-        if (options.kind == NK_TRANSPORT_LOCAL) {
-            pipe_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-            pipe_read_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            pipe_write_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (!pipe_wake || !pipe_read_event || !pipe_write_event)
-                return false;
-        }
-#endif
 #if NK_ENABLE_NO_EXCEPTIONS
         worker = std::thread([self = shared_from_this()] {
             name_transport_thread("nk", self->options);
@@ -1233,13 +1239,7 @@ class TransportResource final : public nk::core::Resource,
 #endif
     }
 
-    void wake_service() noexcept {
-        wakeup.notify();
-#if defined(_WIN32)
-        if (pipe_wake)
-            SetEvent(pipe_wake);
-#endif
-    }
+    void wake_service() noexcept { wakeup.notify(); }
 
     /** A secure WebSocket client whose protocol the platform runs; see secure_websocket.hpp. */
     bool platform_websocket() const noexcept {
@@ -1302,12 +1302,6 @@ class TransportResource final : public nk::core::Resource,
     nk_result open_client_socket() noexcept;
     void finish(nk_result result) noexcept;
     void run() noexcept;
-#if defined(_WIN32)
-    nk_result pump_local_pipe() noexcept;
-    nk_result finish_local_read(DWORD count) noexcept;
-    void finish_local_write(DWORD sent) noexcept;
-    void cancel_local_pipe_io() noexcept;
-#endif
 #if defined(NK_SECURE_WEBSOCKET_MESSAGES)
     void run_secure_websocket() noexcept;
     void send_secure_messages(nk::transport::SecureWebSocket &socket,
@@ -1356,21 +1350,13 @@ class ListenerResource final : public nk::core::Resource,
     socket_type socket = invalid_socket;
 #if defined(_WIN32)
     pipe_type pipe = invalid_pipe;
-    /** Signalled when the pending overlapped ConnectNamedPipe completes; owned by the worker. */
-    HANDLE connect_event = nullptr;
 #endif
     std::string local_path;
     std::atomic<bool> stopping{false};
     std::mutex socket_mutex;
     std::thread worker;
 
-    ~ListenerResource() override {
-        stop_and_join();
-#if defined(_WIN32)
-        if (connect_event)
-            CloseHandle(connect_event);
-#endif
-    }
+    ~ListenerResource() override { stop_and_join(); }
 
     bool start() noexcept {
 #if NK_ENABLE_NO_EXCEPTIONS
@@ -1724,7 +1710,19 @@ bool TransportResource::parse_websocket_frames() noexcept {
 }
 
 bool TransportResource::read_socket() noexcept {
-    // A local transport on Windows reads in pump_local_pipe.
+#if defined(_WIN32)
+    if (options.kind == NK_TRANSPORT_LOCAL) {
+        std::array<uint8_t, read_chunk> bytes{};
+        DWORD count = 0;
+        if (!ReadFile(pipe, bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr)) {
+            const DWORD error = GetLastError();
+            return error == ERROR_NO_DATA;
+        }
+        if (count == 0)
+            return false;
+        return receive_application(bytes.data(), static_cast<std::size_t>(count));
+    }
+#endif
     if (options.kind == NK_TRANSPORT_UDP && udp_server) {
         std::array<uint8_t, read_chunk> bytes{};
         sockaddr_storage peer{};
@@ -1777,7 +1775,42 @@ bool TransportResource::write_socket() noexcept {
     while (!outgoing.empty()) {
         auto &chunk = outgoing.front();
         const auto remaining = chunk.size() - outgoing_offset;
-        // A local transport on Windows writes in pump_local_pipe.
+#if defined(_WIN32)
+        if (options.kind == NK_TRANSPORT_LOCAL) {
+            lock.unlock();
+            DWORD sent = 0;
+            // A PIPE_NOWAIT write is all or nothing: it succeeds with 0 bytes written
+            // whenever the whole request does not fit in the pipe's free buffer, so a
+            // request larger than the 64 KiB buffer would never be written. Bounded
+            // pieces fit once the reader drains enough.
+            const DWORD amount =
+                static_cast<DWORD>(std::min<std::size_t>(remaining, local_pipe_write_chunk));
+            const BOOL succeeded =
+                WriteFile(pipe, chunk.data() + outgoing_offset, amount, &sent, nullptr);
+            const DWORD error = succeeded ? ERROR_SUCCESS : GetLastError();
+            lock.lock();
+            if (succeeded && sent == 0) {
+                // The pipe is full: wait for the reader instead of spinning on it.
+                lock.unlock();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return true;
+            }
+            if (succeeded && sent > 0) {
+                outgoing_offset += sent;
+                if (outgoing_offset == chunk.size()) {
+                    outgoing_bytes -= chunk.size();
+                    outgoing.pop_front();
+                    outgoing_offset = 0;
+                }
+                continue;
+            }
+            if (!succeeded && error == ERROR_NO_DATA) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                return true;
+            }
+            return succeeded;
+        }
+#endif
         lock.unlock();
 #if defined(_WIN32)
         int sent = 0;
@@ -2083,13 +2116,10 @@ void TransportResource::run() noexcept {
             has_output = !outgoing.empty();
         }
 #if defined(_WIN32)
-        if (options.kind == NK_TRANSPORT_LOCAL) {
-            result = pump_local_pipe();
-            if (result != NK_OK)
-                break;
-            continue;
-        }
-        const auto ready = wait_socket(socket, true, has_output, 100, wakeup.reader());
+        const auto ready =
+            options.kind == NK_TRANSPORT_LOCAL
+                ? wait_pipe(pipe, true, has_output, 100, condition, mutex, outgoing, stopping)
+                : wait_socket(socket, true, has_output, 100, wakeup.reader());
 #else
         const auto ready = wait_socket(socket, true, has_output, 100, wakeup.reader());
 #endif
@@ -2112,131 +2142,10 @@ void TransportResource::run() noexcept {
             break;
         }
     }
-#if defined(_WIN32)
-    if (options.kind == NK_TRANSPORT_LOCAL)
-        cancel_local_pipe_io();
-#endif
     if (stopping.load(std::memory_order_acquire))
         result = NK_TRANSPORT_ERROR_CANCELED;
     finish(result);
 }
-
-#if defined(_WIN32)
-nk_result TransportResource::finish_local_read(DWORD count) noexcept {
-    if (count == 0 || receive_application(pipe_read_buffer.data(), count))
-        return NK_OK;
-    return receive_overflow.load(std::memory_order_acquire) ? NK_TRANSPORT_ERROR_RECEIVE_OVERFLOW
-                                                            : NK_TRANSPORT_ERROR_CLOSED;
-}
-
-void TransportResource::finish_local_write(DWORD sent) noexcept {
-    std::unique_lock lock(mutex);
-    if (!outgoing.empty()) {
-        outgoing_offset += sent;
-        if (outgoing_offset >= outgoing.front().size()) {
-            outgoing_bytes -= outgoing.front().size();
-            outgoing.pop_front();
-            outgoing_offset = 0;
-        }
-    }
-    const bool notify = outgoing.empty() && !writable_event_pending;
-    lock.unlock();
-    if (notify)
-        emit_writable();
-}
-
-/**
- * One turn of a local transport's worker: keeps one overlapped read posted and one write in
- * flight, then sleeps until either completes, wake_service sets `pipe_wake` (a send or a stop),
- * or 100 ms pass. The pipe is never polled, so an idle connection costs no wakeups.
- */
-nk_result TransportResource::pump_local_pipe() noexcept {
-    const auto pipe_error = [](DWORD error) {
-        return error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED ||
-                       error == ERROR_NO_DATA || error == ERROR_HANDLE_EOF
-                   ? NK_TRANSPORT_ERROR_CLOSED
-                   : NK_TRANSPORT_ERROR_CONNECTION;
-    };
-    if (!read_pending) {
-        ResetEvent(pipe_read_event);
-        read_overlapped = OVERLAPPED{};
-        read_overlapped.hEvent = pipe_read_event;
-        DWORD count = 0;
-        if (ReadFile(pipe, pipe_read_buffer.data(), static_cast<DWORD>(pipe_read_buffer.size()),
-                     &count, &read_overlapped))
-            return finish_local_read(count);
-        const DWORD error = GetLastError();
-        if (error != ERROR_IO_PENDING)
-            return pipe_error(error);
-        read_pending = true;
-    }
-    if (!write_pending) {
-        std::unique_lock lock(mutex);
-        if (!outgoing.empty()) {
-            const auto &chunk = outgoing.front();
-            const std::size_t amount =
-                std::min(chunk.size() - outgoing_offset, pipe_write_buffer.size());
-            std::memcpy(pipe_write_buffer.data(), chunk.data() + outgoing_offset, amount);
-            lock.unlock();
-            ResetEvent(pipe_write_event);
-            write_overlapped = OVERLAPPED{};
-            write_overlapped.hEvent = pipe_write_event;
-            DWORD sent = 0;
-            if (WriteFile(pipe, pipe_write_buffer.data(), static_cast<DWORD>(amount), &sent,
-                          &write_overlapped)) {
-                finish_local_write(sent);
-                return NK_OK;
-            }
-            const DWORD error = GetLastError();
-            if (error != ERROR_IO_PENDING)
-                return NK_TRANSPORT_ERROR_CONNECTION;
-            write_pending = true;
-        }
-    }
-    HANDLE waits[3];
-    DWORD count = 0;
-    waits[count++] = pipe_wake;
-    waits[count++] = pipe_read_event;
-    if (write_pending)
-        waits[count++] = pipe_write_event;
-    const DWORD waited = WaitForMultipleObjects(count, waits, FALSE, 100);
-    if (waited == WAIT_FAILED)
-        return NK_TRANSPORT_ERROR_CONNECTION;
-    if (stopping.load(std::memory_order_acquire))
-        return NK_OK;
-    if (read_pending && WaitForSingleObject(pipe_read_event, 0) == WAIT_OBJECT_0) {
-        read_pending = false;
-        DWORD received = 0;
-        if (!GetOverlappedResult(pipe, &read_overlapped, &received, FALSE))
-            return pipe_error(GetLastError());
-        const auto result = finish_local_read(received);
-        if (result != NK_OK)
-            return result;
-    }
-    if (write_pending && WaitForSingleObject(pipe_write_event, 0) == WAIT_OBJECT_0) {
-        write_pending = false;
-        DWORD sent = 0;
-        if (!GetOverlappedResult(pipe, &write_overlapped, &sent, FALSE))
-            return NK_TRANSPORT_ERROR_CONNECTION;
-        finish_local_write(sent);
-    }
-    return NK_OK;
-}
-
-/** Ends the worker's overlapped operations before the pipe and their buffers go away. */
-void TransportResource::cancel_local_pipe_io() noexcept {
-    if (pipe == invalid_pipe || (!read_pending && !write_pending))
-        return;
-    CancelIoEx(pipe, nullptr);
-    DWORD ignored = 0;
-    if (read_pending)
-        GetOverlappedResult(pipe, &read_overlapped, &ignored, TRUE);
-    if (write_pending)
-        GetOverlappedResult(pipe, &write_overlapped, &ignored, TRUE);
-    read_pending = false;
-    write_pending = false;
-}
-#endif
 
 void ListenerResource::emit_failure(nk_result result) noexcept {
     (void)emit_simple(NK_EVENT_TRANSPORT_FAILED, handle, result);
@@ -2245,42 +2154,23 @@ void ListenerResource::emit_failure(nk_result result) noexcept {
 void ListenerResource::run() noexcept {
 #if defined(_WIN32)
     if (options.kind == NK_TRANSPORT_LOCAL) {
-        connect_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!connect_event) {
-            emit_failure(NK_TRANSPORT_ERROR_CONNECTION);
-            return;
-        }
         while (!stopping.load(std::memory_order_acquire)) {
             const auto current = pipe;
             if (current == invalid_pipe) {
                 emit_failure(NK_TRANSPORT_ERROR_CONNECTION);
                 return;
             }
-            // Overlapped: the thread sleeps until a client connects, checking for a stop every
-            // 100 ms, instead of asking the pipe every 5 ms.
-            OVERLAPPED overlapped{};
-            overlapped.hEvent = connect_event;
-            ResetEvent(connect_event);
-            BOOL connected = ConnectNamedPipe(current, &overlapped);
-            DWORD error = connected ? ERROR_SUCCESS : GetLastError();
-            if (!connected && error == ERROR_IO_PENDING) {
-                DWORD ignored = 0;
-                while (WaitForSingleObject(connect_event, 100) == WAIT_TIMEOUT &&
-                       !stopping.load(std::memory_order_acquire)) {
-                }
-                if (stopping.load(std::memory_order_acquire)) {
-                    CancelIoEx(current, &overlapped);
-                    GetOverlappedResult(current, &overlapped, &ignored, TRUE);
-                    return;
-                }
-                connected = GetOverlappedResult(current, &overlapped, &ignored, FALSE);
-                error = connected ? ERROR_SUCCESS : GetLastError();
-            }
-            if (!connected && error != ERROR_PIPE_CONNECTED) {
+            const BOOL connected = ConnectNamedPipe(current, nullptr);
+            const DWORD error = connected ? ERROR_SUCCESS : GetLastError();
+            if (!connected && error != ERROR_PIPE_CONNECTED && error != ERROR_PIPE_LISTENING) {
                 if (stopping.load(std::memory_order_acquire))
                     return;
                 emit_failure(NK_TRANSPORT_ERROR_CONNECTION);
                 return;
+            }
+            if (!connected && error == ERROR_PIPE_LISTENING) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
             }
             if (stopping.load(std::memory_order_acquire))
                 return;
