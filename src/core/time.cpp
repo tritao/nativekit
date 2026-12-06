@@ -22,35 +22,15 @@
 
 namespace {
 using Clock = std::chrono::steady_clock;
-#if defined(NK_BACKEND_WINDOWS)
-/* The Windows wait wakes for window messages (MsgWaitForMultipleObjectsEx, QS_ALLINPUT) and for
- * every wake_events() and pushed event (its wake event), so it needs no pump cadence of its own: an
- * idle loop sleeps until its deadline (or a second, to look again) instead of waking 100 times a
- * second. */
-constexpr auto pump_interval = std::chrono::milliseconds(1000);
-#else
 constexpr auto pump_interval = std::chrono::milliseconds(10);
-#endif
-/* Below this a wait holds 1 ms timer resolution (see FineTimerScope); a longer one is not short
- * enough for a tick's lateness to matter, and holding it raises every thread's wakeups system-wide. */
-constexpr auto fine_timer_below = std::chrono::milliseconds(50);
 
 /* At the default timer resolution (15.6 ms) a short timed wait on Windows wakes up to a whole tick
  * late, so an input or frame deadline a few milliseconds away is missed by ~16 ms. Hold 1 ms
  * resolution only while waiting, as HashLink's Sys.sleep does. */
 struct FineTimerScope {
 #if defined(_WIN32)
-    explicit FineTimerScope(bool fine) : fine_(fine) {
-        if (fine_)
-            timeBeginPeriod(1);
-    }
-    ~FineTimerScope() {
-        if (fine_)
-            timeEndPeriod(1);
-    }
-    bool fine_;
-#else
-    explicit FineTimerScope(bool) {}
+    FineTimerScope() { timeBeginPeriod(1); }
+    ~FineTimerScope() { timeEndPeriod(1); }
 #endif
 };
 
@@ -77,7 +57,7 @@ nk_result wait_until(const Clock::time_point *deadline) {
             if (duration.count() == 0)
                 duration = std::chrono::milliseconds(1);
         }
-        const FineTimerScope fine_timer(duration < fine_timer_below);
+        const FineTimerScope fine_timer;
         nk::core::trace_flush();
         bool woken;
         {
