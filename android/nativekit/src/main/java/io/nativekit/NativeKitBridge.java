@@ -707,7 +707,8 @@ final class NativeKitBridge {
             info.setFocused((node.states & ACCESSIBILITY_FOCUSED) != 0);
             info.setSelected((node.states & ACCESSIBILITY_SELECTED) != 0);
             info.setCheckable(node.role == ACCESSIBILITY_CHECKBOX ||
-                              node.role == ACCESSIBILITY_RADIO);
+                              node.role == ACCESSIBILITY_RADIO ||
+                              node.role == ACCESSIBILITY_SWITCH);
             info.setChecked((node.states & ACCESSIBILITY_CHECKED) != 0);
             info.setPassword((node.states & ACCESSIBILITY_PASSWORD) != 0);
             info.setMultiLine((node.states & ACCESSIBILITY_MULTILINE) != 0);
@@ -807,6 +808,10 @@ final class NativeKitBridge {
             case ACCESSIBILITY_LIST: return "android.widget.ListView";
             case ACCESSIBILITY_SLIDER: return "android.widget.SeekBar";
             case ACCESSIBILITY_SCROLL_AREA: return "android.widget.ScrollView";
+            case ACCESSIBILITY_SWITCH: return "android.widget.Switch";
+            case ACCESSIBILITY_PROGRESS_BAR: return "android.widget.ProgressBar";
+            case ACCESSIBILITY_COMBO_BOX: return "android.widget.Spinner";
+            case ACCESSIBILITY_GRID: return "android.widget.GridView";
             default: return "android.view.View";
             }
         }
