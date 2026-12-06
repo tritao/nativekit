@@ -170,31 +170,16 @@ uint64_t utf8_codepoint_count(const char *value) {
     return count;
 }
 
-constexpr nk_accessibility_states all_states =
-    NK_ACCESSIBILITY_FOCUSABLE | NK_ACCESSIBILITY_FOCUSED | NK_ACCESSIBILITY_SELECTED |
-    NK_ACCESSIBILITY_CHECKED | NK_ACCESSIBILITY_DISABLED | NK_ACCESSIBILITY_READ_ONLY |
-    NK_ACCESSIBILITY_MULTILINE | NK_ACCESSIBILITY_PASSWORD | NK_ACCESSIBILITY_EXPANDED |
-    NK_ACCESSIBILITY_MODAL | NK_ACCESSIBILITY_REQUIRED | NK_ACCESSIBILITY_INVALID |
-    NK_ACCESSIBILITY_BUSY | NK_ACCESSIBILITY_HAS_POPUP;
-
-constexpr nk_accessibility_actions all_actions =
-    NK_ACCESSIBILITY_CAN_ACTIVATE | NK_ACCESSIBILITY_CAN_FOCUS | NK_ACCESSIBILITY_CAN_SET_VALUE |
-    NK_ACCESSIBILITY_CAN_SET_SELECTION | NK_ACCESSIBILITY_CAN_INCREMENT |
-    NK_ACCESSIBILITY_CAN_DECREMENT | NK_ACCESSIBILITY_CAN_SCROLL_FORWARD |
-    NK_ACCESSIBILITY_CAN_SCROLL_BACKWARD | NK_ACCESSIBILITY_CAN_MOVE_NEXT |
-    NK_ACCESSIBILITY_CAN_MOVE_PREVIOUS | NK_ACCESSIBILITY_CAN_TOGGLE | NK_ACCESSIBILITY_CAN_SELECT |
-    NK_ACCESSIBILITY_CAN_DESELECT | NK_ACCESSIBILITY_CAN_EXPAND | NK_ACCESSIBILITY_CAN_COLLAPSE |
-    NK_ACCESSIBILITY_CAN_DISMISS | NK_ACCESSIBILITY_CAN_SHOW_CONTEXT_MENU |
-    NK_ACCESSIBILITY_CAN_SCROLL_INTO_VIEW;
-
 bool valid_node(const nk_accessibility_node &node, SemanticNode &copy) {
     if (node.struct_size < sizeof(node) || node.id == NK_ACCESSIBILITY_ROOT ||
         (node.flags & ~nk::core::accessibility_node_flags) ||
         node.id > static_cast<uint32_t>(INT_MAX) ||
         node.parent_id > static_cast<uint32_t>(INT_MAX) || node.id == node.parent_id ||
         node.child_index > static_cast<uint32_t>(INT_MAX) || node.role > NK_ACCESSIBILITY_ALERT ||
-        node.orientation > NK_ACCESSIBILITY_ORIENTATION_VERTICAL || (node.states & ~all_states) ||
-        (node.actions & ~all_actions) || node.text_start > static_cast<uint32_t>(INT_MAX) ||
+        node.orientation > NK_ACCESSIBILITY_ORIENTATION_VERTICAL ||
+        (node.states & ~nk::core::accessibility_states) ||
+        (node.actions & ~nk::core::accessibility_actions) ||
+        node.text_start > static_cast<uint32_t>(INT_MAX) ||
         node.document_length > static_cast<uint32_t>(INT_MAX) || !std::isfinite(node.x) ||
         !std::isfinite(node.y) || !std::isfinite(node.width) || !std::isfinite(node.height) ||
         node.width < 0 || node.height < 0 || !std::isfinite(node.numeric_value) ||

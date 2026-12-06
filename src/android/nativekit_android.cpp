@@ -2419,16 +2419,6 @@ nk_result NK_CALL nk_surface_accessibility_set_node(nk_handle handle,
     auto resource = surface(handle);
     if (!resource)
         return NK_ERROR_INVALID_HANDLE;
-    constexpr auto all_states =
-        NK_ACCESSIBILITY_FOCUSABLE | NK_ACCESSIBILITY_FOCUSED | NK_ACCESSIBILITY_SELECTED |
-        NK_ACCESSIBILITY_CHECKED | NK_ACCESSIBILITY_DISABLED | NK_ACCESSIBILITY_READ_ONLY |
-        NK_ACCESSIBILITY_MULTILINE | NK_ACCESSIBILITY_PASSWORD | NK_ACCESSIBILITY_EXPANDED;
-    constexpr auto all_actions =
-        NK_ACCESSIBILITY_CAN_ACTIVATE | NK_ACCESSIBILITY_CAN_FOCUS |
-        NK_ACCESSIBILITY_CAN_SET_VALUE | NK_ACCESSIBILITY_CAN_SET_SELECTION |
-        NK_ACCESSIBILITY_CAN_INCREMENT | NK_ACCESSIBILITY_CAN_DECREMENT |
-        NK_ACCESSIBILITY_CAN_SCROLL_FORWARD | NK_ACCESSIBILITY_CAN_SCROLL_BACKWARD |
-        NK_ACCESSIBILITY_CAN_MOVE_NEXT | NK_ACCESSIBILITY_CAN_MOVE_PREVIOUS;
     uint32_t value_codepoints = 0;
     if (node && node->value)
         for (const auto *cursor = reinterpret_cast<const unsigned char *>(node->value); *cursor;
@@ -2446,10 +2436,12 @@ nk_result NK_CALL nk_surface_accessibility_set_node(nk_handle handle,
     if (!node || node->struct_size < sizeof(*node) || node->id == NK_ACCESSIBILITY_ROOT ||
         (node->flags & ~nk::core::accessibility_node_flags) || node->id > INT_MAX ||
         node->parent_id > INT_MAX || node->id == node->parent_id || node->child_index > INT_MAX ||
-        node->role > NK_ACCESSIBILITY_SCROLL_AREA || (node->states & ~all_states) ||
-        (node->actions & ~all_actions) || !std::isfinite(node->x) || !std::isfinite(node->y) ||
-        !std::isfinite(node->width) || !std::isfinite(node->height) || node->width < 0.f ||
-        node->height < 0.f || !std::isfinite(node->numeric_value) ||
+        node->role > NK_ACCESSIBILITY_ALERT ||
+        node->orientation > NK_ACCESSIBILITY_ORIENTATION_VERTICAL ||
+        (node->states & ~nk::core::accessibility_states) ||
+        (node->actions & ~nk::core::accessibility_actions) || !std::isfinite(node->x) ||
+        !std::isfinite(node->y) || !std::isfinite(node->width) || !std::isfinite(node->height) ||
+        node->width < 0.f || node->height < 0.f || !std::isfinite(node->numeric_value) ||
         !std::isfinite(node->numeric_minimum) || !std::isfinite(node->numeric_maximum) ||
         (node->role == NK_ACCESSIBILITY_SLIDER && (node->numeric_minimum > node->numeric_maximum ||
                                                    node->numeric_value < node->numeric_minimum ||
@@ -2605,16 +2597,6 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
     set_nodes.reserve(update->node_count);
     for (uint32_t index = 0; index < update->node_count; ++index) {
         const auto &node = update->nodes[index];
-        constexpr auto all_states =
-            NK_ACCESSIBILITY_FOCUSABLE | NK_ACCESSIBILITY_FOCUSED | NK_ACCESSIBILITY_SELECTED |
-            NK_ACCESSIBILITY_CHECKED | NK_ACCESSIBILITY_DISABLED | NK_ACCESSIBILITY_READ_ONLY |
-            NK_ACCESSIBILITY_MULTILINE | NK_ACCESSIBILITY_PASSWORD | NK_ACCESSIBILITY_EXPANDED;
-        constexpr auto all_actions =
-            NK_ACCESSIBILITY_CAN_ACTIVATE | NK_ACCESSIBILITY_CAN_FOCUS |
-            NK_ACCESSIBILITY_CAN_SET_VALUE | NK_ACCESSIBILITY_CAN_SET_SELECTION |
-            NK_ACCESSIBILITY_CAN_INCREMENT | NK_ACCESSIBILITY_CAN_DECREMENT |
-            NK_ACCESSIBILITY_CAN_SCROLL_FORWARD | NK_ACCESSIBILITY_CAN_SCROLL_BACKWARD |
-            NK_ACCESSIBILITY_CAN_MOVE_NEXT | NK_ACCESSIBILITY_CAN_MOVE_PREVIOUS;
         uint32_t value_codepoints = 0;
         if (node.value)
             for (const auto *cursor = reinterpret_cast<const unsigned char *>(node.value); *cursor;
@@ -2631,8 +2613,10 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
         if (node.struct_size < sizeof(node) || !node.id || node.id > INT_MAX ||
             (node.flags & ~nk::core::accessibility_node_flags) || node.parent_id > INT_MAX ||
             node.id == node.parent_id || node.child_index > INT_MAX ||
-            node.role > NK_ACCESSIBILITY_SCROLL_AREA || (node.states & ~all_states) ||
-            (node.actions & ~all_actions) || node.text_start > INT_MAX ||
+            node.role > NK_ACCESSIBILITY_ALERT ||
+            node.orientation > NK_ACCESSIBILITY_ORIENTATION_VERTICAL ||
+            (node.states & ~nk::core::accessibility_states) ||
+            (node.actions & ~nk::core::accessibility_actions) || node.text_start > INT_MAX ||
             node.document_length > INT_MAX || text_end > node.document_length ||
             (!no_selection && !valid_selection) || !std::isfinite(node.x) ||
             !std::isfinite(node.y) || !std::isfinite(node.width) || !std::isfinite(node.height) ||
