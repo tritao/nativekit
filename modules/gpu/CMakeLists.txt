@@ -165,6 +165,15 @@ if(NK_BUILD_TESTS)
             TIMEOUT 30)
     endif()
 
+    if(WIN32)
+        add_executable(nativekit_gpu_fill_window_test tests/fill_window.c)
+        target_link_libraries(nativekit_gpu_fill_window_test PRIVATE NativeKit::gpu NativeKit::nativekit)
+        add_test(NAME nativekit_gpu_fill_window COMMAND $<TARGET_FILE:nativekit_gpu_fill_window_test>)
+        set_tests_properties(nativekit_gpu_fill_window PROPERTIES
+            LABELS "graphics;gpu"
+            TIMEOUT 30)
+    endif()
+
     add_executable(nativekit_gpu_shader_table_test tests/shader_table.c)
     target_include_directories(nativekit_gpu_shader_table_test PRIVATE src "${NK_VENDOR_DIR}/sokol")
     target_link_libraries(nativekit_gpu_shader_table_test PRIVATE NativeKit::gpu NativeKit::nativekit)

@@ -2384,14 +2384,26 @@ bool ensure_surface_window_class() {
     return surface_window_class != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
 }
 
+/* A window-filling surface's logical size follows its parent's client area; a minimized parent
+   keeps the last one. */
+void set_fill_window_size(WinSurfaceResource &surface, const RECT &client, UINT dpi) {
+    if (client.right <= 0 || client.bottom <= 0)
+        return;
+    surface.width = MulDiv(client.right, 96, static_cast<int>(dpi));
+    surface.height = MulDiv(client.bottom, 96, static_cast<int>(dpi));
+}
+
 bool set_surface_native_bounds(WinSurfaceResource &surface) {
     auto parent = get_window(surface.parent);
     if (!parent)
         return false;
     if (surface.flags & NK_SURFACE_FILL_WINDOW) {
         RECT client{};
-        return GetClientRect(parent->window, &client) &&
-               SetWindowPos(surface.window, nullptr, 0, 0, client.right, client.bottom,
+        if (!GetClientRect(parent->window, &client))
+            return false;
+        /* Before SetWindowPos: its WM_SIZE emits the surface resize with this logical size. */
+        set_fill_window_size(surface, client, query_window_dpi(parent->window));
+        return SetWindowPos(surface.window, nullptr, 0, 0, client.right, client.bottom,
                             SWP_NOACTIVATE | SWP_NOZORDER) != 0;
     }
     const UINT dpi = query_window_dpi(parent->window);
@@ -5112,18 +5124,20 @@ nk_result NK_CALL nk_surface_create(nk_handle parent_handle, const nk_surface_op
         }
 
         const UINT dpi = query_window_dpi(parent->window);
-        const int x = MulDiv(resource->x, static_cast<int>(dpi), 96);
-        const int y = MulDiv(resource->y, static_cast<int>(dpi), 96);
-        const int width = MulDiv(resource->width, static_cast<int>(dpi), 96);
-        const int height = MulDiv(resource->height, static_cast<int>(dpi), 96);
         RECT client{};
         const bool fills = (options->flags & NK_SURFACE_FILL_WINDOW) &&
                            GetClientRect(parent->window, &client);
+        if (fills)
+            set_fill_window_size(*resource, client, dpi);
+        const int x = fills ? 0 : MulDiv(resource->x, static_cast<int>(dpi), 96);
+        const int y = fills ? 0 : MulDiv(resource->y, static_cast<int>(dpi), 96);
+        const int width = fills ? client.right : MulDiv(resource->width, static_cast<int>(dpi), 96);
+        const int height =
+            fills ? client.bottom : MulDiv(resource->height, static_cast<int>(dpi), 96);
         const DWORD style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS |
                             ((options->flags & NK_SURFACE_HIDDEN) ? 0 : WS_VISIBLE);
         resource->window =
-            CreateWindowExW(WS_EX_NOACTIVATE, surface_class_name, L"", style, fills ? 0 : x,
-                            fills ? 0 : y, fills ? client.right : width, fills ? client.bottom : height,
+            CreateWindowExW(WS_EX_NOACTIVATE, surface_class_name, L"", style, x, y, width, height,
                             parent->window, nullptr, GetModuleHandleW(nullptr), resource.get());
         if (!resource->window)
             return fail(NK_ERROR_UNKNOWN, "could not create the Direct3D child surface");
