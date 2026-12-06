@@ -41,6 +41,12 @@ struct WinJoystick final : nk::core::Resource {
 };
 
 std::array<std::shared_ptr<WinJoystick>, XUSER_MAX_COUNT> devices;
+/* XInputGetState on an empty slot enumerates the system's devices (SetupAPI, a DeviceIoControl per interface): about
+ * 1 ms per slot. pump() runs on every event-loop iteration, so with no controller attached that was 4 ms each time,
+ * about 5% of the editor's main thread. An empty slot is looked at again after this long instead; a connected one is
+ * read on every pump. */
+constexpr std::uint64_t empty_slot_recheck_ns = 2000000000ULL;
+std::array<std::uint64_t, XUSER_MAX_COUNT> empty_slot_next_check{};
 std::unordered_map<nk_handle, std::uint64_t> rumble_deadlines;
 
 template <typename T> std::vector<std::byte> bytes_of(const T &value) {
@@ -226,11 +232,15 @@ template <typename Function> nk_result boundary(Function &&function) noexcept {
 
 namespace nk::windows_joystick {
 void pump() noexcept {
+    const auto now = nk_time_now_ns();
     for (std::size_t index = 0; index < devices.size(); ++index) {
+        if (!devices[index] && now < empty_slot_next_check[index])
+            continue;
         XINPUT_STATE state{};
         const bool connected = XInputGetState(static_cast<DWORD>(index), &state) == ERROR_SUCCESS;
         if (!connected) {
             remove_device(index);
+            empty_slot_next_check[index] = now + empty_slot_recheck_ns;
             continue;
         }
         if (devices[index]) {
@@ -254,6 +264,7 @@ void shutdown() noexcept {
     for (std::size_t index = 0; index < devices.size(); ++index)
         remove_device(index);
     rumble_deadlines.clear();
+    empty_slot_next_check = {};
 }
 
 bool standard_gamepad(nk_handle handle) noexcept {
