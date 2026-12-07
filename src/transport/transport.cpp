@@ -2157,18 +2157,39 @@ nk_result TransportResource::pump_local_pipe() noexcept {
                    ? NK_TRANSPORT_ERROR_CLOSED
                    : NK_TRANSPORT_ERROR_CONNECTION;
     };
+    // A write that completed: collected on every pass, before any early return, so the next one can be posted.
+    const auto finish_pending_write = [&]() -> nk_result {
+        if (!write_pending || WaitForSingleObject(pipe_write_event, 0) != WAIT_OBJECT_0)
+            return NK_OK;
+        write_pending = false;
+        DWORD sent = 0;
+        if (!GetOverlappedResult(pipe, &write_overlapped, &sent, FALSE))
+            return pipe_error(GetLastError());
+        finish_local_write(sent);
+        return NK_OK;
+    };
+    if (const auto written = finish_pending_write(); written != NK_OK)
+        return written;
+    // A read that completed at once leaves no read to wait on: the writes below still go out, and the worker comes
+    // back without waiting. Returning before them let a peer that keeps the pipe full hold this side's writes back.
+    bool read_done = false;
     if (!read_pending) {
         ResetEvent(pipe_read_event);
         read_overlapped = OVERLAPPED{};
         read_overlapped.hEvent = pipe_read_event;
         DWORD count = 0;
         if (ReadFile(pipe, pipe_read_buffer.data(), static_cast<DWORD>(pipe_read_buffer.size()),
-                     &count, &read_overlapped))
-            return finish_local_read(count);
-        const DWORD error = GetLastError();
-        if (error != ERROR_IO_PENDING)
-            return pipe_error(error);
-        read_pending = true;
+                     &count, &read_overlapped)) {
+            const auto result = finish_local_read(count);
+            if (result != NK_OK)
+                return result;
+            read_done = true;
+        } else {
+            const DWORD error = GetLastError();
+            if (error != ERROR_IO_PENDING)
+                return pipe_error(error);
+            read_pending = true;
+        }
     }
     if (!write_pending) {
         std::unique_lock lock(mutex);
@@ -2189,10 +2210,12 @@ nk_result TransportResource::pump_local_pipe() noexcept {
             }
             const DWORD error = GetLastError();
             if (error != ERROR_IO_PENDING)
-                return NK_TRANSPORT_ERROR_CONNECTION;
+                return pipe_error(error);
             write_pending = true;
         }
     }
+    if (read_done)
+        return NK_OK;
     HANDLE waits[3];
     DWORD count = 0;
     waits[count++] = pipe_wake;
@@ -2213,14 +2236,7 @@ nk_result TransportResource::pump_local_pipe() noexcept {
         if (result != NK_OK)
             return result;
     }
-    if (write_pending && WaitForSingleObject(pipe_write_event, 0) == WAIT_OBJECT_0) {
-        write_pending = false;
-        DWORD sent = 0;
-        if (!GetOverlappedResult(pipe, &write_overlapped, &sent, FALSE))
-            return NK_TRANSPORT_ERROR_CONNECTION;
-        finish_local_write(sent);
-    }
-    return NK_OK;
+    return finish_pending_write();
 }
 
 /** Ends the worker's overlapped operations before the pipe and their buffers go away. */
