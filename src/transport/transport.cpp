@@ -2499,6 +2499,7 @@ void ListenerResource::run() noexcept {
             if (transport_handle != NK_INVALID_HANDLE)
                 nk::core::handles().erase(transport_handle, nk::core::ResourceType::transport);
             close_socket(accepted_socket);
+            transport->socket = invalid_socket;
             continue;
         }
     }
