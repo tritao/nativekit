@@ -1652,7 +1652,13 @@ void cancel_tray_menu() noexcept {
         Sleep(10);
     }
     if (!tray_menu->done.load()) {
-        // Still inside the menu after 3 s: detach the handle and let the worker's shared_ptr free it on exit.
+        // Still inside the menu after 3 s: pin this module so the DLL cannot unload while the
+        // detached worker thread is still running, then detach the handle and let the worker's
+        // shared_ptr free it on exit.
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(&run_tray_menu), &pinned);
         if (tray_menu->thread) {
             CloseHandle(tray_menu->thread);
             tray_menu->thread = nullptr;
@@ -6449,35 +6455,38 @@ nk_result NK_CALL nk_tray_set_tooltip(nk_tray handle, const char *tooltip) {
 }
 
 nk_result NK_CALL nk_tray_show_menu(nk_tray handle, nk_menu menu) {
-    if (const auto result = enter_ui(); result != NK_OK)
-        return result;
-    const auto tray = get_tray(handle);
-    if (!tray || !tray_window)
-        return invalid_tray_handle();
-    if (tray_menu) {
-        if (tray_menu->done.load())
-            finish_tray_menu(tray_menu->chosen.load(), tray_menu->id);
-        else
-            return NK_OK; // one tray menu at a time
-    }
-    auto opened = std::make_shared<TrayMenuThread>();
-    if (const auto result = nk::backend::menu_backend_popup_build(menu, opened->popup);
-        result != NK_OK)
-        return result;
-    opened->id = next_tray_menu_id++;
-    if (!next_tray_menu_id)
-        next_tray_menu_id = 1;
-    opened->tray = handle;
-    opened->reply = tray_window;
-    GetCursorPos(&opened->point);
-    auto *thread_arg = new std::shared_ptr<TrayMenuThread>(opened);
-    opened->thread = CreateThread(nullptr, 0, run_tray_menu, thread_arg, 0, nullptr);
-    if (!opened->thread) {
-        delete thread_arg;
-        nk::backend::menu_backend_popup_free(opened->popup);
-        return fail(NK_ERROR_UNKNOWN, "could not start the tray menu thread");
-    }
-    tray_menu = std::move(opened);
-    return NK_OK;
+    return nk::core::result_boundary(
+        "unexpected error while showing tray menu", [&]() -> nk_result {
+            if (const auto result = enter_ui(); result != NK_OK)
+                return result;
+            const auto tray = get_tray(handle);
+            if (!tray || !tray_window)
+                return invalid_tray_handle();
+            if (tray_menu) {
+                if (tray_menu->done.load())
+                    finish_tray_menu(tray_menu->chosen.load(), tray_menu->id);
+                else
+                    return fail(NK_ERROR_INVALID_REQUEST, "a tray menu is already open");
+            }
+            auto opened = std::make_shared<TrayMenuThread>();
+            if (const auto result = nk::backend::menu_backend_popup_build(menu, opened->popup);
+                result != NK_OK)
+                return result;
+            opened->id = next_tray_menu_id++;
+            if (!next_tray_menu_id)
+                next_tray_menu_id = 1;
+            opened->tray = handle;
+            opened->reply = tray_window;
+            GetCursorPos(&opened->point);
+            auto *thread_arg = new std::shared_ptr<TrayMenuThread>(opened);
+            opened->thread = CreateThread(nullptr, 0, run_tray_menu, thread_arg, 0, nullptr);
+            if (!opened->thread) {
+                delete thread_arg;
+                nk::backend::menu_backend_popup_free(opened->popup);
+                return fail(NK_ERROR_UNKNOWN, "could not start the tray menu thread");
+            }
+            tray_menu = std::move(opened);
+            return NK_OK;
+        });
 }
 }

@@ -113,8 +113,8 @@ int main() {
     event.struct_size = sizeof(event);
     check(nk_poll_event(&event) == NK_OK, "events can be polled while the menu is open");
     nk_event_release(&event);
-    check(nk_tray_show_menu(tray, NK_INVALID_HANDLE) == NK_OK,
-          "a second show while one is open is a no-op");
+    check(nk_tray_show_menu(tray, NK_INVALID_HANDLE) == NK_ERROR_INVALID_REQUEST,
+          "a second show while one is open returns NK_ERROR_INVALID_REQUEST");
 
     // 2. A choice made in the popup arrives as an event, although its nk_menu is gone.
     PostMessageW(popup, WM_KEYDOWN, VK_DOWN, 0);

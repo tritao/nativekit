@@ -217,7 +217,7 @@ nk_result NK_CALL nk_tray_show_menu(nk_tray handle, nk_menu menu) {
     if (!tray)
         return invalid_tray_handle();
     if (open_menu)
-        return NK_OK; // one tray menu at a time
+        return NK_ERROR_INVALID_REQUEST; // one tray menu at a time
     const auto source = std::static_pointer_cast<nk::core::MenuResource>(
         nk::core::handles().get(menu, nk::core::ResourceType::menu));
     if (!source) {

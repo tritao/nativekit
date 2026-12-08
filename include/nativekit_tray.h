@@ -60,7 +60,7 @@ NK_API nk_result NK_CALL nk_tray_set_tooltip(nk_tray tray, const char *tooltip N
  * only, so on macOS the loop pauses until the menu closes. A chosen item is reported later as
  * NK_EVENT_MENU_ITEM_ACTIVATED, as for application menus. The menu is copied;
  * the caller may destroy it after this returns. While a tray menu is open,
- * another call shows nothing and returns NK_OK. Destroying the tray closes its
+ * another call shows nothing and returns NK_ERROR_INVALID_REQUEST. Destroying the tray closes its
  * open menu without a choice.
  */
 NK_API nk_result NK_CALL nk_tray_show_menu(nk_tray tray, nk_menu menu);
