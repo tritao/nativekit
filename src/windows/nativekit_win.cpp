@@ -1552,6 +1552,7 @@ constexpr UINT tray_menu_end_message = WM_APP + 46;
 constexpr wchar_t tray_menu_class_name[] = L"NativeKitTrayMenuOwner";
 
 struct TrayMenuThread {
+    uintptr_t id = 0;
     nk::backend::PopupMenu popup;
     nk_tray tray = NK_INVALID_HANDLE;
     POINT point{};
@@ -1559,9 +1560,26 @@ struct TrayMenuThread {
     std::atomic<HWND> owner{nullptr};
     std::atomic<bool> cancelled{false};
     std::atomic<bool> done{false};
+    std::atomic<UINT> chosen{0};
     HANDLE thread = nullptr;
+
+    ~TrayMenuThread() {
+        nk::backend::menu_backend_popup_free(popup);
+    }
 };
-std::unique_ptr<TrayMenuThread> tray_menu;
+uintptr_t next_tray_menu_id = 1;
+std::shared_ptr<TrayMenuThread> tray_menu;
+
+HINSTANCE tray_module_instance() noexcept {
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&tray_module_instance), &module) &&
+        module) {
+        return module;
+    }
+    return GetModuleHandleW(nullptr);
+}
 
 LRESULT CALLBACK tray_menu_owner_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == tray_menu_end_message) {
@@ -1572,17 +1590,19 @@ LRESULT CALLBACK tray_menu_owner_proc(HWND window, UINT message, WPARAM wparam, 
 }
 
 DWORD WINAPI run_tray_menu(void *parameter) noexcept {
-    auto *menu = static_cast<TrayMenuThread *>(parameter);
+    std::unique_ptr<std::shared_ptr<TrayMenuThread>> holder(
+        static_cast<std::shared_ptr<TrayMenuThread> *>(parameter));
+    auto &menu = *holder;
+    const HINSTANCE instance = tray_module_instance();
     WNDCLASSEXW definition{};
     definition.cbSize = sizeof(definition);
     definition.lpfnWndProc = tray_menu_owner_proc;
-    definition.hInstance = GetModuleHandleW(nullptr);
+    definition.hInstance = instance;
     definition.lpszClassName = tray_menu_class_name;
     RegisterClassExW(&definition); // fails harmlessly once registered
     UINT chosen = 0;
-    HWND owner =
-        CreateWindowExW(WS_EX_TOOLWINDOW, tray_menu_class_name, L"NativeKit tray menu", WS_POPUP, 0,
-                        0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    HWND owner = CreateWindowExW(WS_EX_TOOLWINDOW, tray_menu_class_name, L"NativeKit tray menu",
+                                 WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
     if (owner) {
         menu->owner.store(owner);
         if (!menu->cancelled.load()) {
@@ -1597,20 +1617,24 @@ DWORD WINAPI run_tray_menu(void *parameter) noexcept {
         menu->owner.store(nullptr);
         DestroyWindow(owner);
     }
+    menu->chosen.store(chosen);
     menu->done.store(true);
-    PostMessageW(menu->reply, tray_menu_closed_message, chosen, 0);
-    nk::core::wake_events();
+    if (!menu->cancelled.load()) {
+        PostMessageW(menu->reply, tray_menu_closed_message, chosen, static_cast<LPARAM>(menu->id));
+        nk::core::wake_events();
+    }
     return 0;
 }
 
-// UI thread: the menu thread finished; reports its choice.
-void finish_tray_menu(UINT chosen) noexcept {
-    if (!tray_menu || !tray_menu->done.load())
+// UI thread: the menu thread finished; reports its choice only when `menu_id` matches the active menu.
+void finish_tray_menu(UINT chosen, uintptr_t menu_id) noexcept {
+    if (!tray_menu || tray_menu->id != menu_id || !tray_menu->done.load())
         return;
     auto menu = std::move(tray_menu);
     if (menu->thread) {
         WaitForSingleObject(menu->thread, INFINITE);
         CloseHandle(menu->thread);
+        menu->thread = nullptr;
     }
     if (!menu->cancelled.load())
         nk::backend::menu_backend_popup_chosen(menu->popup, chosen);
@@ -1628,12 +1652,15 @@ void cancel_tray_menu() noexcept {
         Sleep(10);
     }
     if (!tray_menu->done.load()) {
-        // Still inside the menu after 3 s: let the thread finish on its own rather than block here.
-        CloseHandle(tray_menu->thread);
-        (void)tray_menu.release();
+        // Still inside the menu after 3 s: detach the handle and let the worker's shared_ptr free it on exit.
+        if (tray_menu->thread) {
+            CloseHandle(tray_menu->thread);
+            tray_menu->thread = nullptr;
+        }
+        tray_menu.reset();
         return;
     }
-    finish_tray_menu(0);
+    finish_tray_menu(0, tray_menu->id);
 }
 
 void fill_tray_icon(NOTIFYICONDATAW &icon, const WinTrayResource &tray) {
@@ -1643,9 +1670,20 @@ void fill_tray_icon(NOTIFYICONDATAW &icon, const WinTrayResource &tray) {
     icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     icon.uCallbackMessage = tray_message;
     icon.hIcon = tray.icon;
-    const auto count = std::min(tray.tooltip.size(), std::size(icon.szTip) - 1);
-    std::wmemcpy(icon.szTip, tray.tooltip.data(), count);
-    icon.szTip[count] = L'\0';
+    constexpr std::size_t max_chars = std::size(icon.szTip) - 1;
+    std::size_t count = tray.tooltip.size();
+    if (count > max_chars) {
+        // Reserve one wchar for the ellipsis and avoid splitting a UTF-16 surrogate pair.
+        count = max_chars - 1;
+        if (count > 0 && tray.tooltip[count - 1] >= 0xD800 && tray.tooltip[count - 1] <= 0xDBFF)
+            --count;
+        std::wmemcpy(icon.szTip, tray.tooltip.data(), count);
+        icon.szTip[count] = L'\u2026';
+        icon.szTip[count + 1] = L'\0';
+    } else {
+        std::wmemcpy(icon.szTip, tray.tooltip.data(), count);
+        icon.szTip[count] = L'\0';
+    }
 }
 
 // The tray for a handle, or null when the handle is not a live tray.
@@ -1681,6 +1719,7 @@ void remove_all_trays() noexcept {
         DestroyWindow(tray_window);
         tray_window = nullptr;
     }
+    UnregisterClassW(tray_menu_class_name, tray_module_instance());
 }
 
 void emit_tray(nk_event_kind kind, nk_tray handle, uint32_t flags) noexcept {
@@ -1705,7 +1744,7 @@ bool handle_tray_message(HWND window, UINT message, WPARAM wparam, LPARAM lparam
         return true;
     }
     if (message == tray_menu_closed_message) {
-        finish_tray_menu(static_cast<UINT>(wparam));
+        finish_tray_menu(static_cast<UINT>(wparam), static_cast<uintptr_t>(lparam));
         return true;
     }
     if (message != tray_message)
@@ -6415,17 +6454,26 @@ nk_result NK_CALL nk_tray_show_menu(nk_tray handle, nk_menu menu) {
     const auto tray = get_tray(handle);
     if (!tray || !tray_window)
         return invalid_tray_handle();
-    if (tray_menu)
-        return NK_OK; // one tray menu at a time
-    auto opened = std::make_unique<TrayMenuThread>();
+    if (tray_menu) {
+        if (tray_menu->done.load())
+            finish_tray_menu(tray_menu->chosen.load(), tray_menu->id);
+        else
+            return NK_OK; // one tray menu at a time
+    }
+    auto opened = std::make_shared<TrayMenuThread>();
     if (const auto result = nk::backend::menu_backend_popup_build(menu, opened->popup);
         result != NK_OK)
         return result;
+    opened->id = next_tray_menu_id++;
+    if (!next_tray_menu_id)
+        next_tray_menu_id = 1;
     opened->tray = handle;
     opened->reply = tray_window;
     GetCursorPos(&opened->point);
-    opened->thread = CreateThread(nullptr, 0, run_tray_menu, opened.get(), 0, nullptr);
+    auto *thread_arg = new std::shared_ptr<TrayMenuThread>(opened);
+    opened->thread = CreateThread(nullptr, 0, run_tray_menu, thread_arg, 0, nullptr);
     if (!opened->thread) {
+        delete thread_arg;
         nk::backend::menu_backend_popup_free(opened->popup);
         return fail(NK_ERROR_UNKNOWN, "could not start the tray menu thread");
     }
