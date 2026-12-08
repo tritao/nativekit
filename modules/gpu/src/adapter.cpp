@@ -472,8 +472,10 @@ static void mark_renderer_lost(Handle handle, Renderer &renderer) {
     renderer.pass_height = 0;
     renderer.bindings = {};
     ++renderer.device_losses;
-    if (active_renderer == handle)
+    if (active_renderer == handle) {
         active_renderer = 0;
+        close_frame_autorelease_pool();
+    }
 }
 
 static nkgpu_result renderer_live(Handle, Renderer *renderer) {
@@ -3365,17 +3367,33 @@ nkgpu_result nkgpu_begin_frame(nkgpu_renderer h) {
     if (result != NKGPU_OK)
         return result;
     auto *s = renderer_pool.get(h);
+    const auto rollback_frame = [&]() {
+        if (active_renderer != h)
+            return;
+        if (s->value.frame_query) {
+            if (const nk_sokol_transfer_api *transfer = frame_timing_api(s->value);
+                transfer && transfer->timestamp_destroy)
+                transfer->timestamp_destroy(s->value.frame_query);
+            s->value.frame_query = 0;
+        }
+        s->value.state = RendererState::Ready;
+        s->value.has_frame_target = false;
+        s->value.frame_target = {};
+        active_renderer = 0;
+        close_frame_autorelease_pool();
+    };
     nk_surface_frame_target target{};
     target.struct_size = sizeof(target);
     if (nk_surface_get_frame_target(s->value.surface, &target) != NK_OK || target.width <= 0 ||
         target.height <= 0) {
-        s->value.state = RendererState::Ready;
-        active_renderer = 0;
-        close_frame_autorelease_pool();
+        rollback_frame();
         return fail(NKGPU_ERROR_UNKNOWN, "surface framebuffer is unavailable");
     }
-    return nkgpu_begin_window_pass(h, static_cast<uint32_t>(target.width),
-                                   static_cast<uint32_t>(target.height), 1);
+    const nkgpu_result pass = nkgpu_begin_window_pass(h, static_cast<uint32_t>(target.width),
+                                                      static_cast<uint32_t>(target.height), 1);
+    if (pass != NKGPU_OK)
+        rollback_frame();
+    return pass;
 }
 nkgpu_result nkgpu_frame_begin(nkgpu_renderer h) {
     auto *s = renderer_pool.get(h);

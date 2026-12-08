@@ -24,12 +24,19 @@ namespace {
 using Clock = std::chrono::steady_clock;
 #if defined(NK_BACKEND_WINDOWS)
 /* The Windows wait wakes for window messages (MsgWaitForMultipleObjectsEx, QS_ALLINPUT) and for
- * every wake_events() and pushed event (its wake event), so it needs no pump cadence of its own: an
- * idle loop sleeps until its deadline (or a second, to look again) instead of waking 100 times a
- * second. */
-constexpr auto pump_interval = std::chrono::milliseconds(1000);
+ * every wake_events() and pushed event (its wake event), so an idle loop with no active gamepads
+ * sleeps until its deadline (or a second, to look again) instead of waking 100 times a second.
+ * When a gamepad is connected or rumble is active, keep the 10 ms cadence so XInput polling and
+ * rumble stop deadlines are not delayed by up to a second. */
+constexpr auto idle_pump_interval = std::chrono::milliseconds(1000);
+constexpr auto fast_pump_interval = std::chrono::milliseconds(10);
+std::chrono::milliseconds current_pump_interval() noexcept {
+    return nk::backend::needs_fast_pump() ? fast_pump_interval : idle_pump_interval;
+}
 #else
-constexpr auto pump_interval = std::chrono::milliseconds(10);
+std::chrono::milliseconds current_pump_interval() noexcept {
+    return std::chrono::milliseconds(10);
+}
 #endif
 /* Below this a wait holds 1 ms timer resolution (see FineTimerScope); a longer one is not short
  * enough for a tick's lateness to matter, and holding it raises every thread's wakeups system-wide. */
@@ -67,7 +74,7 @@ nk_result wait_until(const Clock::time_point *deadline) {
             nk::core::app_tasks_pending() ||
             nk::core::wake_sequence() != sequence)
             return NK_OK;
-        auto duration = pump_interval;
+        auto duration = current_pump_interval();
         if (deadline) {
             const auto now = Clock::now();
             if (now >= *deadline)

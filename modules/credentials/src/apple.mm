@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
+#import <TargetConditionals.h>
 
 #include "backend.hpp"
 
@@ -38,6 +39,16 @@ NSDictionary *base_query(const nkc::Request &request) {
     };
 }
 
+#if TARGET_OS_OSX
+// SecKeychainSetUserInteractionAllowed toggles a process-wide flag on macOS. Serialize all
+// NativeKit keychain calls with this lock so a non-interactive read cannot suppress prompts for a
+// concurrent get, set, or erase, nor overwrite another thread's restored value.
+std::mutex &interaction_lock() {
+    static std::mutex lock;
+    return lock;
+}
+#endif
+
 } // namespace
 
 namespace nkc {
@@ -56,6 +67,9 @@ int32_t set(const Request &request, const uint8_t *secret, uint32_t secret_size)
         };
         NSMutableDictionary *add_query = [query mutableCopy];
         [add_query addEntriesFromDictionary:values];
+#if TARGET_OS_OSX
+        std::lock_guard<std::mutex> guard(interaction_lock());
+#endif
         OSStatus status = SecItemAdd((__bridge CFDictionaryRef)add_query, nullptr);
         if (status == errSecDuplicateItem)
             status = SecItemUpdate((__bridge CFDictionaryRef)query,
@@ -79,30 +93,37 @@ int32_t get(const Request &request, uint8_t *secret, uint32_t capacity,
         read_query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
         CFTypeRef result = nullptr;
         OSStatus status;
+#if TARGET_OS_OSX
+        std::lock_guard<std::mutex> guard(interaction_lock());
+#endif
         if (request.allow_ui) {
             status = SecItemCopyMatching((__bridge CFDictionaryRef)read_query, &result);
         } else {
-            // kSecUseNoAuthenticationUI is the switch both keychains honour: the file-based login keychain ignores its
-            // successor kSecUseAuthenticationUI. On macOS the process's user-interaction flag also covers the login
-            // keychain's access-list and unlock prompts; it is put back as it was.
+#if TARGET_OS_OSX
+            // kSecUseNoAuthenticationUI is the switch both macOS keychains honour: the file-based
+            // login keychain ignores its successor kSecUseAuthenticationUI. The process's
+            // user-interaction flag also covers the login keychain's access-list and unlock
+            // prompts; it is put back as it was while holding interaction_lock().
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
             read_query[(__bridge id)kSecUseNoAuthenticationUI] = @YES;
-#if TARGET_OS_OSX
-            {
-                // The flag is the process's: two threads reading at once must not restore each other's value.
-                static std::mutex interaction_lock;
-                std::lock_guard<std::mutex> guard(interaction_lock);
-                Boolean allowed = true;
-                const bool known = SecKeychainGetUserInteractionAllowed(&allowed) == errSecSuccess;
-                SecKeychainSetUserInteractionAllowed(false);
-                status = SecItemCopyMatching((__bridge CFDictionaryRef)read_query, &result);
-                SecKeychainSetUserInteractionAllowed(known ? allowed : true);
-            }
+            Boolean allowed = true;
+            const bool known = SecKeychainGetUserInteractionAllowed(&allowed) == errSecSuccess;
+            SecKeychainSetUserInteractionAllowed(false);
+            status = SecItemCopyMatching((__bridge CFDictionaryRef)read_query, &result);
+            SecKeychainSetUserInteractionAllowed(known ? allowed : true);
+#pragma clang diagnostic pop
 #else
+            // kSecUseNoAuthenticationUI is macOS-only; on iOS/tvOS/visionOS,
+            // kSecUseAuthenticationUIFail asks SecItemCopyMatching to fail with
+            // errSecInteractionNotAllowed instead of prompting.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            read_query[(__bridge id)kSecUseAuthenticationUI] =
+                (__bridge id)kSecUseAuthenticationUIFail;
+#pragma clang diagnostic pop
             status = SecItemCopyMatching((__bridge CFDictionaryRef)read_query, &result);
 #endif
-#pragma clang diagnostic pop
         }
         if (status != errSecSuccess)
             return report_status(status, "the operating-system credential store could not read the credential");
@@ -129,6 +150,9 @@ int32_t erase(const Request &request) {
             set_error("could not encode the credential name as UTF-8");
             return NK_ERROR_INVALID_ARGUMENT;
         }
+#if TARGET_OS_OSX
+        std::lock_guard<std::mutex> guard(interaction_lock());
+#endif
         const OSStatus status = SecItemDelete((__bridge CFDictionaryRef)query);
         if (status != errSecSuccess)
             return report_status(status, "the operating-system credential store could not delete the credential");

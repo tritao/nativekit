@@ -3523,9 +3523,9 @@ std::wstring environment_text(const wchar_t *name) {
 
 // The icon Explorer shows for an application's taskbar group, as "<file>,<icon>": NK_APPLICATION_RELAUNCH_ICON when the
 // launcher sets one; the icon resource NK_APPLICATION_ICON_RESOURCE_ID of this library when it is built with one; otherwise
-// the first icon of nativekit_application_icon.dll, a resource-only library an application can put on its library path so
-// that it shares the one NativeKit build instead of compiling its own with an icon. Empty when the application has none:
-// its windows then keep the default taskbar identity.
+// the first icon of nativekit_application_icon.dll placed next to the executable or this library, so an application can
+// share the one NativeKit build instead of compiling its own with an icon. Empty when the application has none: its
+// windows then keep the default taskbar identity.
 std::wstring application_icon_resource() {
     if (auto relaunch_icon = environment_text(L"NK_APPLICATION_RELAUNCH_ICON"); !relaunch_icon.empty())
         return relaunch_icon;
@@ -3542,15 +3542,41 @@ std::wstring application_icon_resource() {
         }
     }
 #endif
-    // Looked up once: the library path does not change while windows open.
+    // Looked up once, strictly next to the executable or NativeKit's own module (never CWD or PATH).
     static const std::wstring icon_library = [] {
-        std::wstring path(32768, L'\0');
-        const DWORD length = SearchPathW(nullptr, L"nativekit_application_icon.dll", nullptr,
-                                         static_cast<DWORD>(path.size()), path.data(), nullptr);
-        if (!length || length >= path.size())
-            return std::wstring{};
-        path.resize(length);
-        return path + L",0";
+        const auto module_directory = [](HMODULE handle) -> std::wstring {
+            std::wstring path(32768, L'\0');
+            const DWORD length =
+                GetModuleFileNameW(handle, path.data(), static_cast<DWORD>(path.size()));
+            if (!length || length >= path.size())
+                return {};
+            path.resize(length);
+            const std::size_t slash = path.find_last_of(L"\\/");
+            if (slash == std::wstring::npos)
+                return {};
+            path.resize(slash + 1);
+            return path;
+        };
+        const auto find_icon_in = [](const std::wstring &directory) -> std::wstring {
+            if (directory.empty())
+                return {};
+            const std::wstring candidate = directory + L"nativekit_application_icon.dll";
+            const DWORD attributes = GetFileAttributesW(candidate.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES ||
+                (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                return {};
+            return candidate + L",0";
+        };
+        if (auto found = find_icon_in(module_directory(nullptr)); !found.empty())
+            return found;
+        HMODULE self = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&nk_window_create), &self)) {
+            if (auto found = find_icon_in(module_directory(self)); !found.empty())
+                return found;
+        }
+        return std::wstring{};
     }();
     return icon_library;
 }
@@ -3668,6 +3694,10 @@ bool wait_events(std::uint64_t sequence, std::chrono::milliseconds timeout) noex
 void wake_event_wait() noexcept {
     if (const HANDLE wake = event_wake_handle())
         SetEvent(wake);
+}
+
+bool needs_fast_pump() noexcept {
+    return nk::windows_joystick::needs_fast_pump();
 }
 
 void pump_events() noexcept {

@@ -26,12 +26,17 @@ bool load(secret::Api &api) noexcept {
     const bool resolved = NKC_RESOLVE(secret_password_storev_binary_sync) &&
                           NKC_RESOLVE(secret_password_lookupv_binary_sync) &&
                           NKC_RESOLVE(secret_password_clearv_sync) &&
-                          NKC_RESOLVE(secret_value_new) && NKC_RESOLVE(secret_value_get) &&
-                          NKC_RESOLVE(secret_value_unref) && NKC_RESOLVE(secret_error_get_quark) &&
-                          NKC_RESOLVE(g_io_error_quark) && NKC_RESOLVE(g_hash_table_new_full) &&
-                          NKC_RESOLVE(g_hash_table_insert) && NKC_RESOLVE(g_hash_table_unref) &&
-                          NKC_RESOLVE(g_str_hash) && NKC_RESOLVE(g_str_equal) &&
-                          NKC_RESOLVE(g_strdup) && NKC_RESOLVE(g_free) && NKC_RESOLVE(g_error_free);
+                          NKC_RESOLVE(secret_service_search_sync) &&
+                          NKC_RESOLVE(secret_item_get_locked) &&
+                          NKC_RESOLVE(secret_item_load_secret_sync) &&
+                          NKC_RESOLVE(secret_item_get_secret) && NKC_RESOLVE(secret_value_new) &&
+                          NKC_RESOLVE(secret_value_get) && NKC_RESOLVE(secret_value_unref) &&
+                          NKC_RESOLVE(secret_error_get_quark) && NKC_RESOLVE(g_io_error_quark) &&
+                          NKC_RESOLVE(g_hash_table_new_full) && NKC_RESOLVE(g_hash_table_insert) &&
+                          NKC_RESOLVE(g_hash_table_unref) && NKC_RESOLVE(g_list_free_full) &&
+                          NKC_RESOLVE(g_object_unref) && NKC_RESOLVE(g_str_hash) &&
+                          NKC_RESOLVE(g_str_equal) && NKC_RESOLVE(g_strdup) &&
+                          NKC_RESOLVE(g_free) && NKC_RESOLVE(g_error_free);
     /* GLib types registered by libsecret cannot be unloaded, so the library stays loaded. */
     return resolved;
 }
@@ -89,6 +94,78 @@ int32_t report_error(const secret::Api &api, const secret::Error *error) {
     return NK_ERROR_UNKNOWN;
 }
 
+int32_t copy_value(const secret::Api &library, secret::Value *value, uint8_t *secret,
+                   uint32_t capacity, uint32_t *out_secret_size) {
+    std::size_t value_size = 0;
+    const auto *value_data =
+        reinterpret_cast<const uint8_t *>(library.secret_value_get(value, &value_size));
+    if (value_size > NK_CREDENTIALS_MAX_SECRET_BYTES) {
+        library.secret_value_unref(value);
+        nkc::set_error("stored credential exceeds the portable 2048-byte limit");
+        return NK_ERROR_PAYLOAD_TOO_LARGE;
+    }
+    *out_secret_size = static_cast<uint32_t>(value_size);
+    if (!secret || capacity < value_size) {
+        library.secret_value_unref(value);
+        nkc::set_error("credential output buffer is too small");
+        return NK_ERROR_BUFFER_TOO_SMALL;
+    }
+    if (value_size > 0)
+        std::memcpy(secret, value_data, value_size);
+    library.secret_value_unref(value);
+    return NK_OK;
+}
+
+int32_t get_without_ui(const secret::Api &library, const nkc::Request &request, uint8_t *secret,
+                       uint32_t capacity, uint32_t *out_secret_size) {
+    auto *attrs = attributes(library, request);
+    secret::Error *error = nullptr;
+    /* Search without SECRET_SEARCH_UNLOCK so locked collections or items never trigger a prompt. */
+    auto *items = library.secret_service_search_sync(nullptr, schema(), attrs, secret::search_none,
+                                                     nullptr, &error);
+    library.g_hash_table_unref(attrs);
+    if (error) {
+        if (items)
+            library.g_list_free_full(items, library.g_object_unref);
+        const bool locked = error->domain == library.secret_error_get_quark() &&
+                            error->code == secret::error_is_locked;
+        const auto result = report_error(library, error);
+        free_error(library, error);
+        return locked ? NK_ERROR_PERMISSION_DENIED : result;
+    }
+    if (!items) {
+        nkc::set_error("credential was not found");
+        return NK_ERROR_NOT_FOUND;
+    }
+    auto *item = static_cast<secret::Item *>(items->data);
+    if (!item) {
+        library.g_list_free_full(items, library.g_object_unref);
+        nkc::set_error("credential was not found");
+        return NK_ERROR_NOT_FOUND;
+    }
+    if (library.secret_item_get_locked(item)) {
+        library.g_list_free_full(items, library.g_object_unref);
+        nkc::set_error("the operating-system credential store is locked");
+        return NK_ERROR_PERMISSION_DENIED;
+    }
+    const auto loaded = library.secret_item_load_secret_sync(item, nullptr, &error);
+    if (!loaded || error) {
+        library.g_list_free_full(items, library.g_object_unref);
+        const bool locked = error && error->domain == library.secret_error_get_quark() &&
+                            error->code == secret::error_is_locked;
+        const auto result = report_error(library, error);
+        free_error(library, error);
+        return locked ? NK_ERROR_PERMISSION_DENIED : result;
+    }
+    auto *value = library.secret_item_get_secret(item);
+    library.g_list_free_full(items, library.g_object_unref);
+    if (!value) {
+        nkc::set_error("credential was not found");
+        return NK_ERROR_NOT_FOUND;
+    }
+    return copy_value(library, value, secret, capacity, out_secret_size);
+}
+
 } // namespace
 
 namespace nkc {
@@ -116,13 +193,11 @@ int32_t set(const Request &request, const uint8_t *secret, uint32_t secret_size)
 }
 
 int32_t get(const Request &request, uint8_t *secret, uint32_t capacity, uint32_t *out_secret_size) {
-    if (!request.allow_ui) {
-        set_error("the Secret Service cannot be read with prompts forbidden");
-        return NK_ERROR_UNSUPPORTED;
-    }
     const auto *library = api();
     if (!library)
         return unavailable();
+    if (!request.allow_ui)
+        return get_without_ui(*library, request, secret, capacity, out_secret_size);
     auto *attrs = attributes(*library, request);
     secret::Error *error = nullptr;
     auto *value = library->secret_password_lookupv_binary_sync(schema(), attrs, nullptr, &error);
@@ -136,23 +211,7 @@ int32_t get(const Request &request, uint8_t *secret, uint32_t capacity, uint32_t
         set_error("credential was not found");
         return NK_ERROR_NOT_FOUND;
     }
-    std::size_t value_size = 0;
-    const auto *value_data =
-        reinterpret_cast<const uint8_t *>(library->secret_value_get(value, &value_size));
-    if (value_size > NK_CREDENTIALS_MAX_SECRET_BYTES) {
-        library->secret_value_unref(value);
-        set_error("stored credential exceeds the portable 2048-byte limit");
-        return NK_ERROR_PAYLOAD_TOO_LARGE;
-    }
-    *out_secret_size = static_cast<uint32_t>(value_size);
-    if (!secret || capacity < value_size) {
-        library->secret_value_unref(value);
-        set_error("credential output buffer is too small");
-        return NK_ERROR_BUFFER_TOO_SMALL;
-    }
-    std::memcpy(secret, value_data, value_size);
-    library->secret_value_unref(value);
-    return NK_OK;
+    return copy_value(*library, value, secret, capacity, out_secret_size);
 }
 
 int32_t erase(const Request &request) {

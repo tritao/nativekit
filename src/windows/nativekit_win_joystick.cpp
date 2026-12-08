@@ -260,6 +260,15 @@ void pump() noexcept {
     }
 }
 
+bool needs_fast_pump() noexcept {
+    if (!rumble_deadlines.empty())
+        return true;
+    for (const auto &device : devices)
+        if (device)
+            return true;
+    return false;
+}
+
 void shutdown() noexcept {
     for (std::size_t index = 0; index < devices.size(); ++index)
         remove_device(index);

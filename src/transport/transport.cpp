@@ -1196,24 +1196,33 @@ class TransportResource final : public nk::core::Resource,
 #endif
     }
 
-    bool start() noexcept {
+    bool prepare() noexcept {
         bool socket_worker = true;
 #if defined(_WIN32)
         socket_worker = options.kind != NK_TRANSPORT_LOCAL;
 #endif
         if (platform_websocket())
             socket_worker = false;
-        if (socket_worker && !wakeup.initialize())
+        if (socket_worker && wakeup.reader() == invalid_socket && !wakeup.initialize())
             return false;
 #if defined(_WIN32)
         if (options.kind == NK_TRANSPORT_LOCAL) {
-            pipe_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-            pipe_read_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            pipe_write_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!pipe_wake)
+                pipe_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (!pipe_read_event)
+                pipe_read_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!pipe_write_event)
+                pipe_write_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             if (!pipe_wake || !pipe_read_event || !pipe_write_event)
                 return false;
         }
 #endif
+        return true;
+    }
+
+    bool start() noexcept {
+        if (!prepare())
+            return false;
 #if NK_ENABLE_NO_EXCEPTIONS
         worker = std::thread([self = shared_from_this()] {
             name_transport_thread("nk", self->options);
@@ -1358,6 +1367,8 @@ class ListenerResource final : public nk::core::Resource,
     pipe_type pipe = invalid_pipe;
     /** Signalled when the pending overlapped ConnectNamedPipe completes; owned by the worker. */
     HANDLE connect_event = nullptr;
+    /** Manual-reset event signalled by stop_and_join() so the worker wakes immediately on close. */
+    HANDLE stop_event = nullptr;
 #endif
     std::string local_path;
     std::atomic<bool> stopping{false};
@@ -1369,10 +1380,28 @@ class ListenerResource final : public nk::core::Resource,
 #if defined(_WIN32)
         if (connect_event)
             CloseHandle(connect_event);
+        if (stop_event)
+            CloseHandle(stop_event);
 #endif
     }
 
+    bool prepare() noexcept {
+#if defined(_WIN32)
+        if (options.kind == NK_TRANSPORT_LOCAL) {
+            if (!connect_event)
+                connect_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!stop_event)
+                stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!connect_event || !stop_event)
+                return false;
+        }
+#endif
+        return true;
+    }
+
     bool start() noexcept {
+        if (!prepare())
+            return false;
 #if NK_ENABLE_NO_EXCEPTIONS
         worker = std::thread([self = shared_from_this()] {
             name_transport_thread("nk.listen", self->options);
@@ -1394,6 +1423,10 @@ class ListenerResource final : public nk::core::Resource,
 
     void stop_and_join() noexcept {
         stopping.store(true, std::memory_order_release);
+#if defined(_WIN32)
+        if (stop_event)
+            SetEvent(stop_event);
+#endif
         {
             std::lock_guard lock(socket_mutex);
             shutdown_socket(socket);
@@ -2157,7 +2190,17 @@ nk_result TransportResource::pump_local_pipe() noexcept {
                    ? NK_TRANSPORT_ERROR_CLOSED
                    : NK_TRANSPORT_ERROR_CONNECTION;
     };
-    // A write that completed: collected on every pass, before any early return, so the next one can be posted.
+    // Collect any overlapped read or write that completed before posting new I/O, so neither
+    // direction can starve the other when the opposite direction completes synchronously.
+    const auto finish_pending_read = [&]() -> nk_result {
+        if (!read_pending || WaitForSingleObject(pipe_read_event, 0) != WAIT_OBJECT_0)
+            return NK_OK;
+        read_pending = false;
+        DWORD received = 0;
+        if (!GetOverlappedResult(pipe, &read_overlapped, &received, FALSE))
+            return pipe_error(GetLastError());
+        return finish_local_read(received);
+    };
     const auto finish_pending_write = [&]() -> nk_result {
         if (!write_pending || WaitForSingleObject(pipe_write_event, 0) != WAIT_OBJECT_0)
             return NK_OK;
@@ -2168,22 +2211,28 @@ nk_result TransportResource::pump_local_pipe() noexcept {
         finish_local_write(sent);
         return NK_OK;
     };
+    if (const auto read_result = finish_pending_read(); read_result != NK_OK)
+        return read_result;
     if (const auto written = finish_pending_write(); written != NK_OK)
         return written;
-    // A read that completed at once leaves no read to wait on: the writes below still go out, and the worker comes
-    // back without waiting. Returning before them let a peer that keeps the pipe full hold this side's writes back.
+    // A read or write that completes synchronously leaves no pending I/O in that direction: both
+    // directions still get a chance to run before the worker loops back without waiting.
     bool read_done = false;
+    bool write_done = false;
     if (!read_pending) {
         ResetEvent(pipe_read_event);
         read_overlapped = OVERLAPPED{};
         read_overlapped.hEvent = pipe_read_event;
-        DWORD count = 0;
         if (ReadFile(pipe, pipe_read_buffer.data(), static_cast<DWORD>(pipe_read_buffer.size()),
-                     &count, &read_overlapped)) {
+                     nullptr, &read_overlapped)) {
+            DWORD count = 0;
+            if (!GetOverlappedResult(pipe, &read_overlapped, &count, FALSE))
+                return pipe_error(GetLastError());
             const auto result = finish_local_read(count);
             if (result != NK_OK)
                 return result;
-            read_done = true;
+            if (count > 0)
+                read_done = true;
         } else {
             const DWORD error = GetLastError();
             if (error != ERROR_IO_PENDING)
@@ -2202,24 +2251,28 @@ nk_result TransportResource::pump_local_pipe() noexcept {
             ResetEvent(pipe_write_event);
             write_overlapped = OVERLAPPED{};
             write_overlapped.hEvent = pipe_write_event;
-            DWORD sent = 0;
-            if (WriteFile(pipe, pipe_write_buffer.data(), static_cast<DWORD>(amount), &sent,
+            if (WriteFile(pipe, pipe_write_buffer.data(), static_cast<DWORD>(amount), nullptr,
                           &write_overlapped)) {
+                DWORD sent = 0;
+                if (!GetOverlappedResult(pipe, &write_overlapped, &sent, FALSE))
+                    return pipe_error(GetLastError());
                 finish_local_write(sent);
-                return NK_OK;
+                write_done = true;
+            } else {
+                const DWORD error = GetLastError();
+                if (error != ERROR_IO_PENDING)
+                    return pipe_error(error);
+                write_pending = true;
             }
-            const DWORD error = GetLastError();
-            if (error != ERROR_IO_PENDING)
-                return pipe_error(error);
-            write_pending = true;
         }
     }
-    if (read_done)
+    if (read_done || write_done)
         return NK_OK;
     HANDLE waits[3];
     DWORD count = 0;
     waits[count++] = pipe_wake;
-    waits[count++] = pipe_read_event;
+    if (read_pending)
+        waits[count++] = pipe_read_event;
     if (write_pending)
         waits[count++] = pipe_write_event;
     const DWORD waited = WaitForMultipleObjects(count, waits, FALSE, 100);
@@ -2227,15 +2280,8 @@ nk_result TransportResource::pump_local_pipe() noexcept {
         return NK_TRANSPORT_ERROR_CONNECTION;
     if (stopping.load(std::memory_order_acquire))
         return NK_OK;
-    if (read_pending && WaitForSingleObject(pipe_read_event, 0) == WAIT_OBJECT_0) {
-        read_pending = false;
-        DWORD received = 0;
-        if (!GetOverlappedResult(pipe, &read_overlapped, &received, FALSE))
-            return pipe_error(GetLastError());
-        const auto result = finish_local_read(received);
-        if (result != NK_OK)
-            return result;
-    }
+    if (const auto read_result = finish_pending_read(); read_result != NK_OK)
+        return read_result;
     return finish_pending_write();
 }
 
@@ -2261,8 +2307,7 @@ void ListenerResource::emit_failure(nk_result result) noexcept {
 void ListenerResource::run() noexcept {
 #if defined(_WIN32)
     if (options.kind == NK_TRANSPORT_LOCAL) {
-        connect_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!connect_event) {
+        if (!connect_event || !stop_event) {
             emit_failure(NK_TRANSPORT_ERROR_CONNECTION);
             return;
         }
@@ -2272,8 +2317,8 @@ void ListenerResource::run() noexcept {
                 emit_failure(NK_TRANSPORT_ERROR_CONNECTION);
                 return;
             }
-            // Overlapped: the thread sleeps until a client connects, checking for a stop every
-            // 100 ms, instead of asking the pipe every 5 ms.
+            // Overlapped: the thread sleeps until a client connects or stop_event is signalled,
+            // waking immediately on close with no polling.
             OVERLAPPED overlapped{};
             overlapped.hEvent = connect_event;
             ResetEvent(connect_event);
@@ -2281,15 +2326,18 @@ void ListenerResource::run() noexcept {
             DWORD error = connected ? ERROR_SUCCESS : GetLastError();
             if (!connected && error == ERROR_IO_PENDING) {
                 DWORD ignored = 0;
-                while (WaitForSingleObject(connect_event, 100) == WAIT_TIMEOUT &&
-                       !stopping.load(std::memory_order_acquire)) {
-                }
-                if (stopping.load(std::memory_order_acquire)) {
+                HANDLE waits[2] = {connect_event, stop_event};
+                const DWORD waited = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                if (waited != WAIT_OBJECT_0 || stopping.load(std::memory_order_acquire)) {
+                    // Always cancel and wait for the pending overlapped operation to finish before
+                    // the stack-local OVERLAPPED goes out of scope (on stop or WAIT_FAILED).
                     CancelIoEx(current, &overlapped);
                     GetOverlappedResult(current, &overlapped, &ignored, TRUE);
+                    if (!stopping.load(std::memory_order_acquire))
+                        emit_failure(NK_TRANSPORT_ERROR_CONNECTION);
                     return;
                 }
-                connected = GetOverlappedResult(current, &overlapped, &ignored, FALSE);
+                connected = GetOverlappedResult(current, &overlapped, &ignored, TRUE);
                 error = connected ? ERROR_SUCCESS : GetLastError();
             }
             if (!connected && error != ERROR_PIPE_CONNECTED) {
@@ -2316,6 +2364,11 @@ void ListenerResource::run() noexcept {
                 close_pipe(current);
                 emit_failure(NK_TRANSPORT_ERROR_CONNECTION);
                 return;
+            }
+            if (!transport->prepare()) {
+                close_pipe(transport->pipe);
+                transport->pipe = invalid_pipe;
+                continue;
             }
             const auto transport_handle =
                 nk::core::handles().insert(nk::core::ResourceType::transport, transport);
@@ -2371,6 +2424,12 @@ void ListenerResource::run() noexcept {
             transport->udp_peer_valid = true;
             transport->socket = socket;
             socket = invalid_socket;
+            if (!transport->prepare()) {
+                close_socket(transport->socket);
+                transport->socket = invalid_socket;
+                emit_failure(NK_ERROR_OUT_OF_MEMORY);
+                return;
+            }
             const auto transport_handle =
                 nk::core::handles().insert(nk::core::ResourceType::transport, transport);
             transport->handle = static_cast<nk_transport>(transport_handle);
@@ -2428,6 +2487,11 @@ void ListenerResource::run() noexcept {
             transport->peer_process.store(local_peer_process(accepted_socket),
                                           std::memory_order_release);
 #endif
+        if (!transport->prepare()) {
+            close_socket(accepted_socket);
+            transport->socket = invalid_socket;
+            continue;
+        }
         const auto transport_handle =
             nk::core::handles().insert(nk::core::ResourceType::transport, transport);
         transport->handle = static_cast<nk_transport>(transport_handle);
@@ -2517,6 +2581,8 @@ nk_result NK_CALL nk_transport_connect(const nk_transport_options *options,
         auto transport = std::make_shared<TransportResource>();
         transport->options = std::move(copied);
         transport->generation = nk::core::runtime_generation();
+        if (!transport->prepare())
+            return fail(NK_ERROR_OUT_OF_MEMORY, "transport worker creation failed");
         const auto handle =
             nk::core::handles().insert(nk::core::ResourceType::transport, transport);
         if (handle == NK_INVALID_HANDLE)
@@ -2566,6 +2632,15 @@ nk_result NK_CALL nk_transport_listen(const nk_transport_options *options,
                 create_listener_socket(listener->options, listener->socket, listener->local_path);
         if (result != NK_OK)
             return fail(result, "listener socket creation failed");
+        if (!listener->prepare()) {
+            close_socket(listener->socket);
+            listener->socket = invalid_socket;
+#if defined(_WIN32)
+            close_pipe(listener->pipe);
+            listener->pipe = invalid_pipe;
+#endif
+            return fail(NK_ERROR_OUT_OF_MEMORY, "listener worker creation failed");
+        }
         const auto handle = nk::core::handles().insert(nk::core::ResourceType::listener, listener);
         if (handle == NK_INVALID_HANDLE) {
             close_socket(listener->socket);
