@@ -252,6 +252,32 @@ class API_AVAILABLE(macos(10.15), ios(13.0)) URLSessionWebSocket final : public 
         return *failed ? NK_TRANSPORT_ERROR_CONNECTION : NK_OK;
     }
 
+    nk_result ping(uint32_t timeout_ms) noexcept override {
+        NSURLSessionWebSocketTask *task = active_task();
+        if (!task)
+            return NK_TRANSPORT_ERROR_CLOSED;
+        auto done = std::make_shared<bool>(false);
+        auto failed = std::make_shared<bool>(false);
+        auto state = state_;
+        [task sendPingWithPongReceiveHandler:^(NSError *error) {
+          std::lock_guard lock(state->mutex);
+          *failed = error != nil;
+          *done = true;
+          state->condition.notify_all();
+        }];
+        std::unique_lock lock(state_->mutex);
+        const bool settled = state_->condition.wait_for(
+            lock, std::chrono::milliseconds(timeout_ms),
+            [&] { return *done || state_->cancelled || state_->ended; });
+        if (state_->cancelled)
+            return NK_TRANSPORT_ERROR_CANCELED;
+        if (!settled)
+            return NK_TRANSPORT_ERROR_TIMEOUT;
+        if (!*done || *failed)
+            return NK_TRANSPORT_ERROR_CONNECTION;
+        return NK_OK;
+    }
+
     void cancel() noexcept override {
         NSURLSession *session = nil;
         {

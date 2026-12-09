@@ -233,7 +233,11 @@ bool secure_client_available() noexcept {
 }
 
 nk_result open_tls_stream(const SecureEndpoint &endpoint, const std::atomic<bool> &stopping,
-                          std::unique_ptr<TlsStream> &out_stream, int &out_socket) noexcept {
+                          std::unique_ptr<TlsStream> &out_stream, int &out_socket,
+                          std::mutex *cancel_mutex,
+                          std::shared_ptr<TlsDialCancel> *cancel_slot) noexcept {
+    (void)cancel_mutex;
+    (void)cancel_slot;
     const auto *api = usable_curl();
     if (!api)
         return NK_ERROR_UNSUPPORTED;

@@ -387,7 +387,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR APPLE)
         OBJCXX_STANDARD_REQUIRED YES)
 elseif(WIN32)
     target_sources(nativekit PRIVATE src/net/net_winhttp.cpp)
-    target_link_libraries(nativekit PRIVATE winhttp ws2_32)
+    target_link_libraries(nativekit PRIVATE winhttp ws2_32 bcrypt)
 elseif(UNIX)
     # libcurl is opened when HTTP or a secure WebSocket is first used, so building needs no
     # curl development files and a system without libcurl reports both as unavailable.

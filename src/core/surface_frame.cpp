@@ -278,6 +278,44 @@ void drain_standalone_frame_completions() noexcept {
     }
 }
 
+void finish_surface_frame_completions(nk_surface surface) noexcept {
+    drain_standalone_frame_completions();
+    std::unique_ptr<FrameSubmission> head;
+    {
+        std::lock_guard lock(frame_mutex);
+        head = std::move(completed_frames);
+        completed_tail = nullptr;
+    }
+    std::unique_ptr<FrameSubmission> keep_head;
+    FrameSubmission *keep_tail = nullptr;
+    while (head) {
+        auto submission = std::move(head);
+        head = std::move(submission->next);
+        if (!submission->finished &&
+            (standalone(*submission) || submission->ticket.surface == surface)) {
+            submission->result = finish_queued_frame(*submission);
+            complete_frame_steps(*submission);
+            submission->finished = true;
+        }
+        if (standalone(*submission))
+            continue;
+        auto *raw = submission.get();
+        if (keep_tail)
+            keep_tail->next = std::move(submission);
+        else
+            keep_head = std::move(submission);
+        keep_tail = raw;
+    }
+    if (keep_head) {
+        std::lock_guard lock(frame_mutex);
+        const bool tail_was_empty = !completed_frames;
+        keep_tail->next = std::move(completed_frames);
+        if (tail_was_empty)
+            completed_tail = keep_tail;
+        completed_frames = std::move(keep_head);
+    }
+}
+
 bool poll_frame_completion(nk_event &event) noexcept {
     for (;;) {
         std::unique_ptr<FrameSubmission> submission;

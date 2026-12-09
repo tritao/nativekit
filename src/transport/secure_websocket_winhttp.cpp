@@ -254,9 +254,15 @@ class WinHttpWebSocket final : public SecureWebSocket {
                 request_ = nullptr;
             }
         }
-        /* The handshake timeout no longer applies: receives wait until a message or close. */
+        /* The handshake timeout no longer applies: receives wait until a message or close,
+           while periodic WebSocket keepalive frames let TCP detect dead half-open links. */
         DWORD unlimited = 0;
         WinHttpSetOption(socket, WINHTTP_OPTION_RECEIVE_TIMEOUT, &unlimited, sizeof(unlimited));
+#ifdef WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL
+        DWORD keepalive_ms = 45000;
+        WinHttpSetOption(socket, WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL, &keepalive_ms,
+                         sizeof(keepalive_ms));
+#endif
         return NK_OK;
     }
 

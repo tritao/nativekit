@@ -318,6 +318,7 @@ final class NativeKitBridge {
         private final SpannableStringBuilder editable = new SpannableStringBuilder();
         @Nullable private BaseInputConnection editorConnection;
         private boolean structuredTextInput;
+        private boolean textInputActive;
         private boolean synchronizingTextInput;
         private int pendingCompositionStart = -1;
         private int pendingCompositionEnd = -1;
@@ -920,8 +921,9 @@ final class NativeKitBridge {
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
-            requestFocus();
             int masked = event.getActionMasked();
+            if (masked == MotionEvent.ACTION_DOWN && !hasFocus())
+                requestFocus();
             int changed = event.getActionIndex();
             if (masked == MotionEvent.ACTION_MOVE || masked == MotionEvent.ACTION_CANCEL) {
                 for (int index = 0; index < event.getPointerCount(); ++index)
@@ -1000,13 +1002,46 @@ final class NativeKitBridge {
 
         @Override
         public boolean onKeyDown(int keyCode, KeyEvent event) {
-            return emitKey(keyCode, event,
-                           event.getRepeatCount() == 0 ? INPUT_PRESS : INPUT_REPEAT);
+            if (emitKey(keyCode, event,
+                        event.getRepeatCount() == 0 ? INPUT_PRESS : INPUT_REPEAT))
+                return true;
+            return super.onKeyDown(keyCode, event);
         }
 
         @Override
         public boolean onKeyUp(int keyCode, KeyEvent event) {
-            return emitKey(keyCode, event, INPUT_RELEASE);
+            if (emitKey(keyCode, event, INPUT_RELEASE))
+                return true;
+            return super.onKeyUp(keyCode, event);
+        }
+
+        private static boolean isSystemOrMediaKey(int keyCode) {
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_VOLUME_UP:
+                case KeyEvent.KEYCODE_VOLUME_DOWN:
+                case KeyEvent.KEYCODE_VOLUME_MUTE:
+                case KeyEvent.KEYCODE_MUTE:
+                case KeyEvent.KEYCODE_BACK:
+                case KeyEvent.KEYCODE_HOME:
+                case KeyEvent.KEYCODE_APP_SWITCH:
+                case KeyEvent.KEYCODE_POWER:
+                case KeyEvent.KEYCODE_CAMERA:
+                case KeyEvent.KEYCODE_HEADSETHOOK:
+                case KeyEvent.KEYCODE_MEDIA_PLAY:
+                case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                case KeyEvent.KEYCODE_MEDIA_STOP:
+                case KeyEvent.KEYCODE_MEDIA_NEXT:
+                case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                case KeyEvent.KEYCODE_MEDIA_REWIND:
+                case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                case KeyEvent.KEYCODE_MEDIA_CLOSE:
+                case KeyEvent.KEYCODE_MEDIA_EJECT:
+                case KeyEvent.KEYCODE_MEDIA_RECORD:
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private boolean emitKey(int keyCode, KeyEvent event, @InputAction int action) {
@@ -1020,22 +1055,31 @@ final class NativeKitBridge {
                 nativeOnGamepadButton(nativeHandle, event.getDeviceId(), gamepad, action != 0);
                 return true;
             }
-            nativeOnKey(nativeHandle, nativeKey(keyCode), event.getScanCode(), action,
-                        modifiers(event.getMetaState()));
+            if (isSystemOrMediaKey(keyCode))
+                return false;
+            int mapped = nativeKey(keyCode);
             int unicode = event.getUnicodeChar();
+            boolean printable = unicode >= 0x20 && unicode != 0x7f;
+            if (mapped == KEY_UNKNOWN && !printable)
+                return false;
+            if (mapped != KEY_UNKNOWN)
+                nativeOnKey(nativeHandle, mapped, event.getScanCode(), action,
+                            modifiers(event.getMetaState()));
             // Enter and Tab are keys, not text: the application inserts a newline itself where it wants one, as it does
             // for a hardware keyboard on a desktop. Sending both made Enter type a line break into a field that
             // sends on Enter.
-            if (action == INPUT_PRESS && unicode >= 0x20 && unicode != 0x7f)
+            if (action == INPUT_PRESS && printable)
                 nativeOnText(nativeHandle, unicode);
             return true;
         }
 
         @Override
-        public boolean onCheckIsTextEditor() { return true; }
+        public boolean onCheckIsTextEditor() { return textInputActive; }
 
         @Override
         public InputConnection onCreateInputConnection(EditorInfo attributes) {
+            if (!textInputActive)
+                return null;
             attributes.inputType = androidInputType();
             attributes.imeOptions = androidImeOptions();
             attributes.initialSelStart = localCodeUnitIndex(selectionStart());
@@ -1102,8 +1146,39 @@ final class NativeKitBridge {
                                            Math.max(0, afterLength));
                     int replaceStart = codePointIndex(start);
                     int replaceEnd = codePointIndex(end);
+                    if (replaceStart == replaceEnd && beforeLength > 0 && afterLength == 0) {
+                        int count = Math.min(beforeLength, 64);
+                        for (int i = 0; i < count; ++i) {
+                            nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_PRESS, 0);
+                            nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_RELEASE, 0);
+                        }
+                        return true;
+                    }
+                    if (replaceStart == replaceEnd && beforeLength == 0 && afterLength > 0) {
+                        int count = Math.min(afterLength, 64);
+                        for (int i = 0; i < count; ++i) {
+                            nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_PRESS, 0);
+                            nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_RELEASE, 0);
+                        }
+                        return true;
+                    }
                     boolean result = super.deleteSurroundingText(beforeLength, afterLength);
                     emitTextEdit(TEXT_EDIT_DELETE, "", replaceStart, replaceEnd);
+                    if (!structuredTextInput) {
+                        if (beforeLength > 0 && afterLength == 0) {
+                            int count = Math.min(beforeLength, 64);
+                            for (int i = 0; i < count; ++i) {
+                                nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_PRESS, 0);
+                                nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_RELEASE, 0);
+                            }
+                        } else if (afterLength > 0 && beforeLength == 0) {
+                            int count = Math.min(afterLength, 64);
+                            for (int i = 0; i < count; ++i) {
+                                nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_PRESS, 0);
+                                nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_RELEASE, 0);
+                            }
+                        }
+                    }
                     return result;
                 }
 
@@ -1124,9 +1199,40 @@ final class NativeKitBridge {
                         Math.min(Math.max(0, afterLength), trailing));
                     int replaceStart = codePointIndex(start);
                     int replaceEnd = codePointIndex(end);
+                    if (replaceStart == replaceEnd && beforeLength > 0 && afterLength == 0) {
+                        int count = Math.min(beforeLength, 64);
+                        for (int i = 0; i < count; ++i) {
+                            nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_PRESS, 0);
+                            nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_RELEASE, 0);
+                        }
+                        return true;
+                    }
+                    if (replaceStart == replaceEnd && beforeLength == 0 && afterLength > 0) {
+                        int count = Math.min(afterLength, 64);
+                        for (int i = 0; i < count; ++i) {
+                            nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_PRESS, 0);
+                            nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_RELEASE, 0);
+                        }
+                        return true;
+                    }
                     boolean result = super.deleteSurroundingTextInCodePoints(beforeLength,
                                                                               afterLength);
                     emitTextEdit(TEXT_EDIT_DELETE, "", replaceStart, replaceEnd);
+                    if (!structuredTextInput) {
+                        if (beforeLength > 0 && afterLength == 0) {
+                            int count = Math.min(beforeLength, 64);
+                            for (int i = 0; i < count; ++i) {
+                                nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_PRESS, 0);
+                                nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_RELEASE, 0);
+                            }
+                        } else if (afterLength > 0 && beforeLength == 0) {
+                            int count = Math.min(afterLength, 64);
+                            for (int i = 0; i < count; ++i) {
+                                nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_PRESS, 0);
+                                nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_RELEASE, 0);
+                            }
+                        }
+                    }
                     return result;
                 }
 
@@ -1202,10 +1308,12 @@ final class NativeKitBridge {
             structuredTextInput = true;
             textStart = newTextStart;
             documentLength = newDocumentLength;
+            // The keyboard reads inputType, flags and action when it connects; restart it when any changes.
+            boolean configChanged = textInputType != inputType
+                || textInputFlags != inputFlags
+                || textInputAction != action;
             textInputType = inputType;
             textInputFlags = inputFlags;
-            // The keyboard reads the action when it connects; tell it when the field's action changes.
-            boolean actionChanged = textInputAction != action;
             textInputAction = action;
             cursorX = newCursorX;
             cursorY = newCursorY;
@@ -1232,7 +1340,7 @@ final class NativeKitBridge {
                     Selection.getSelectionEnd(editable),
                     BaseInputConnection.getComposingSpanStart(editable),
                     BaseInputConnection.getComposingSpanEnd(editable));
-            if (actionChanged && manager != null) manager.restartInput(this);
+            if (configChanged && manager != null) manager.restartInput(this);
             updateCursorAnchor();
         }
 
@@ -1309,8 +1417,12 @@ final class NativeKitBridge {
             if (manager == null)
                 return;
             float density = getResources().getDisplayMetrics().density;
+            int[] screenLocation = new int[2];
+            getLocationOnScreen(screenLocation);
+            Matrix matrix = new Matrix();
+            matrix.setTranslate(screenLocation[0], screenLocation[1]);
             CursorAnchorInfo.Builder builder = new CursorAnchorInfo.Builder()
-                .setMatrix(new Matrix())
+                .setMatrix(matrix)
                 .setSelectionRange(localCodeUnitIndex(selectionStart()),
                                    localCodeUnitIndex(selectionEnd()))
                 .setInsertionMarkerLocation(cursorX * density, cursorY * density,
@@ -1344,20 +1456,28 @@ final class NativeKitBridge {
         }
 
         void setTextInputActive(boolean active) {
+            textInputActive = active;
             InputMethodManager manager = (InputMethodManager)getContext().getSystemService(
                 Context.INPUT_METHOD_SERVICE);
-            if (manager == null)
-                return;
             if (active) {
                 requestFocus();
-                manager.restartInput(this);
-                manager.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
+                if (manager != null) {
+                    manager.restartInput(this);
+                    manager.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
+                }
             } else {
-                manager.hideSoftInputFromWindow(getWindowToken(), 0);
-                manager.restartInput(this);
                 structuredTextInput = false;
                 selectionRects = null;
                 compositionRects = null;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.view.WindowInsetsController insets = getWindowInsetsController();
+                    if (insets != null)
+                        insets.hide(android.view.WindowInsets.Type.ime());
+                }
+                if (manager != null) {
+                    manager.hideSoftInputFromWindow(getWindowToken(), 0);
+                    manager.restartInput(this);
+                }
             }
         }
 

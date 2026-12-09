@@ -9,6 +9,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string_view>
 #include <thread>
@@ -102,8 +103,99 @@ void close_java_socket(JNIEnv *env, jobject socket) noexcept {
         env->DeleteLocalRef(type);
 }
 
+/** Holds the in-flight Java Socket / SSLSocket global refs so close() can interrupt connect()/handshake(). */
+class AndroidTlsDialCancel final : public TlsDialCancel {
+  public:
+    ~AndroidTlsDialCancel() override {
+        JniScope scope;
+        if (JNIEnv *env = scope.env())
+            clear(env);
+    }
+
+    bool register_plain(JNIEnv *env, jobject local_socket) noexcept {
+        return set_slot(env, plain_, local_socket);
+    }
+
+    bool register_secure(JNIEnv *env, jobject local_socket) noexcept {
+        return set_slot(env, secure_, local_socket);
+    }
+
+    void clear(JNIEnv *env) noexcept {
+        jobject plain = nullptr;
+        jobject secure = nullptr;
+        {
+            std::lock_guard lock(mutex_);
+            plain = plain_;
+            plain_ = nullptr;
+            secure = secure_;
+            secure_ = nullptr;
+        }
+        if (env) {
+            if (secure)
+                env->DeleteGlobalRef(secure);
+            if (plain)
+                env->DeleteGlobalRef(plain);
+        }
+    }
+
+    void cancel() noexcept override {
+        JniScope scope;
+        JNIEnv *env = scope.env();
+        jobject secure_local = nullptr;
+        jobject plain_local = nullptr;
+        {
+            std::lock_guard lock(mutex_);
+            cancelled_ = true;
+            if (env) {
+                if (secure_)
+                    secure_local = env->NewLocalRef(secure_);
+                if (plain_)
+                    plain_local = env->NewLocalRef(plain_);
+            }
+        }
+        if (env) {
+            if (secure_local) {
+                close_java_socket(env, secure_local);
+                env->DeleteLocalRef(secure_local);
+            }
+            if (plain_local) {
+                close_java_socket(env, plain_local);
+                env->DeleteLocalRef(plain_local);
+            }
+        }
+    }
+
+  private:
+    bool set_slot(JNIEnv *env, jobject &slot, jobject local_socket) noexcept {
+        if (!env || !local_socket)
+            return false;
+        jobject global = env->NewGlobalRef(local_socket);
+        if (!global)
+            return false;
+        jobject old = nullptr;
+        {
+            std::lock_guard lock(mutex_);
+            if (cancelled_) {
+                env->DeleteGlobalRef(global);
+                return false;
+            }
+            old = slot;
+            slot = global;
+        }
+        if (old)
+            env->DeleteGlobalRef(old);
+        return true;
+    }
+
+    std::mutex mutex_;
+    bool cancelled_ = false;
+    jobject plain_ = nullptr;
+    jobject secure_ = nullptr;
+};
+
 /** Opens and verifies the TLS socket; returns a local reference to it or null with *out_result. */
-jobject connect_tls(JNIEnv *env, const SecureEndpoint &endpoint, nk_result *out_result) noexcept {
+jobject connect_tls(JNIEnv *env, const SecureEndpoint &endpoint, const std::atomic<bool> &stopping,
+                    AndroidTlsDialCancel &dial_cancel, nk_result *out_result) noexcept {
     *out_result = NK_TRANSPORT_ERROR_CONNECTION;
     jclass socket_class = env->FindClass("java/net/Socket");
     jclass address_class = env->FindClass("java/net/InetSocketAddress");
@@ -156,6 +248,10 @@ jobject connect_tls(JNIEnv *env, const SecureEndpoint &endpoint, nk_result *out_
                         : nullptr;
         if (!address || env->ExceptionCheck())
             break;
+        if (stopping.load(std::memory_order_acquire) || !dial_cancel.register_plain(env, plain)) {
+            *out_result = NK_TRANSPORT_ERROR_CANCELED;
+            break;
+        }
         env->CallVoidMethod(plain, socket_connect, address, timeout);
         if (env->ExceptionCheck())
             break;
@@ -171,6 +267,10 @@ jobject connect_tls(JNIEnv *env, const SecureEndpoint &endpoint, nk_result *out_
                                        static_cast<jint>(endpoint.port), JNI_TRUE);
         if (!secure || env->ExceptionCheck())
             break;
+        if (stopping.load(std::memory_order_acquire) || !dial_cancel.register_secure(env, secure)) {
+            *out_result = NK_TRANSPORT_ERROR_CANCELED;
+            break;
+        }
         env->CallVoidMethod(secure, handshake);
         if (env->ExceptionCheck())
             break;
@@ -190,6 +290,7 @@ jobject connect_tls(JNIEnv *env, const SecureEndpoint &endpoint, nk_result *out_
         secure = nullptr;
         *out_result = NK_OK;
     } while (false);
+    dial_cancel.clear(env);
     if (*out_result != NK_OK) {
         const auto exception = take_exception(env);
         if (exception != NK_OK)
@@ -353,13 +454,26 @@ bool secure_client_available() noexcept {
 }
 
 nk_result open_tls_stream(const SecureEndpoint &endpoint, const std::atomic<bool> &stopping,
-                          std::unique_ptr<TlsStream> &out_stream, int &out_socket) noexcept {
+                          std::unique_ptr<TlsStream> &out_stream, int &out_socket,
+                          std::mutex *cancel_mutex,
+                          std::shared_ptr<TlsDialCancel> *cancel_slot) noexcept {
     JniScope scope;
     JNIEnv *env = scope.env();
     if (!env)
         return NK_ERROR_UNSUPPORTED;
+    auto dial_cancel = std::make_shared<AndroidTlsDialCancel>();
+    if (cancel_mutex && cancel_slot) {
+        std::lock_guard lock(*cancel_mutex);
+        *cancel_slot = dial_cancel;
+    }
+    if (stopping.load(std::memory_order_acquire))
+        dial_cancel->cancel();
     nk_result result = NK_TRANSPORT_ERROR_CONNECTION;
-    jobject socket = connect_tls(env, endpoint, &result);
+    jobject socket = connect_tls(env, endpoint, stopping, *dial_cancel, &result);
+    if (cancel_mutex && cancel_slot) {
+        std::lock_guard lock(*cancel_mutex);
+        cancel_slot->reset();
+    }
     if (!socket)
         return stopping.load(std::memory_order_acquire) ? NK_TRANSPORT_ERROR_CANCELED : result;
     jclass type = env->GetObjectClass(socket);

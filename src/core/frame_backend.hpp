@@ -81,6 +81,7 @@ struct FrameStep {
 
 NK_INTERNAL_API nk_result register_frame_step(FrameStep step, nk_surface_frame_step *out_step);
 NK_INTERNAL_API void drain_standalone_frame_completions() noexcept;
+void finish_surface_frame_completions(nk_surface surface) noexcept;
 void mark_surface_frames_lost(nk_surface surface) noexcept;
 bool frame_completions_pending() noexcept;
 bool poll_frame_completion(nk_event &event) noexcept;

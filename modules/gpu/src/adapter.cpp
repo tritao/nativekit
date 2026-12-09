@@ -202,6 +202,8 @@ struct Renderer {
     nk_graphics_api graphics_api = 0;
     nk_graphics_device device{};
     uint64_t native_device = 0;
+    uint64_t native_context = 0;
+    uint32_t context_generation = 0;
     nk_surface_frame_target context_target{};
     bool has_context_target = false;
     sg_bindings bindings{};
@@ -452,13 +454,32 @@ static bool renderer_is_active(const Renderer &renderer) {
     return renderer.state == RendererState::FrameActive;
 }
 
-static bool target_matches_renderer(const Renderer &renderer,
-                                    const nk_surface_frame_target &target) {
+static bool target_device_matches_renderer(const Renderer &renderer,
+                                           const nk_surface_frame_target &target) {
     if (target.api != renderer.graphics_api)
         return false;
     if (target.native_device && renderer.native_device)
         return target.native_device == renderer.native_device;
     return target.device.id == renderer.device.id;
+}
+
+static bool target_context_matches_renderer(const Renderer &renderer,
+                                            const nk_surface_frame_target &target) {
+    if (renderer.graphics_api != NK_GRAPHICS_OPENGL &&
+        renderer.graphics_api != NK_GRAPHICS_OPENGL_ES)
+        return true;
+    if (renderer.native_context && target.native_context &&
+        target.native_context != renderer.native_context)
+        return false;
+    if (renderer.context_generation && target.reserved[0] != renderer.context_generation)
+        return false;
+    return true;
+}
+
+static bool target_matches_renderer(const Renderer &renderer,
+                                    const nk_surface_frame_target &target) {
+    return target_device_matches_renderer(renderer, target) &&
+           target_context_matches_renderer(renderer, target);
 }
 
 static void mark_renderer_lost(Handle handle, Renderer &renderer) {
@@ -549,7 +570,7 @@ static bool make_renderer_surface_current(const Renderer &renderer) {
     nk_surface_frame_target target{};
     target.struct_size = sizeof(target);
     return get_surface_frame_target(renderer.surface, &target) == NK_OK &&
-           target.api == renderer.graphics_api && target.device.id == renderer.device.id;
+           target_matches_renderer(renderer, target);
 }
 
 static nkgpu_result activate_renderer(Handle handle,
@@ -568,12 +589,23 @@ static nkgpu_result activate_renderer(Handle handle,
     if (!provided_target && render_owned_context && context_backend &&
         !renderer_is_active(slot->value) && slot->value.has_context_target) {
         const nkgpu_result bound = nkgpu_bind_frame_target(&slot->value.context_target);
-        if (bound != NKGPU_OK)
+        if (bound != NKGPU_OK) {
+            if (bound == NKGPU_ERROR_DEVICE_LOST)
+                mark_renderer_lost(handle, slot->value);
             return bound;
+        }
     }
     if (!provided_target && !renderer_is_active(slot->value) && context_backend &&
-        !render_owned_context && nk_surface_make_current(slot->value.surface) != NK_OK)
-        return fail(NKGPU_ERROR_UNKNOWN, "current: %s", nk_last_error());
+        !render_owned_context) {
+        const nk_result current = nk_surface_make_current(slot->value.surface);
+        if (current != NK_OK) {
+            if (current == NK_ERROR_SURFACE_LOST) {
+                mark_renderer_lost(handle, slot->value);
+                return fail(NKGPU_ERROR_DEVICE_LOST, "current: %s", nk_last_error());
+            }
+            return fail(NKGPU_ERROR_UNKNOWN, "current: %s", nk_last_error());
+        }
+    }
     nk_surface_frame_target target =
         provided_target
             ? *provided_target
@@ -676,14 +708,23 @@ static nkgpu_result begin_frame_with_target(Handle handle, const nk_surface_fram
         return fail(NKGPU_ERROR_DEVICE_LOST, "renderer device is lost");
     if (slot->value.state != RendererState::Ready || active_renderer)
         return fail(NKGPU_ERROR_WRONG_STATE, "a renderer frame is already active");
-    if (target.width <= 0 || target.height <= 0 || !target_matches_renderer(slot->value, target))
+    if (target.width <= 0 || target.height <= 0 || !target_device_matches_renderer(slot->value, target))
         return fail(NKGPU_ERROR_INVALID_ARGUMENT, "frame target does not belong to the renderer");
+    if (!target_context_matches_renderer(slot->value, target)) {
+        ++slot->value.surface_recreations;
+        mark_renderer_lost(handle, slot->value);
+        return fail(NKGPU_ERROR_DEVICE_LOST,
+                    "surface graphics context changed; recreate the GPU renderer");
+    }
     const bool context_backend =
         target.api == NK_GRAPHICS_OPENGL || target.api == NK_GRAPHICS_OPENGL_ES;
     if (context_backend) {
         const nkgpu_result bound = nkgpu_bind_frame_target(&target);
-        if (bound != NKGPU_OK)
+        if (bound != NKGPU_OK) {
+            if (bound == NKGPU_ERROR_DEVICE_LOST)
+                mark_renderer_lost(handle, slot->value);
             return bound;
+        }
     }
     const nkgpu_result activated = activate_renderer(handle, &target);
     if (activated != NKGPU_OK)
@@ -691,6 +732,10 @@ static nkgpu_result begin_frame_with_target(Handle handle, const nk_surface_fram
     slot->value.api->gfx->reset_state_cache();
     slot->value.frame_target = target;
     slot->value.has_frame_target = true;
+    if (!slot->value.native_context && target.native_context)
+        slot->value.native_context = target.native_context;
+    if (!slot->value.context_generation && target.reserved[0])
+        slot->value.context_generation = target.reserved[0];
     slot->value.context_target = target;
     slot->value.context_target.frame = NK_INVALID_HANDLE;
     slot->value.context_target.native_target = 0;
@@ -1766,6 +1811,8 @@ static nkgpu_result create_renderer_from_target(nk_surface surface,
     renderer_state.graphics_api = target.api;
     renderer_state.device = target.device;
     renderer_state.native_device = target.native_device;
+    renderer_state.native_context = target.native_context;
+    renderer_state.context_generation = target.reserved[0];
     renderer_state.context_target = target;
     renderer_state.context_target.frame = NK_INVALID_HANDLE;
     renderer_state.context_target.native_target = 0;
@@ -3408,8 +3455,16 @@ nkgpu_result nkgpu_frame_begin(nkgpu_renderer h) {
     /* Explicit APIs acquire a drawable only when a window pass actually needs
        one. Offscreen render and copy passes must not consume a presentation
        image merely to start a GPU frame. */
-    if (context_backend && nk_surface_make_current(s->value.surface) != NK_OK)
-        return fail(NKGPU_ERROR_UNKNOWN, "current: %s", nk_last_error());
+    if (context_backend) {
+        const nk_result current = nk_surface_make_current(s->value.surface);
+        if (current != NK_OK) {
+            if (current == NK_ERROR_SURFACE_LOST) {
+                mark_renderer_lost(h, s->value);
+                return fail(NKGPU_ERROR_DEVICE_LOST, "current: %s", nk_last_error());
+            }
+            return fail(NKGPU_ERROR_UNKNOWN, "current: %s", nk_last_error());
+        }
+    }
     const nkgpu_result activated = activate_renderer(h);
     if (activated != NKGPU_OK)
         return activated;
@@ -5690,8 +5745,11 @@ static nkgpu_result submit_batch(nkgpu_renderer renderer, nkgpu_batch batch,
         return fail(NKGPU_ERROR_WRONG_STATE, "batch has no passes");
     if (frame_target) {
         const nkgpu_result bound = nkgpu_bind_frame_target(frame_target);
-        if (bound != NKGPU_OK)
+        if (bound != NKGPU_OK) {
+            if (bound == NKGPU_ERROR_DEVICE_LOST)
+                mark_renderer_lost(renderer, rs->value);
             return bound;
+        }
     }
     /* Reject an impossible submission before any GPU state changes. */
     if (rs->value.state != RendererState::Ready || active_renderer)
@@ -5749,8 +5807,13 @@ nkgpu_result nkgpu_bind_frame_target(const nk_surface_frame_target *frame_target
         if (!ticket.backend.bind)
             return fail(NKGPU_ERROR_UNKNOWN, "render frame ticket has no bind operation");
         const nk_result bound = ticket.backend.bind(ticket);
-        if (bound != NK_OK)
-            return fail(NKGPU_ERROR_UNKNOWN, "frame-target binding: %s", nk_last_error());
+        if (bound != NK_OK) {
+            if (bound == NK_ERROR_SURFACE_LOST)
+                nk::core::mark_frame_surface_lost(ticket.frame);
+            return fail(bound == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST
+                                                       : NKGPU_ERROR_UNKNOWN,
+                        "frame-target binding: %s", nk_last_error());
+        }
         ticket_bound = true;
     }
     /* Explicit APIs carry all state needed by Sokol in the immutable target.
@@ -5767,7 +5830,8 @@ nkgpu_result nkgpu_bind_frame_target(const nk_surface_frame_target *frame_target
     if (nk::core::render_executor_physical() && !ticket_bound) {
         const nk_result bound = nk_graphics_bind_frame_target(frame_target);
         if (bound != NK_OK)
-            return fail(NKGPU_ERROR_UNKNOWN, "frame-target binding: %s", nk_last_error());
+            return fail(bound == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST : NKGPU_ERROR_UNKNOWN,
+                        "frame-target binding: %s", nk_last_error());
     }
     return NKGPU_OK;
 }
@@ -5836,8 +5900,10 @@ nkgpu_result nkgpu_frame_step_batch(nkgpu_renderer renderer, nkgpu_batch batch,
         const auto &gpu = *static_cast<const GpuFrameStep *>(data);
         if (gpu.surface != ticket.surface)
             return NK_ERROR_INVALID_ARGUMENT;
-        return submit_batch(gpu.renderer, gpu.batch, &ticket.target, true) == NKGPU_OK
-            ? NK_OK : NK_ERROR_UNKNOWN;
+        const nkgpu_result submitted = submit_batch(gpu.renderer, gpu.batch, &ticket.target, true);
+        if (submitted == NKGPU_OK)
+            return NK_OK;
+        return submitted == NKGPU_ERROR_DEVICE_LOST ? NK_ERROR_SURFACE_LOST : NK_ERROR_UNKNOWN;
     };
     const auto result = nk::core::register_frame_step({std::move(step), execute}, out_step);
     return result == NK_OK ? NKGPU_OK : fail(NKGPU_ERROR_UNKNOWN, "could not register GPU frame step");
@@ -5910,7 +5976,9 @@ static nkgpu_result end_frame(nkgpu_renderer r, bool present_surface) {
         } else {
             if (submitted == NK_ERROR_SURFACE_LOST)
                 nk::core::mark_frame_surface_lost(ticket.frame);
-            submit_result = fail(NKGPU_ERROR_UNKNOWN, "render submit: %s", nk_last_error());
+            submit_result = fail(
+                submitted == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST : NKGPU_ERROR_UNKNOWN,
+                "render submit: %s", nk_last_error());
         }
     }
     rs->value.state = RendererState::Ready;
@@ -5922,8 +5990,11 @@ static nkgpu_result end_frame(nkgpu_renderer r, bool present_surface) {
     rs->value.has_frame_target = false;
     rs->value.frame_target = {};
     active_renderer = 0;
-    if (submit_result != NKGPU_OK)
+    if (submit_result != NKGPU_OK) {
+        if (submit_result == NKGPU_ERROR_DEVICE_LOST)
+            mark_renderer_lost(r, rs->value);
         return submit_result;
+    }
     nk_result present_result = NK_OK;
     if (present_surface && had_frame_target) {
 #if defined(NKGPU_TESTING)
@@ -5940,8 +6011,13 @@ static nkgpu_result end_frame(nkgpu_renderer r, bool present_surface) {
         return fail(NKGPU_ERROR_DEVICE_LOST, "injected present failure");
     }
 #endif
-    if (present_result != NK_OK)
-        return fail(NKGPU_ERROR_UNKNOWN, "present: %s", nk_last_error());
+    if (present_result != NK_OK) {
+        if (present_result == NK_ERROR_SURFACE_LOST)
+            mark_renderer_lost(r, rs->value);
+        return fail(
+            present_result == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST : NKGPU_ERROR_UNKNOWN,
+            "present: %s", nk_last_error());
+    }
     ++rs->value.frames;
 #if defined(NKGPU_TESTING)
     if (rs->value.test_frames_before_loss != UINT64_MAX) {

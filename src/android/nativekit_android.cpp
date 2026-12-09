@@ -44,6 +44,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
@@ -116,6 +117,9 @@ struct AndroidSurface final : nk::core::Resource {
     std::atomic<bool> frame_prepared{false};
     std::atomic<bool> resize_pending{false};
     std::atomic<bool> surface_destroy_pending{false};
+    std::atomic<bool> context_lost{false};
+    std::atomic<uint32_t> context_generation{1};
+    bool releasing_surface_window = false;
     jobject pending_surface = nullptr;
     /* The tree's shape, which updates are checked against; the nodes themselves live in Java. */
     nk::core::AccessibilityTree<AndroidSemanticNode> semantic_tree;
@@ -853,14 +857,147 @@ void emit_surface_ready(const AndroidSurface &resource) {
     nk::core::push_event(std::move(ready));
 }
 
-void release_surface_window(AndroidSurface &resource) {
-    if (resource.frame_prepared.load(std::memory_order_acquire)) {
-        resource.surface_destroy_pending.store(true, std::memory_order_release);
+struct RenderSurfaceBarrier {
+    EGLDisplay display = EGL_NO_DISPLAY;
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool done = false;
+};
+
+void NK_CALL run_render_surface_barrier(void *data) {
+    auto *holder = static_cast<std::shared_ptr<RenderSurfaceBarrier> *>(data);
+    if (holder && *holder && (*holder)->display != EGL_NO_DISPLAY)
+        eglMakeCurrent((*holder)->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+}
+
+void finish_render_surface_barrier(void *data) noexcept {
+    auto *holder = static_cast<std::shared_ptr<RenderSurfaceBarrier> *>(data);
+    if (!holder)
         return;
+    if (*holder) {
+        {
+            std::lock_guard lock((*holder)->mutex);
+            (*holder)->done = true;
+        }
+        (*holder)->condition.notify_all();
+    }
+    delete holder;
+}
+
+/**
+ * Waits until all work queued on NK_EXECUTOR_RENDER before this call has
+ * finished and unbound EGL. Returns false only if called on the render thread
+ * itself (deadlock safety), where the caller must defer destruction.
+ */
+bool wait_for_render_barrier(EGLDisplay display) noexcept {
+    if (!nk::core::render_executor_physical())
+        return true;
+    if (nk::core::executor_current() == NK_EXECUTOR_RENDER) {
+        if (display != EGL_NO_DISPLAY)
+            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        return false;
+    }
+    auto barrier = std::make_shared<RenderSurfaceBarrier>();
+    barrier->display = display;
+    auto *holder = new (std::nothrow) std::shared_ptr<RenderSurfaceBarrier>(barrier);
+    if (!holder)
+        return false;
+    if (nk::core::dispatch_to_render(&run_render_surface_barrier, holder,
+                                     &finish_render_surface_barrier,
+                                     sizeof(RenderSurfaceBarrier)) != NK_OK) {
+        delete holder;
+        return true;
+    }
+    std::unique_lock lock(barrier->mutex);
+    barrier->condition.wait(lock, [&] { return barrier->done; });
+    return true;
+}
+
+/** Tears down and recreates a lost EGLContext (and EGLSurface if attached) on PLATFORM. */
+bool recreate_egl_context(AndroidSurface &resource) {
+    if (resource.api != NK_GRAPHICS_OPENGL_ES || resource.destroying ||
+        resource.display == EGL_NO_DISPLAY || !resource.config)
+        return false;
+    if (nk::core::render_executor_physical() &&
+        nk::core::executor_current() != NK_EXECUTOR_RENDER) {
+        (void)wait_for_render_barrier(resource.display);
+    }
+    if (eglGetCurrentContext() == resource.context ||
+        (resource.surface != EGL_NO_SURFACE &&
+         eglGetCurrentSurface(EGL_DRAW) == resource.surface)) {
+        eglMakeCurrent(resource.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    }
+    if (resource.surface != EGL_NO_SURFACE) {
+        eglDestroySurface(resource.display, resource.surface);
+        resource.surface = EGL_NO_SURFACE;
+    }
+    if (resource.context != EGL_NO_CONTEXT) {
+        eglDestroyContext(resource.display, resource.context);
+        resource.context = EGL_NO_CONTEXT;
+    }
+    EGLint context_attributes[] = {EGL_CONTEXT_CLIENT_VERSION,
+                                   static_cast<EGLint>(resource.major_version), EGL_NONE};
+    eglBindAPI(EGL_OPENGL_ES_API);
+    const EGLContext share_ctx =
+        resource.shared_surface ? resource.shared_surface->context : EGL_NO_CONTEXT;
+    EGLContext next_context =
+        eglCreateContext(resource.display, resource.config, share_ctx, context_attributes);
+    if (next_context == EGL_NO_CONTEXT && eglInitialize(resource.display, nullptr, nullptr)) {
+        eglBindAPI(EGL_OPENGL_ES_API);
+        next_context =
+            eglCreateContext(resource.display, resource.config, share_ctx, context_attributes);
+    }
+    if (next_context == EGL_NO_CONTEXT) {
+        resource.context_lost.store(true, std::memory_order_release);
+        return false;
+    }
+    resource.context = next_context;
+    const uint32_t next_gen =
+        resource.context_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (next_gen == 0)
+        resource.context_generation.store(1, std::memory_order_release);
+    if (resource.window) {
+        EGLint visual_id = 0;
+        eglGetConfigAttrib(resource.display, resource.config, EGL_NATIVE_VISUAL_ID, &visual_id);
+        ANativeWindow_setBuffersGeometry(resource.window, 0, 0, visual_id);
+        resource.surface =
+            eglCreateWindowSurface(resource.display, resource.config, resource.window, nullptr);
+        if (resource.surface == EGL_NO_SURFACE) {
+            resource.context_lost.store(true, std::memory_order_release);
+            return false;
+        }
+    }
+    resource.context_lost.store(false, std::memory_order_release);
+    return true;
+}
+
+void release_surface_window(AndroidSurface &resource) {
+    if (resource.releasing_surface_window)
+        return;
+    resource.releasing_surface_window = true;
+    struct ReleaseGuard {
+        bool &flag;
+        ~ReleaseGuard() { flag = false; }
+    } guard{resource.releasing_surface_window};
+
+    if (resource.frame_prepared.load(std::memory_order_acquire) ||
+        nk::core::surface_has_open_frame(resource.handle)) {
+        resource.surface_destroy_pending.store(true, std::memory_order_release);
+        nk::core::mark_surface_frames_lost(resource.handle);
+        if (!wait_for_render_barrier(resource.display))
+            return;
+        if (nk::core::executor_satisfies(NK_EXECUTOR_PLATFORM))
+            nk::core::finish_surface_frame_completions(resource.handle);
+        resource.frame_prepared.store(false, std::memory_order_release);
+    } else if ((resource.surface != EGL_NO_SURFACE || resource.window != nullptr) &&
+               resource.display != EGL_NO_DISPLAY && nk::core::render_executor_physical() &&
+               nk::core::executor_current() != NK_EXECUTOR_RENDER) {
+        (void)wait_for_render_barrier(resource.display);
     }
     const bool was_ready = resource.window != nullptr;
     if (resource.surface != EGL_NO_SURFACE) {
-        if (eglGetCurrentContext() == resource.context)
+        if (eglGetCurrentContext() == resource.context ||
+            eglGetCurrentSurface(EGL_DRAW) == resource.surface)
             eglMakeCurrent(resource.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         eglDestroySurface(resource.display, resource.surface);
         resource.surface = EGL_NO_SURFACE;
@@ -3068,16 +3205,32 @@ nk_result NK_CALL nk_surface_make_current(nk_handle handle) {
         nk::core::set_error("operation requires an Android OpenGL ES surface");
         return NK_ERROR_UNSUPPORTED;
     }
+    if (resource->surface_destroy_pending.load(std::memory_order_acquire)) {
+        nk::core::set_error("Android graphics surface is being destroyed");
+        return NK_ERROR_SURFACE_LOST;
+    }
+    if (resource->context_lost.load(std::memory_order_acquire) &&
+        !recreate_egl_context(*resource)) {
+        nk::core::set_error("Android EGL context could not be recreated");
+        return NK_ERROR_SURFACE_LOST;
+    }
     if (resource->surface == EGL_NO_SURFACE) {
         nk::core::set_error("Android graphics surface is not ready");
         return NK_ERROR_INVALID_REQUEST;
     }
-    if (resource->surface_destroy_pending.load(std::memory_order_acquire)) {
-        nk::core::set_error("Android graphics surface is being destroyed");
-        return NK_ERROR_INVALID_REQUEST;
-    }
     if (!eglMakeCurrent(resource->display, resource->surface, resource->surface,
                         resource->context)) {
+        const EGLint error = eglGetError();
+        if (error == EGL_CONTEXT_LOST) {
+            resource->context_lost.store(true, std::memory_order_release);
+            (void)recreate_egl_context(*resource);
+            nk::core::set_error("Android EGL context was lost");
+            return NK_ERROR_SURFACE_LOST;
+        }
+        if (error == EGL_BAD_SURFACE || error == EGL_BAD_NATIVE_WINDOW) {
+            nk::core::set_error("Android EGL surface is no longer available");
+            return NK_ERROR_SURFACE_LOST;
+        }
         nk::core::set_error("could not make the Android EGL context current");
         return NK_ERROR_UNKNOWN;
     }
@@ -3103,15 +3256,41 @@ nk_result NK_CALL nk_surface_present(nk_handle handle) {
             return NK_ERROR_INVALID_HANDLE;
     } else if (!eglMakeCurrent(resource->display, resource->surface, resource->surface,
                                resource->context)) {
-        nk::core::set_error("could not make the Android EGL context current");
-        return NK_ERROR_UNKNOWN;
-    }
-    if (!eglSwapBuffers(resource->display, resource->surface)) {
-        nk::core::set_error("could not present the Android EGL surface");
+        const EGLint error = eglGetError();
         resource->frame_prepared.store(false, std::memory_order_release);
         apply_pending_resize(*resource);
         if (resource->surface_destroy_pending.load(std::memory_order_acquire))
             release_surface_window(*resource);
+        if (error == EGL_CONTEXT_LOST) {
+            resource->context_lost.store(true, std::memory_order_release);
+            (void)recreate_egl_context(*resource);
+            nk::core::set_error("Android EGL context was lost");
+            return NK_ERROR_SURFACE_LOST;
+        }
+        if (error == EGL_BAD_SURFACE || error == EGL_BAD_NATIVE_WINDOW) {
+            nk::core::set_error("Android EGL surface is no longer available");
+            return NK_ERROR_SURFACE_LOST;
+        }
+        nk::core::set_error("could not make the Android EGL context current");
+        return NK_ERROR_UNKNOWN;
+    }
+    if (!eglSwapBuffers(resource->display, resource->surface)) {
+        const EGLint error = eglGetError();
+        resource->frame_prepared.store(false, std::memory_order_release);
+        apply_pending_resize(*resource);
+        if (resource->surface_destroy_pending.load(std::memory_order_acquire))
+            release_surface_window(*resource);
+        if (error == EGL_CONTEXT_LOST) {
+            resource->context_lost.store(true, std::memory_order_release);
+            (void)recreate_egl_context(*resource);
+            nk::core::set_error("Android EGL context was lost");
+            return NK_ERROR_SURFACE_LOST;
+        }
+        if (error == EGL_BAD_SURFACE || error == EGL_BAD_NATIVE_WINDOW) {
+            nk::core::set_error("Android EGL surface is no longer available");
+            return NK_ERROR_SURFACE_LOST;
+        }
+        nk::core::set_error("could not present the Android EGL surface");
         return NK_ERROR_UNKNOWN;
     }
     resource->frame_prepared.store(false, std::memory_order_release);
@@ -3139,9 +3318,10 @@ nk_result NK_CALL nk_graphics_bind_frame_target(const nk_surface_frame_target *t
     if (!target || target->api != NK_GRAPHICS_OPENGL_ES || !target->native_device ||
         !target->native_context)
         return NK_ERROR_INVALID_ARGUMENT;
-    if (const auto resource = frame_target_surface(target);
-        resource && resource->surface_destroy_pending.load(std::memory_order_acquire)) {
-        nk::core::set_error("Android surface was destroyed before render binding");
+    const auto resource = frame_target_surface(target);
+    if (resource && (resource->surface_destroy_pending.load(std::memory_order_acquire) ||
+                     resource->context_lost.load(std::memory_order_acquire))) {
+        nk::core::set_error("Android surface or EGL context was lost before render binding");
         return NK_ERROR_SURFACE_LOST;
     }
     const auto display =
@@ -3154,6 +3334,13 @@ nk_result NK_CALL nk_graphics_bind_frame_target(const nk_surface_frame_target *t
             : EGL_NO_SURFACE;
     if (!eglMakeCurrent(display, surface, surface, context)) {
         const EGLint error = eglGetError();
+        if (error == EGL_CONTEXT_LOST) {
+            if (resource)
+                resource->context_lost.store(true, std::memory_order_release);
+            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            nk::core::set_error("Android EGL context was lost");
+            return NK_ERROR_SURFACE_LOST;
+        }
         if (error == EGL_BAD_SURFACE || error == EGL_BAD_NATIVE_WINDOW) {
             nk::core::set_error("Android EGL frame drawable is no longer available");
             return NK_ERROR_SURFACE_LOST;
@@ -3170,6 +3357,13 @@ nk_result NK_CALL nk_graphics_unbind_frame_target(const nk_surface_frame_target 
     const auto display =
         reinterpret_cast<EGLDisplay>(static_cast<uintptr_t>(target->native_device));
     if (!eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) {
+        const EGLint error = eglGetError();
+        if (error == EGL_CONTEXT_LOST) {
+            if (const auto resource = frame_target_surface(target))
+                resource->context_lost.store(true, std::memory_order_release);
+            nk::core::set_error("Android EGL context was lost");
+            return NK_ERROR_SURFACE_LOST;
+        }
         nk::core::set_error("could not release the Android EGL frame target");
         return NK_ERROR_UNKNOWN;
     }
@@ -3180,9 +3374,10 @@ nk_result NK_CALL nk_frame_backend_submit(const nk_surface_frame_target *target)
     if (!target || target->api != NK_GRAPHICS_OPENGL_ES || !target->native_device ||
         !target->native_present_target)
         return NK_ERROR_INVALID_ARGUMENT;
-    if (const auto resource = frame_target_surface(target);
-        resource && resource->surface_destroy_pending.load(std::memory_order_acquire)) {
-        nk::core::set_error("Android surface was destroyed before render submit");
+    const auto resource = frame_target_surface(target);
+    if (resource && (resource->surface_destroy_pending.load(std::memory_order_acquire) ||
+                     resource->context_lost.load(std::memory_order_acquire))) {
+        nk::core::set_error("Android surface or EGL context was lost before render submit");
         return NK_ERROR_SURFACE_LOST;
     }
     const auto display =
@@ -3191,6 +3386,13 @@ nk_result NK_CALL nk_frame_backend_submit(const nk_surface_frame_target *target)
         reinterpret_cast<EGLSurface>(static_cast<uintptr_t>(target->native_present_target));
     if (!eglSwapBuffers(display, surface)) {
         const EGLint error = eglGetError();
+        if (error == EGL_CONTEXT_LOST) {
+            if (resource)
+                resource->context_lost.store(true, std::memory_order_release);
+            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            nk::core::set_error("Android EGL context was lost");
+            return NK_ERROR_SURFACE_LOST;
+        }
         if (error == EGL_BAD_SURFACE || error == EGL_BAD_NATIVE_WINDOW) {
             nk::core::set_error("Android EGL frame drawable is no longer available");
             return NK_ERROR_SURFACE_LOST;
@@ -3210,6 +3412,8 @@ nk_result NK_CALL nk_frame_backend_finish(nk_handle handle, const nk_surface_fra
     if (!resource)
         return NK_ERROR_INVALID_HANDLE;
     if (!resource->frame_prepared.load(std::memory_order_acquire)) {
+        if (resource->surface == EGL_NO_SURFACE)
+            return NK_ERROR_SURFACE_LOST;
         nk::core::set_error("Android surface has no prepared frame");
         return NK_ERROR_INVALID_REQUEST;
     }
@@ -3217,6 +3421,8 @@ nk_result NK_CALL nk_frame_backend_finish(nk_handle handle, const nk_surface_fra
     apply_pending_resize(*resource);
     if (resource->surface_destroy_pending.load(std::memory_order_acquire))
         release_surface_window(*resource);
+    else if (resource->context_lost.load(std::memory_order_acquire))
+        (void)recreate_egl_context(*resource);
     return NK_OK;
 }
 
@@ -3330,6 +3536,7 @@ nk_result NK_CALL nk_surface_get_frame_target(nk_handle handle,
     target.native_context = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(resource->context));
     target.native_present_target =
         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(resource->surface));
+    target.reserved[0] = resource->context_generation.load(std::memory_order_acquire);
     auto device_surface = resource.get();
     while (device_surface->shared_surface)
         device_surface = device_surface->shared_surface.get();
@@ -3629,6 +3836,7 @@ JNIEXPORT void JNICALL Java_io_nativekit_NativeKitBridge_nativeOnSurfaceCreated(
     auto resource = surface(static_cast<nk_handle>(handle_value));
     if (!resource || !java_surface)
         return;
+    release_surface_window(*resource);
     if (resource->frame_prepared.load(std::memory_order_acquire)) {
         if (resource->pending_surface)
             env->DeleteGlobalRef(resource->pending_surface);
@@ -3636,7 +3844,8 @@ JNIEXPORT void JNICALL Java_io_nativekit_NativeKitBridge_nativeOnSurfaceCreated(
         resource->surface_destroy_pending.store(true, std::memory_order_release);
         return;
     }
-    release_surface_window(*resource);
+    if (resource->context_lost.load(std::memory_order_acquire))
+        (void)recreate_egl_context(*resource);
     if (!attach_surface_window(*resource, env, java_surface))
         return;
     emit_surface_ready(*resource);

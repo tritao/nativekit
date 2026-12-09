@@ -46,6 +46,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <bcrypt.h>
 #else
 #include <arpa/inet.h>
 #include <errno.h>
@@ -57,6 +58,9 @@
 #include <sys/types.h>
 #include <sys/un.h>
 #include <netinet/tcp.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -95,6 +99,66 @@ constexpr uint64_t default_buffer_size = 4u * 1024u * 1024u;
 constexpr uint32_t default_timeout_ms = 5000;
 constexpr uint32_t default_backlog = 16;
 constexpr char websocket_guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+constexpr auto ws_keepalive_idle = std::chrono::seconds(45);
+constexpr auto ws_keepalive_pong_timeout = std::chrono::seconds(15);
+
+std::mutex active_workers_mutex;
+std::condition_variable active_workers_cv;
+std::size_t active_transport_workers = 0;
+
+#if defined(NK_SECURE_WEBSOCKET_MESSAGES)
+int64_t steady_now_ms() noexcept {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               clock_type::now().time_since_epoch())
+        .count();
+}
+#endif
+
+/** Fills `out` with cryptographically strong random bytes from the OS CSPRNG. */
+bool fill_random_bytes(uint8_t *out, std::size_t size) noexcept {
+    if (size == 0)
+        return true;
+#if defined(_WIN32)
+    return BCryptGenRandom(nullptr, out, static_cast<ULONG>(size),
+                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#elif defined(__APPLE__) || defined(__ANDROID__) || defined(__FreeBSD__) || \
+      defined(__OpenBSD__) || defined(__NetBSD__)
+    arc4random_buf(out, size);
+    return true;
+#else
+    std::size_t offset = 0;
+#if defined(__linux__) && defined(SYS_getrandom)
+    while (offset < size) {
+        const long got = ::syscall(SYS_getrandom, out + offset, size - offset, 0);
+        if (got > 0) {
+            offset += static_cast<std::size_t>(got);
+            continue;
+        }
+        if (got < 0 && errno == EINTR)
+            continue;
+        break;
+    }
+    if (offset == size)
+        return true;
+#endif
+    const int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    while (offset < size) {
+        const ssize_t got = ::read(fd, out + offset, size - offset);
+        if (got > 0) {
+            offset += static_cast<std::size_t>(got);
+            continue;
+        }
+        if (got < 0 && errno == EINTR)
+            continue;
+        ::close(fd);
+        return false;
+    }
+    ::close(fd);
+    return true;
+#endif
+}
 
 struct TransportOptions {
     nk_transport_kind kind = NK_TRANSPORT_TCP;
@@ -882,12 +946,15 @@ bool local_peer_is_current_user(socket_type socket) noexcept {
 }
 #endif
 
-nk_result connect_socket(const TransportOptions &options, socket_type &out_socket) {
+nk_result connect_socket(const TransportOptions &options, socket_type &out_socket,
+                         const std::atomic<bool> &stopping, socket_type wakeup) {
     initialize_sockets();
 #if defined(_WIN32)
     if (socket_start_result != 0)
         return NK_ERROR_UNSUPPORTED;
 #endif
+    if (stopping.load(std::memory_order_acquire))
+        return NK_TRANSPORT_ERROR_CANCELED;
     if (options.kind == NK_TRANSPORT_LOCAL) {
 #if defined(_WIN32)
         return NK_ERROR_UNSUPPORTED;
@@ -923,10 +990,15 @@ nk_result connect_socket(const TransportOptions &options, socket_type &out_socke
     const std::string service = std::to_string(options.port);
     addrinfo *addresses = nullptr;
     if (getaddrinfo(options.host.c_str(), service.c_str(), &hints, &addresses) != 0)
-        return NK_TRANSPORT_ERROR_DNS;
+        return stopping.load(std::memory_order_acquire) ? NK_TRANSPORT_ERROR_CANCELED
+                                                        : NK_TRANSPORT_ERROR_DNS;
 
     nk_result result = NK_TRANSPORT_ERROR_CONNECTION;
     for (addrinfo *address = addresses; address; address = address->ai_next) {
+        if (stopping.load(std::memory_order_acquire)) {
+            result = NK_TRANSPORT_ERROR_CANCELED;
+            break;
+        }
         const auto socket =
             ::socket(address->ai_family, address->ai_socktype, address->ai_protocol);
         if (socket == invalid_socket)
@@ -946,7 +1018,12 @@ nk_result connect_socket(const TransportOptions &options, socket_type &out_socke
         }
         const auto error = socket_error();
         if (socket_would_block(error)) {
-            const auto ready = wait_socket(socket, false, true, options.timeout_ms);
+            const auto ready = wait_socket(socket, false, true, options.timeout_ms, wakeup);
+            if (stopping.load(std::memory_order_acquire) || (ready > 0 && (ready & 4) != 0)) {
+                result = NK_TRANSPORT_ERROR_CANCELED;
+                close_socket(socket);
+                break;
+            }
             if (ready < 0) {
                 result = map_connect_error(socket_error());
             } else if (ready == 0) {
@@ -1150,8 +1227,10 @@ class TransportResource final : public nk::core::Resource,
     bool udp_peer_valid = false;
 
     std::atomic<bool> stopping{false};
+    std::atomic<bool> closed_by_owner{false};
     std::atomic<bool> receive_overflow{false};
     std::mutex socket_mutex;
+    std::mutex worker_mutex;
     std::mutex mutex;
     std::condition_variable condition;
     SocketWakeup wakeup;
@@ -1167,19 +1246,34 @@ class TransportResource final : public nk::core::Resource,
     std::size_t outgoing_offset = 0;
     bool data_event_pending = false;
     bool writable_event_pending = false;
+    /** Protected by `mutex`: true when the reader paused socket reads for backpressure. */
+    bool read_paused = false;
+    /** Worker-owned single overflow message held until `incoming` drains enough space. */
+    bool has_pending_incoming = false;
+    std::vector<uint8_t> pending_incoming;
+    /** Worker-owned WebSocket client keepalive timestamps. */
+    clock_type::time_point ws_last_rx{};
+    bool ws_ping_in_flight = false;
+    clock_type::time_point ws_ping_sent_at{};
     std::vector<uint8_t> wire_input;
     std::vector<uint8_t> ws_fragment;
     uint8_t ws_fragment_opcode = 0;
 #if defined(NK_SECURE_WEBSOCKET_STREAM)
     /** For a secure client, the TLS session behind `socket`; used by the worker only. */
     std::unique_ptr<nk::transport::TlsStream> tls_stream;
+    std::mutex tls_cancel_mutex;
+    std::shared_ptr<nk::transport::TlsDialCancel> tls_dial_cancel;
 #endif
 #if defined(NK_SECURE_WEBSOCKET_MESSAGES)
-    /** For a secure client, the platform WebSocket; cancelled by stop_and_join. */
+    /** For a secure client, the platform WebSocket; cancelled by signal_stop. */
     std::mutex secure_mutex;
     std::shared_ptr<nk::transport::SecureWebSocket> secure_socket;
     /** Guarded by `mutex`: tells the sender thread to finish. */
     bool secure_sender_stop = false;
+    /** Guarded by `mutex`: wakes a backpressured receiver when the sender fails or times out. */
+    bool secure_failed = false;
+    std::atomic<int64_t> secure_last_rx_ms{0};
+    std::atomic<bool> secure_read_paused{false};
 #endif
 
     ~TransportResource() override {
@@ -1223,20 +1317,43 @@ class TransportResource final : public nk::core::Resource,
     bool start() noexcept {
         if (!prepare())
             return false;
-#if NK_ENABLE_NO_EXCEPTIONS
-        worker = std::thread([self = shared_from_this()] {
+        {
+            std::lock_guard lock(active_workers_mutex);
+            ++active_transport_workers;
+        }
+        auto launch = [self = shared_from_this()]() mutable {
+            struct ActiveWorkerRelease {
+                ~ActiveWorkerRelease() {
+                    {
+                        std::lock_guard lock(active_workers_mutex);
+                        if (active_transport_workers > 0)
+                            --active_transport_workers;
+                    }
+                    active_workers_cv.notify_all();
+                }
+            } release_guard;
             name_transport_thread("nk", self->options);
-            self->run();
-        });
+            self->run_safely();
+            self.reset();
+        };
+#if NK_ENABLE_NO_EXCEPTIONS
+        {
+            std::lock_guard lock(worker_mutex);
+            worker = std::thread(std::move(launch));
+        }
         return true;
 #else
         try {
-            worker = std::thread([self = shared_from_this()] {
-                name_transport_thread("nk", self->options);
-                self->run_safely();
-            });
+            std::lock_guard lock(worker_mutex);
+            worker = std::thread(std::move(launch));
             return true;
         } catch (...) {
+            {
+                std::lock_guard lock(active_workers_mutex);
+                if (active_transport_workers > 0)
+                    --active_transport_workers;
+            }
+            active_workers_cv.notify_all();
             return false;
         }
 #endif
@@ -1264,28 +1381,84 @@ class TransportResource final : public nk::core::Resource,
                (options.flags & NK_TRANSPORT_SECURE) != 0;
     }
 
-    void stop_and_join() noexcept {
-        stopping.store(true, std::memory_order_release);
-        wake_service();
-#if defined(NK_SECURE_WEBSOCKET_MESSAGES)
+    void signal_stop(bool closing) noexcept {
+        if (closing)
+            closed_by_owner.store(true, std::memory_order_release);
         {
-            std::lock_guard lock(secure_mutex);
-            if (secure_socket)
-                secure_socket->cancel();
+            std::lock_guard lock(mutex);
+            stopping.store(true, std::memory_order_release);
+        }
+        condition.notify_all();
+        wake_service();
+#if defined(NK_SECURE_WEBSOCKET_STREAM)
+        {
+            std::shared_ptr<nk::transport::TlsDialCancel> canceller;
+            {
+                std::lock_guard lock(tls_cancel_mutex);
+                canceller = tls_dial_cancel;
+            }
+            if (canceller)
+                canceller->cancel();
         }
 #endif
-        condition.notify_all();
+#if defined(NK_SECURE_WEBSOCKET_MESSAGES)
+        {
+            std::shared_ptr<nk::transport::SecureWebSocket> secure;
+            {
+                std::lock_guard lock(secure_mutex);
+                secure = secure_socket;
+            }
+            if (secure)
+                secure->cancel();
+        }
+#endif
         {
             std::lock_guard lock(socket_mutex);
             shutdown_socket(socket);
         }
-        if (worker.joinable() && worker.get_id() != std::this_thread::get_id())
-            worker.join();
+    }
+
+    /** Signals shutdown and detaches the worker so nk_transport_close() never blocks the UI thread. */
+    void close_async() noexcept {
+        signal_stop(true);
+        std::lock_guard lock(worker_mutex);
+        if (worker.joinable())
+            worker.detach();
+    }
+
+    void stop_and_join() noexcept {
+        signal_stop(false);
+        std::thread to_join;
+        {
+            std::lock_guard lock(worker_mutex);
+            if (worker.joinable()) {
+                if (worker.get_id() == std::this_thread::get_id())
+                    worker.detach();
+                else
+                    to_join = std::move(worker);
+            }
+        }
+        if (to_join.joinable())
+            to_join.join();
 #if defined(_WIN32)
         std::lock_guard lock(socket_mutex);
         close_pipe(pipe);
         pipe = invalid_pipe;
 #endif
+    }
+
+    bool can_accept_locked(std::size_t size) const noexcept {
+        if ((options.flags & NK_TRANSPORT_MESSAGES) && incoming.size() >= 1024)
+            return false;
+        if (incoming_bytes >= options.receive_buffer_size)
+            return false;
+        return size <= options.receive_buffer_size - incoming_bytes;
+    }
+
+    bool receive_paused_locked() const noexcept {
+        if ((options.flags & NK_TRANSPORT_MESSAGES) && incoming.size() >= 1024)
+            return true;
+        return incoming_bytes >= options.receive_buffer_size;
     }
 
     void run_safely() noexcept {
@@ -1303,7 +1476,11 @@ class TransportResource final : public nk::core::Resource,
     void emit_data() noexcept;
     void emit_writable() noexcept;
     void emit_connected() noexcept;
+    bool flush_pending_incoming() noexcept;
     bool receive_application(const uint8_t *data, std::size_t size) noexcept;
+#if defined(NK_SECURE_WEBSOCKET_MESSAGES)
+    bool receive_application_blocking(const uint8_t *data, std::size_t size) noexcept;
+#endif
     bool parse_websocket_frames() noexcept;
     bool read_socket() noexcept;
     bool write_socket() noexcept;
@@ -1320,12 +1497,14 @@ class TransportResource final : public nk::core::Resource,
 #if defined(NK_SECURE_WEBSOCKET_MESSAGES)
     void run_secure_websocket() noexcept;
     void send_secure_messages(nk::transport::SecureWebSocket &socket,
-                              std::atomic<bool> &failed) noexcept;
+                              std::atomic<bool> &failed, std::atomic<bool> &timed_out) noexcept;
 #endif
 
     bool read_http_headers(std::string &headers) noexcept {
         const auto deadline = clock_type::now() + std::chrono::milliseconds(options.timeout_ms);
         for (;;) {
+            if (stopping.load(std::memory_order_acquire))
+                return false;
             const auto position =
                 std::search(wire_input.begin(), wire_input.end(), "\r\n\r\n", "\r\n\r\n" + 4);
             if (position != wire_input.end()) {
@@ -1339,7 +1518,15 @@ class TransportResource final : public nk::core::Resource,
                 return false;
             if (clock_type::now() >= deadline)
                 return false;
-            if (wait_socket(socket, true, false, 50) <= 0)
+            const int ready = wait_socket(socket, true, false, 50, wakeup.reader());
+            if (ready <= 0)
+                continue;
+            if ((ready & 4) != 0) {
+                wakeup.drain();
+                if (stopping.load(std::memory_order_acquire))
+                    return false;
+            }
+            if ((ready & 1) == 0)
                 continue;
             std::array<uint8_t, read_chunk> bytes{};
 #if defined(_WIN32)
@@ -1533,10 +1720,12 @@ std::vector<uint8_t> websocket_frame(const void *data, std::size_t size, bool ma
     }
     std::array<uint8_t, 4> mask_key{};
     if (mask) {
-        static std::atomic<uint32_t> sequence{0x13579bdf};
-        const uint32_t value = sequence.fetch_add(0x9e3779b9, std::memory_order_relaxed);
-        mask_key = {static_cast<uint8_t>(value >> 24), static_cast<uint8_t>(value >> 16),
-                    static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)};
+        if (!fill_random_bytes(mask_key.data(), mask_key.size())) {
+            static std::atomic<uint32_t> sequence{0x13579bdf};
+            const uint32_t value = sequence.fetch_add(0x9e3779b9, std::memory_order_relaxed);
+            mask_key = {static_cast<uint8_t>(value >> 24), static_cast<uint8_t>(value >> 16),
+                        static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)};
+        }
         std::memcpy(result.data() + position, mask_key.data(), mask_key.size());
         position += mask_key.size();
     }
@@ -1619,20 +1808,109 @@ void TransportResource::emit_connected() noexcept {
     (void)emit_simple(NK_EVENT_TRANSPORT_CONNECTED, handle);
 }
 
+bool TransportResource::flush_pending_incoming() noexcept {
+    if (!has_pending_incoming)
+        return true;
+    bool flushed = false;
+    {
+        std::lock_guard lock(mutex);
+        if (state != State::open)
+            return false;
+        if (can_accept_locked(pending_incoming.size())) {
+            const auto size = pending_incoming.size();
+            incoming.push_back(std::move(pending_incoming));
+            pending_incoming.clear();
+            has_pending_incoming = false;
+            incoming_bytes += size;
+            flushed = true;
+        }
+    }
+    if (flushed)
+        emit_data();
+    return true;
+}
+
 bool TransportResource::receive_application(const uint8_t *data, std::size_t size) noexcept {
     if (size == 0 && !(options.flags & NK_TRANSPORT_MESSAGES))
         return true;
+    /* A single frame larger than the entire configured receive buffer can never fit even after
+       draining, so treat it as a hard receive overflow. */
+    if (size > options.receive_buffer_size) {
+        receive_overflow.store(true, std::memory_order_release);
+        return false;
+    }
+    bool queued_now = false;
 #if NK_ENABLE_NO_EXCEPTIONS
     {
         std::lock_guard lock(mutex);
         if (state != State::open)
             return false;
-        if (((options.flags & NK_TRANSPORT_MESSAGES) && incoming.size() >= 1024) ||
-            size > options.receive_buffer_size -
-                       std::min(options.receive_buffer_size, incoming_bytes)) {
-            receive_overflow.store(true, std::memory_order_release);
-            return false;
+        if (can_accept_locked(size)) {
+            incoming.emplace_back();
+            if (size)
+                incoming.back().assign(data, data + size);
+            incoming_bytes += size;
+            queued_now = true;
+        } else {
+            read_paused = true;
         }
+    }
+    if (!queued_now) {
+        pending_incoming.assign(data, data + size);
+        has_pending_incoming = true;
+        return true;
+    }
+#else
+    try {
+        {
+            std::lock_guard lock(mutex);
+            if (state != State::open)
+                return false;
+            if (can_accept_locked(size)) {
+                incoming.emplace_back();
+                if (size)
+                    incoming.back().assign(data, data + size);
+                incoming_bytes += size;
+                queued_now = true;
+            } else {
+                read_paused = true;
+            }
+        }
+        if (!queued_now) {
+            pending_incoming.assign(data, data + size);
+            has_pending_incoming = true;
+            return true;
+        }
+    } catch (...) {
+        return false;
+    }
+#endif
+    emit_data();
+    return true;
+}
+
+#if defined(NK_SECURE_WEBSOCKET_MESSAGES)
+bool TransportResource::receive_application_blocking(const uint8_t *data,
+                                                     std::size_t size) noexcept {
+    if (size == 0 && !(options.flags & NK_TRANSPORT_MESSAGES))
+        return true;
+    if (size > options.receive_buffer_size) {
+        receive_overflow.store(true, std::memory_order_release);
+        return false;
+    }
+#if NK_ENABLE_NO_EXCEPTIONS
+    {
+        std::unique_lock lock(mutex);
+        if (!can_accept_locked(size)) {
+            secure_read_paused.store(true, std::memory_order_release);
+            condition.wait(lock, [&] {
+                return stopping.load(std::memory_order_acquire) || secure_failed ||
+                       state != State::open || can_accept_locked(size);
+            });
+            secure_read_paused.store(false, std::memory_order_release);
+        }
+        if (stopping.load(std::memory_order_acquire) || secure_failed || state != State::open)
+            return false;
         incoming.emplace_back();
         if (size)
             incoming.back().assign(data, data + size);
@@ -1640,15 +1918,17 @@ bool TransportResource::receive_application(const uint8_t *data, std::size_t siz
     }
 #else
     try {
-        std::lock_guard lock(mutex);
-        if (state != State::open)
-            return false;
-        if (((options.flags & NK_TRANSPORT_MESSAGES) && incoming.size() >= 1024) ||
-            size > options.receive_buffer_size -
-                       std::min(options.receive_buffer_size, incoming_bytes)) {
-            receive_overflow.store(true, std::memory_order_release);
-            return false;
+        std::unique_lock lock(mutex);
+        if (!can_accept_locked(size)) {
+            secure_read_paused.store(true, std::memory_order_release);
+            condition.wait(lock, [&] {
+                return stopping.load(std::memory_order_acquire) || secure_failed ||
+                       state != State::open || can_accept_locked(size);
+            });
+            secure_read_paused.store(false, std::memory_order_release);
         }
+        if (stopping.load(std::memory_order_acquire) || secure_failed || state != State::open)
+            return false;
         incoming.emplace_back();
         if (size)
             incoming.back().assign(data, data + size);
@@ -1660,9 +1940,10 @@ bool TransportResource::receive_application(const uint8_t *data, std::size_t siz
     emit_data();
     return true;
 }
+#endif
 
 bool TransportResource::parse_websocket_frames() noexcept {
-    while (wire_input.size() >= 2) {
+    while (!has_pending_incoming && wire_input.size() >= 2) {
         const uint8_t first = wire_input[0];
         const uint8_t second = wire_input[1];
         const bool final = (first & 0x80) != 0;
@@ -1709,6 +1990,8 @@ bool TransportResource::parse_websocket_frames() noexcept {
         }
         wire_input.erase(wire_input.begin(),
                          wire_input.begin() + static_cast<std::ptrdiff_t>(frame_size));
+        ws_last_rx = clock_type::now();
+        ws_ping_in_flight = false;
 
         if (opcode == 8) {
             queue_control(*this, 8, payload.data(), payload.size());
@@ -1784,14 +2067,26 @@ bool TransportResource::read_socket() noexcept {
     }
 
     std::array<uint8_t, read_chunk> bytes{};
+    std::size_t max_read = bytes.size();
+    if (options.kind != NK_TRANSPORT_WEBSOCKET && options.kind != NK_TRANSPORT_UDP) {
+        std::lock_guard lock(mutex);
+        if (receive_paused_locked()) {
+            read_paused = true;
+            return true;
+        }
+        const uint64_t avail = options.receive_buffer_size - incoming_bytes;
+        max_read = static_cast<std::size_t>(std::min<uint64_t>(max_read, avail));
+    }
 #if defined(_WIN32)
     const int count =
-        ::recv(socket, reinterpret_cast<char *>(bytes.data()), static_cast<int>(bytes.size()), 0);
+        ::recv(socket, reinterpret_cast<char *>(bytes.data()), static_cast<int>(max_read), 0);
 #else
-    const ssize_t count = ::recv(socket, bytes.data(), bytes.size(), 0);
+    const ssize_t count = ::recv(socket, bytes.data(), max_read, 0);
 #endif
     if (count > 0) {
         if (options.kind == NK_TRANSPORT_WEBSOCKET) {
+            ws_last_rx = clock_type::now();
+            ws_ping_in_flight = false;
             wire_input.insert(wire_input.end(), bytes.begin(),
                               bytes.begin() + static_cast<std::ptrdiff_t>(count));
             return parse_websocket_frames();
@@ -1857,8 +2152,8 @@ nk_result TransportResource::open_client_socket() noexcept {
     if (secure_client()) {
         std::unique_ptr<nk::transport::TlsStream> stream;
         int local = -1;
-        const auto result =
-            nk::transport::open_tls_stream(secure_endpoint(options), stopping, stream, local);
+        const auto result = nk::transport::open_tls_stream(
+            secure_endpoint(options), stopping, stream, local, &tls_cancel_mutex, &tls_dial_cancel);
         if (result != NK_OK)
             return result;
         tls_stream = std::move(stream);
@@ -1867,7 +2162,7 @@ nk_result TransportResource::open_client_socket() noexcept {
         return NK_OK;
     }
 #endif
-    const auto result = connect_socket(options, connected);
+    const auto result = connect_socket(options, connected, stopping, wakeup.reader());
     if (result != NK_OK)
         return result;
     std::lock_guard lock(socket_mutex);
@@ -1920,7 +2215,10 @@ nk_result TransportResource::websocket_handshake() noexcept {
         return NK_OK;
     }
 
-    const std::string key = "dGhlIHNhbXBsZSBub25jZQ==";
+    std::array<uint8_t, 16> nonce{};
+    if (!fill_random_bytes(nonce.data(), nonce.size()))
+        return NK_ERROR_UNKNOWN;
+    const std::string key = base64(nonce.data(), nonce.size());
     const std::string host = options.host + ":" + std::to_string(options.port);
     std::string request = "GET " + options.path +
                           " HTTP/1.1\r\n"
@@ -1975,35 +2273,88 @@ void TransportResource::finish(nk_result result) noexcept {
     /* Its end of the pair is closed: the stream's pump stops and the TLS session closes. */
     tls_stream.reset();
 #endif
-    if (result != NK_OK && result != NK_TRANSPORT_ERROR_CANCELED)
-        (void)emit_simple(NK_EVENT_TRANSPORT_FAILED, handle, result);
-    (void)emit_simple(NK_EVENT_TRANSPORT_CLOSED, handle,
-                      result == NK_OK ? NK_TRANSPORT_ERROR_CLOSED : result);
+    if (!closed_by_owner.load(std::memory_order_acquire)) {
+        if (result != NK_OK && result != NK_TRANSPORT_ERROR_CANCELED)
+            (void)emit_simple(NK_EVENT_TRANSPORT_FAILED, handle, result);
+        (void)emit_simple(NK_EVENT_TRANSPORT_CLOSED, handle,
+                          result == NK_OK ? NK_TRANSPORT_ERROR_CLOSED : result);
+    }
 }
 
 #if defined(NK_SECURE_WEBSOCKET_MESSAGES)
 void TransportResource::send_secure_messages(nk::transport::SecureWebSocket &secure,
-                                             std::atomic<bool> &failed) noexcept {
+                                             std::atomic<bool> &failed,
+                                             std::atomic<bool> &timed_out) noexcept {
     name_transport_thread("nk.send", options);
     const bool text = (options.flags & NK_TRANSPORT_TEXT) != 0;
+    bool ping_supported = true;
     for (;;) {
         std::vector<uint8_t> payload;
+        bool have_payload = false;
         bool drained = false;
+        bool should_ping = false;
         {
             std::unique_lock lock(mutex);
-            condition.wait(lock, [&] {
+            auto ready = [&] {
                 return secure_sender_stop || stopping.load(std::memory_order_acquire) ||
                        !outgoing.empty();
-            });
+            };
+            if (ping_supported)
+                condition.wait_for(lock, ws_keepalive_pong_timeout, ready);
+            else
+                condition.wait(lock, ready);
             if (secure_sender_stop || stopping.load(std::memory_order_acquire))
                 return;
-            payload = std::move(outgoing.front());
-            outgoing.pop_front();
-            outgoing_bytes -= payload.size();
-            drained = outgoing.empty();
+            if (outgoing.empty()) {
+                if (ping_supported && !secure_read_paused.load(std::memory_order_acquire)) {
+                    const int64_t idle_ms =
+                        steady_now_ms() - secure_last_rx_ms.load(std::memory_order_acquire);
+                    if (idle_ms >=
+                        std::chrono::duration_cast<std::chrono::milliseconds>(ws_keepalive_idle)
+                            .count())
+                        should_ping = true;
+                }
+            } else {
+                payload = std::move(outgoing.front());
+                outgoing.pop_front();
+                outgoing_bytes -= payload.size();
+                drained = outgoing.empty();
+                have_payload = true;
+            }
         }
+        if (should_ping) {
+            const auto pong_ms = static_cast<uint32_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(ws_keepalive_pong_timeout)
+                    .count());
+            const auto ping_result = secure.ping(pong_ms);
+            if (ping_result == NK_OK) {
+                secure_last_rx_ms.store(steady_now_ms(), std::memory_order_release);
+            } else if (ping_result == NK_ERROR_UNSUPPORTED) {
+                ping_supported = false;
+            } else if (!stopping.load(std::memory_order_acquire)) {
+                if (ping_result == NK_TRANSPORT_ERROR_TIMEOUT)
+                    timed_out.store(true, std::memory_order_release);
+                else
+                    failed.store(true, std::memory_order_release);
+                {
+                    std::lock_guard lock(mutex);
+                    secure_failed = true;
+                }
+                condition.notify_all();
+                secure.cancel();
+                return;
+            }
+            continue;
+        }
+        if (!have_payload)
+            continue;
         if (secure.send(payload.data(), payload.size(), text) != NK_OK) {
             failed.store(true, std::memory_order_release);
+            {
+                std::lock_guard lock(mutex);
+                secure_failed = true;
+            }
+            condition.notify_all();
             secure.cancel();
             return;
         }
@@ -2028,19 +2379,23 @@ void TransportResource::run_secure_websocket() noexcept {
         secure->cancel();
     auto result = secure->connect(secure_endpoint(options));
     if (result == NK_OK) {
+        secure_last_rx_ms.store(steady_now_ms(), std::memory_order_release);
         {
             std::lock_guard lock(mutex);
+            secure_failed = false;
             state = State::open;
         }
         emit_connected();
         emit_writable();
         std::atomic<bool> send_failed{false};
+        std::atomic<bool> send_timed_out{false};
         std::thread sender;
 #if NK_ENABLE_NO_EXCEPTIONS
-        sender = std::thread([&] { send_secure_messages(*secure, send_failed); });
+        sender = std::thread([&] { send_secure_messages(*secure, send_failed, send_timed_out); });
 #else
         try {
-            sender = std::thread([&] { send_secure_messages(*secure, send_failed); });
+            sender =
+                std::thread([&] { send_secure_messages(*secure, send_failed, send_timed_out); });
         } catch (...) {
             result = NK_ERROR_OUT_OF_MEMORY;
         }
@@ -2048,10 +2403,15 @@ void TransportResource::run_secure_websocket() noexcept {
         std::vector<uint8_t> message;
         while (result == NK_OK) {
             result = secure->receive(message, max_message);
-            if (result == NK_OK && !receive_application(message.data(), message.size()))
-                result = receive_overflow.load(std::memory_order_acquire)
-                             ? NK_TRANSPORT_ERROR_RECEIVE_OVERFLOW
-                             : NK_TRANSPORT_ERROR_CLOSED;
+            if (result == NK_OK) {
+                secure_last_rx_ms.store(steady_now_ms(), std::memory_order_release);
+                if (!receive_application_blocking(message.data(), message.size()))
+                    result = receive_overflow.load(std::memory_order_acquire)
+                                 ? NK_TRANSPORT_ERROR_RECEIVE_OVERFLOW
+                                 : NK_TRANSPORT_ERROR_CLOSED;
+                else
+                    secure_last_rx_ms.store(steady_now_ms(), std::memory_order_release);
+            }
         }
         secure->cancel();
         {
@@ -2061,7 +2421,9 @@ void TransportResource::run_secure_websocket() noexcept {
         condition.notify_all();
         if (sender.joinable())
             sender.join();
-        if (send_failed.load(std::memory_order_acquire))
+        if (send_timed_out.load(std::memory_order_acquire))
+            result = NK_TRANSPORT_ERROR_TIMEOUT;
+        else if (send_failed.load(std::memory_order_acquire))
             result = NK_TRANSPORT_ERROR_CONNECTION;
     }
     {
@@ -2102,6 +2464,8 @@ void TransportResource::run() noexcept {
         finish(result);
         return;
     }
+    ws_last_rx = clock_type::now();
+    ws_ping_in_flight = false;
     {
         std::lock_guard lock(mutex);
         state = State::open;
@@ -2110,10 +2474,45 @@ void TransportResource::run() noexcept {
     emit_writable();
 
     while (!stopping.load(std::memory_order_acquire)) {
+        if (!flush_pending_incoming()) {
+            result = NK_TRANSPORT_ERROR_CLOSED;
+            break;
+        }
+        if (!has_pending_incoming && options.kind == NK_TRANSPORT_WEBSOCKET &&
+            !wire_input.empty()) {
+            if (!parse_websocket_frames()) {
+                result = receive_overflow.load(std::memory_order_acquire)
+                             ? NK_TRANSPORT_ERROR_RECEIVE_OVERFLOW
+                             : NK_TRANSPORT_ERROR_CLOSED;
+                break;
+            }
+        }
         bool has_output = false;
+        bool want_read = true;
         {
             std::lock_guard lock(mutex);
             has_output = !outgoing.empty();
+            want_read = !has_pending_incoming && !receive_paused_locked();
+            read_paused = !want_read;
+        }
+        if (!server_side && options.kind == NK_TRANSPORT_WEBSOCKET) {
+            const auto now = clock_type::now();
+            if (!want_read) {
+                /* Do not time out while intentionally paused on local receive backpressure. */
+                ws_last_rx = now;
+                ws_ping_in_flight = false;
+            } else if (!ws_ping_in_flight) {
+                if (now - ws_last_rx >= ws_keepalive_idle) {
+                    queue_control(*this, 9, nullptr, 0);
+                    ws_ping_in_flight = true;
+                    ws_ping_sent_at = now;
+                    std::lock_guard lock(mutex);
+                    has_output = !outgoing.empty();
+                }
+            } else if (now - ws_ping_sent_at >= ws_keepalive_pong_timeout) {
+                result = NK_TRANSPORT_ERROR_TIMEOUT;
+                break;
+            }
         }
 #if defined(_WIN32)
         if (options.kind == NK_TRANSPORT_LOCAL) {
@@ -2122,10 +2521,8 @@ void TransportResource::run() noexcept {
                 break;
             continue;
         }
-        const auto ready = wait_socket(socket, true, has_output, 100, wakeup.reader());
-#else
-        const auto ready = wait_socket(socket, true, has_output, 100, wakeup.reader());
 #endif
+        const auto ready = wait_socket(socket, want_read, has_output, 100, wakeup.reader());
         if (stopping.load(std::memory_order_acquire))
             break;
         if (ready < 0) {
@@ -2134,7 +2531,7 @@ void TransportResource::run() noexcept {
         }
         if ((ready & 4) != 0)
             wakeup.drain();
-        if ((ready & 1) != 0 && !read_socket()) {
+        if (want_read && (ready & 1) != 0 && !read_socket()) {
             result = receive_overflow.load(std::memory_order_acquire)
                          ? NK_TRANSPORT_ERROR_RECEIVE_OVERFLOW
                          : NK_TRANSPORT_ERROR_CLOSED;
@@ -2219,7 +2616,13 @@ nk_result TransportResource::pump_local_pipe() noexcept {
     // directions still get a chance to run before the worker loops back without waiting.
     bool read_done = false;
     bool write_done = false;
-    if (!read_pending) {
+    bool can_post_read = false;
+    {
+        std::lock_guard lock(mutex);
+        can_post_read = !has_pending_incoming && !receive_paused_locked();
+        read_paused = !can_post_read;
+    }
+    if (!read_pending && can_post_read) {
         ResetEvent(pipe_read_event);
         read_overlapped = OVERLAPPED{};
         read_overlapped.hEvent = pipe_read_event;
@@ -2539,6 +2942,10 @@ void shutdown() noexcept {
             nk::core::handles().erase(handle, nk::core::ResourceType::transport);
         }
     }
+    /* Wait briefly for any recently closed detached transport workers to finish before teardown. */
+    std::unique_lock lock(active_workers_mutex);
+    active_workers_cv.wait_for(lock, std::chrono::seconds(2),
+                               [] { return active_transport_workers == 0; });
 }
 } // namespace nk::transport
 
@@ -2759,31 +3166,40 @@ nk_result NK_CALL nk_transport_receive(nk_transport handle, void *data, uint64_t
         auto transport = get_transport(handle);
         if (!transport)
             return fail(NK_ERROR_INVALID_HANDLE, "invalid transport handle");
-        std::lock_guard lock(transport->mutex);
-        if (transport->incoming.empty()) {
-            if (transport->state == TransportResource::State::closed)
-                return transport->terminal_result == NK_OK ? NK_OK : transport->terminal_result;
-            return NK_TRANSPORT_ERROR_WOULD_BLOCK;
+        bool should_wake = false;
+        {
+            std::lock_guard lock(transport->mutex);
+            if (transport->incoming.empty()) {
+                if (transport->state == TransportResource::State::closed)
+                    return transport->terminal_result == NK_OK ? NK_OK : transport->terminal_result;
+                return NK_TRANSPORT_ERROR_WOULD_BLOCK;
+            }
+            auto &chunk = transport->incoming.front();
+            if ((transport->options.flags & NK_TRANSPORT_MESSAGES) && size < chunk.size()) {
+                *out_received = chunk.size();
+                return fail(NK_ERROR_PAYLOAD_TOO_LARGE,
+                            "receive buffer cannot hold the complete message");
+            }
+            const auto amount = std::min<std::size_t>(static_cast<std::size_t>(size), chunk.size());
+            if (amount != 0)
+                std::memcpy(data, chunk.data(), amount);
+            *out_received = amount;
+            transport->incoming_bytes -= amount;
+            if (amount == chunk.size()) {
+                transport->incoming.pop_front();
+            } else {
+                chunk.erase(chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(amount));
+            }
+            if (transport->incoming.empty())
+                transport->data_event_pending = false;
+            if (transport->read_paused) {
+                transport->read_paused = false;
+                should_wake = true;
+            }
+            transport->condition.notify_all();
         }
-        auto &chunk = transport->incoming.front();
-        if ((transport->options.flags & NK_TRANSPORT_MESSAGES) && size < chunk.size()) {
-            *out_received = chunk.size();
-            return fail(NK_ERROR_PAYLOAD_TOO_LARGE,
-                        "receive buffer cannot hold the complete message");
-        }
-        const auto amount = std::min<std::size_t>(static_cast<std::size_t>(size), chunk.size());
-        if (amount != 0)
-            std::memcpy(data, chunk.data(), amount);
-        *out_received = amount;
-        transport->incoming_bytes -= amount;
-        if (amount == chunk.size()) {
-            transport->incoming.pop_front();
-        } else {
-            chunk.erase(chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(amount));
-        }
-        if (transport->incoming.empty())
-            transport->data_event_pending = false;
-        transport->condition.notify_all();
+        if (should_wake)
+            transport->wake_service();
         return NK_OK;
     });
 }
@@ -2798,7 +3214,7 @@ nk_result NK_CALL nk_transport_cancel(nk_transport handle) {
             if (transport->state == TransportResource::State::closed)
                 return NK_OK;
         }
-        transport->stop_and_join();
+        transport->signal_stop(false);
         return NK_OK;
     });
 }
@@ -2808,10 +3224,10 @@ nk_result NK_CALL nk_transport_close(nk_transport handle) {
         auto transport = get_transport(handle);
         if (!transport)
             return fail(NK_ERROR_INVALID_HANDLE, "invalid transport handle");
-        transport->stop_and_join();
         if (!nk::core::handles().erase(static_cast<nk_handle>(handle),
                                        nk::core::ResourceType::transport))
             return fail(NK_ERROR_INVALID_HANDLE, "invalid transport handle");
+        transport->close_async();
         return NK_OK;
     });
 }
