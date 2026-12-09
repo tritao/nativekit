@@ -1146,39 +1146,18 @@ final class NativeKitBridge {
                                            Math.max(0, afterLength));
                     int replaceStart = codePointIndex(start);
                     int replaceEnd = codePointIndex(end);
-                    if (replaceStart == replaceEnd && beforeLength > 0 && afterLength == 0) {
-                        int count = Math.min(beforeLength, 64);
-                        for (int i = 0; i < count; ++i) {
-                            nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_PRESS, 0);
-                            nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_RELEASE, 0);
+                    if (replaceStart == replaceEnd) {
+                        if (beforeLength > 0 && afterLength == 0) {
+                            emitSyntheticKey(KEY_BACKSPACE, beforeLength);
+                            return true;
                         }
-                        return true;
-                    }
-                    if (replaceStart == replaceEnd && beforeLength == 0 && afterLength > 0) {
-                        int count = Math.min(afterLength, 64);
-                        for (int i = 0; i < count; ++i) {
-                            nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_PRESS, 0);
-                            nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_RELEASE, 0);
+                        if (beforeLength == 0 && afterLength > 0) {
+                            emitSyntheticKey(KEY_DELETE, afterLength);
+                            return true;
                         }
-                        return true;
                     }
                     boolean result = super.deleteSurroundingText(beforeLength, afterLength);
                     emitTextEdit(TEXT_EDIT_DELETE, "", replaceStart, replaceEnd);
-                    if (!structuredTextInput) {
-                        if (beforeLength > 0 && afterLength == 0) {
-                            int count = Math.min(beforeLength, 64);
-                            for (int i = 0; i < count; ++i) {
-                                nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_PRESS, 0);
-                                nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_RELEASE, 0);
-                            }
-                        } else if (afterLength > 0 && beforeLength == 0) {
-                            int count = Math.min(afterLength, 64);
-                            for (int i = 0; i < count; ++i) {
-                                nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_PRESS, 0);
-                                nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_RELEASE, 0);
-                            }
-                        }
-                    }
                     return result;
                 }
 
@@ -1199,40 +1178,19 @@ final class NativeKitBridge {
                         Math.min(Math.max(0, afterLength), trailing));
                     int replaceStart = codePointIndex(start);
                     int replaceEnd = codePointIndex(end);
-                    if (replaceStart == replaceEnd && beforeLength > 0 && afterLength == 0) {
-                        int count = Math.min(beforeLength, 64);
-                        for (int i = 0; i < count; ++i) {
-                            nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_PRESS, 0);
-                            nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_RELEASE, 0);
+                    if (replaceStart == replaceEnd) {
+                        if (beforeLength > 0 && afterLength == 0) {
+                            emitSyntheticKey(KEY_BACKSPACE, beforeLength);
+                            return true;
                         }
-                        return true;
-                    }
-                    if (replaceStart == replaceEnd && beforeLength == 0 && afterLength > 0) {
-                        int count = Math.min(afterLength, 64);
-                        for (int i = 0; i < count; ++i) {
-                            nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_PRESS, 0);
-                            nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_RELEASE, 0);
+                        if (beforeLength == 0 && afterLength > 0) {
+                            emitSyntheticKey(KEY_DELETE, afterLength);
+                            return true;
                         }
-                        return true;
                     }
                     boolean result = super.deleteSurroundingTextInCodePoints(beforeLength,
                                                                               afterLength);
                     emitTextEdit(TEXT_EDIT_DELETE, "", replaceStart, replaceEnd);
-                    if (!structuredTextInput) {
-                        if (beforeLength > 0 && afterLength == 0) {
-                            int count = Math.min(beforeLength, 64);
-                            for (int i = 0; i < count; ++i) {
-                                nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_PRESS, 0);
-                                nativeOnKey(nativeHandle, KEY_BACKSPACE, 0, INPUT_RELEASE, 0);
-                            }
-                        } else if (afterLength > 0 && beforeLength == 0) {
-                            int count = Math.min(afterLength, 64);
-                            for (int i = 0; i < count; ++i) {
-                                nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_PRESS, 0);
-                                nativeOnKey(nativeHandle, KEY_DELETE, 0, INPUT_RELEASE, 0);
-                            }
-                        }
-                    }
                     return result;
                 }
 
@@ -1283,6 +1241,14 @@ final class NativeKitBridge {
         private int selectionEnd() {
             int value = Selection.getSelectionEnd(editable);
             return value < 0 ? textStart : codePointIndex(value);
+        }
+
+        private void emitSyntheticKey(int keyCode, int count) {
+            int clamped = Math.min(count, 64);
+            for (int i = 0; i < clamped; ++i) {
+                nativeOnKey(nativeHandle, keyCode, 0, INPUT_PRESS, 0);
+                nativeOnKey(nativeHandle, keyCode, 0, INPUT_RELEASE, 0);
+            }
         }
 
         private void emitTextEdit(int action, CharSequence text, int replaceStart,
@@ -1469,6 +1435,12 @@ final class NativeKitBridge {
                 structuredTextInput = false;
                 selectionRects = null;
                 compositionRects = null;
+                editable.clear();
+                editorConnection = null;
+                pendingCompositionStart = -1;
+                pendingCompositionEnd = -1;
+                textStart = 0;
+                documentLength = 0;
                 if (Build.VERSION.SDK_INT >= 30) {
                     android.view.WindowInsetsController insets = getWindowInsetsController();
                     if (insets != null)

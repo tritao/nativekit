@@ -857,31 +857,10 @@ void emit_surface_ready(const AndroidSurface &resource) {
     nk::core::push_event(std::move(ready));
 }
 
-struct RenderSurfaceBarrier {
-    EGLDisplay display = EGL_NO_DISPLAY;
-    std::mutex mutex;
-    std::condition_variable condition;
-    bool done = false;
-};
-
-void NK_CALL run_render_surface_barrier(void *data) {
-    auto *holder = static_cast<std::shared_ptr<RenderSurfaceBarrier> *>(data);
-    if (holder && *holder && (*holder)->display != EGL_NO_DISPLAY)
-        eglMakeCurrent((*holder)->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-}
-
-void finish_render_surface_barrier(void *data) noexcept {
-    auto *holder = static_cast<std::shared_ptr<RenderSurfaceBarrier> *>(data);
-    if (!holder)
-        return;
-    if (*holder) {
-        {
-            std::lock_guard lock((*holder)->mutex);
-            (*holder)->done = true;
-        }
-        (*holder)->condition.notify_all();
-    }
-    delete holder;
+void NK_CALL unbind_android_egl_on_render(void *data) {
+    auto *display = static_cast<EGLDisplay *>(data);
+    if (display && *display != EGL_NO_DISPLAY)
+        eglMakeCurrent(*display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
 
 /**
@@ -897,20 +876,7 @@ bool wait_for_render_barrier(EGLDisplay display) noexcept {
             eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         return false;
     }
-    auto barrier = std::make_shared<RenderSurfaceBarrier>();
-    barrier->display = display;
-    auto *holder = new (std::nothrow) std::shared_ptr<RenderSurfaceBarrier>(barrier);
-    if (!holder)
-        return false;
-    if (nk::core::dispatch_to_render(&run_render_surface_barrier, holder,
-                                     &finish_render_surface_barrier,
-                                     sizeof(RenderSurfaceBarrier)) != NK_OK) {
-        delete holder;
-        return true;
-    }
-    std::unique_lock lock(barrier->mutex);
-    barrier->condition.wait(lock, [&] { return barrier->done; });
-    return true;
+    return nk::core::flush_render_executor(&unbind_android_egl_on_render, &display);
 }
 
 /** Tears down and recreates a lost EGLContext (and EGLSurface if attached) on PLATFORM. */
@@ -935,17 +901,53 @@ bool recreate_egl_context(AndroidSurface &resource) {
         eglDestroyContext(resource.display, resource.context);
         resource.context = EGL_NO_CONTEXT;
     }
+    if (resource.shared_surface && !resource.shared_surface->destroying &&
+        (resource.shared_surface->context_lost.load(std::memory_order_acquire) ||
+         resource.shared_surface->context == EGL_NO_CONTEXT)) {
+        (void)recreate_egl_context(*resource.shared_surface);
+    }
     EGLint context_attributes[] = {EGL_CONTEXT_CLIENT_VERSION,
                                    static_cast<EGLint>(resource.major_version), EGL_NONE};
     eglBindAPI(EGL_OPENGL_ES_API);
-    const EGLContext share_ctx =
-        resource.shared_surface ? resource.shared_surface->context : EGL_NO_CONTEXT;
+    EGLContext share_ctx = EGL_NO_CONTEXT;
+    if (resource.shared_surface && !resource.shared_surface->destroying &&
+        !resource.shared_surface->context_lost.load(std::memory_order_acquire) &&
+        resource.shared_surface->context != EGL_NO_CONTEXT) {
+        share_ctx = resource.shared_surface->context;
+    }
     EGLContext next_context =
         eglCreateContext(resource.display, resource.config, share_ctx, context_attributes);
-    if (next_context == EGL_NO_CONTEXT && eglInitialize(resource.display, nullptr, nullptr)) {
+    if (next_context == EGL_NO_CONTEXT && share_ctx != EGL_NO_CONTEXT) {
+        /* A power-management EGL_CONTEXT_LOST invalidates the shared context too,
+           even if the shared surface has not observed it yet. */
+        if (resource.shared_surface && !resource.shared_surface->destroying &&
+            recreate_egl_context(*resource.shared_surface)) {
+            share_ctx = resource.shared_surface->context;
+        } else {
+            share_ctx = EGL_NO_CONTEXT;
+        }
         eglBindAPI(EGL_OPENGL_ES_API);
         next_context =
             eglCreateContext(resource.display, resource.config, share_ctx, context_attributes);
+        if (next_context == EGL_NO_CONTEXT && share_ctx != EGL_NO_CONTEXT) {
+            share_ctx = EGL_NO_CONTEXT;
+            next_context = eglCreateContext(resource.display, resource.config, EGL_NO_CONTEXT,
+                                            context_attributes);
+        }
+    }
+    if (next_context == EGL_NO_CONTEXT && eglInitialize(resource.display, nullptr, nullptr)) {
+        eglBindAPI(EGL_OPENGL_ES_API);
+        share_ctx = EGL_NO_CONTEXT;
+        if (resource.shared_surface && !resource.shared_surface->destroying &&
+            recreate_egl_context(*resource.shared_surface)) {
+            share_ctx = resource.shared_surface->context;
+        }
+        next_context =
+            eglCreateContext(resource.display, resource.config, share_ctx, context_attributes);
+        if (next_context == EGL_NO_CONTEXT && share_ctx != EGL_NO_CONTEXT) {
+            next_context = eglCreateContext(resource.display, resource.config, EGL_NO_CONTEXT,
+                                            context_attributes);
+        }
     }
     if (next_context == EGL_NO_CONTEXT) {
         resource.context_lost.store(true, std::memory_order_release);
@@ -3328,10 +3330,15 @@ nk_result NK_CALL nk_graphics_bind_frame_target(const nk_surface_frame_target *t
         reinterpret_cast<EGLDisplay>(static_cast<uintptr_t>(target->native_device));
     const auto context =
         reinterpret_cast<EGLContext>(static_cast<uintptr_t>(target->native_context));
-    const auto surface =
+    if (target->frame == NK_INVALID_HANDLE && eglGetCurrentContext() == context &&
+        eglGetCurrentDisplay() == display)
+        return NK_OK;
+    EGLSurface surface =
         target->native_present_target
             ? reinterpret_cast<EGLSurface>(static_cast<uintptr_t>(target->native_present_target))
             : EGL_NO_SURFACE;
+    if (target->frame == NK_INVALID_HANDLE && resource)
+        surface = resource->surface;
     if (!eglMakeCurrent(display, surface, surface, context)) {
         const EGLint error = eglGetError();
         if (error == EGL_CONTEXT_LOST) {

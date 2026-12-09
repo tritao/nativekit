@@ -70,6 +70,16 @@ NK_INTERNAL_API nk_result dispatch_to_render(nk_task_fn fn, void *user_data,
                                              void (*cleanup)(void *) noexcept,
                                              std::size_t bytes) noexcept;
 
+/**
+ * Runs `fn(user_data)` on the physical render executor after all previously queued
+ * render tasks finish, bypassing queue capacity limits, and blocks until it runs or
+ * the render executor stops. Returns true once completed (or when no physical render
+ * executor is running / it is already stopping), and false only on deadlock-safety
+ * rejection (called from the render thread) or allocation failure.
+ */
+NK_INTERNAL_API bool flush_render_executor(nk_task_fn fn = nullptr,
+                                           void *user_data = nullptr) noexcept;
+
 /** Test-only one-shot failure for a RENDER-to-PLATFORM dispatch. */
 NK_INTERNAL_API void fail_next_platform_dispatch() noexcept;
 

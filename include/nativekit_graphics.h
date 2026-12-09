@@ -196,7 +196,13 @@ typedef struct nk_surface_frame_target {
     uint64_t native_target;
     /** Identity of the graphics device that owns this target. */
     nk_graphics_device device;
-    /** Reserved for compatibility with the original frame-target descriptor; set to zero. */
+    /**
+     * Backend-private compatibility slots. `reserved[0]` carries a monotonic
+     * non-zero context generation on backends whose graphics context can be
+     * recreated independently of the surface handle (for example Android EGL
+     * after EGL_CONTEXT_LOST); zero when unused. `reserved[1..2]` are reserved
+     * and set to zero.
+     */
     uint32_t reserved[3];
     /**
      * Borrowed native device token (ID3D11Device* or id<MTLDevice> where applicable). Direct3D 11

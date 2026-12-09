@@ -482,6 +482,16 @@ static bool target_matches_renderer(const Renderer &renderer,
            target_context_matches_renderer(renderer, target);
 }
 
+static bool surface_loss_preserves_context(const Renderer &renderer) {
+    /* Backends that track context generations (e.g. Android EGL) keep the graphics
+       context alive across transient window/surface destruction. Real context loss is
+       detected when the backend recreates the context and advances context_generation
+       (or changes native_context), checked by target_context_matches_renderer(). */
+    return (renderer.graphics_api == NK_GRAPHICS_OPENGL ||
+            renderer.graphics_api == NK_GRAPHICS_OPENGL_ES) &&
+           renderer.context_generation != 0;
+}
+
 static void mark_renderer_lost(Handle handle, Renderer &renderer) {
     if (renderer.state == RendererState::Lost)
         return;
@@ -590,7 +600,7 @@ static nkgpu_result activate_renderer(Handle handle,
         !renderer_is_active(slot->value) && slot->value.has_context_target) {
         const nkgpu_result bound = nkgpu_bind_frame_target(&slot->value.context_target);
         if (bound != NKGPU_OK) {
-            if (bound == NKGPU_ERROR_DEVICE_LOST)
+            if (bound == NKGPU_ERROR_DEVICE_LOST && !surface_loss_preserves_context(slot->value))
                 mark_renderer_lost(handle, slot->value);
             return bound;
         }
@@ -600,7 +610,8 @@ static nkgpu_result activate_renderer(Handle handle,
         const nk_result current = nk_surface_make_current(slot->value.surface);
         if (current != NK_OK) {
             if (current == NK_ERROR_SURFACE_LOST) {
-                mark_renderer_lost(handle, slot->value);
+                if (!surface_loss_preserves_context(slot->value))
+                    mark_renderer_lost(handle, slot->value);
                 return fail(NKGPU_ERROR_DEVICE_LOST, "current: %s", nk_last_error());
             }
             return fail(NKGPU_ERROR_UNKNOWN, "current: %s", nk_last_error());
@@ -721,7 +732,7 @@ static nkgpu_result begin_frame_with_target(Handle handle, const nk_surface_fram
     if (context_backend) {
         const nkgpu_result bound = nkgpu_bind_frame_target(&target);
         if (bound != NKGPU_OK) {
-            if (bound == NKGPU_ERROR_DEVICE_LOST)
+            if (bound == NKGPU_ERROR_DEVICE_LOST && !surface_loss_preserves_context(slot->value))
                 mark_renderer_lost(handle, slot->value);
             return bound;
         }
@@ -3459,7 +3470,8 @@ nkgpu_result nkgpu_frame_begin(nkgpu_renderer h) {
         const nk_result current = nk_surface_make_current(s->value.surface);
         if (current != NK_OK) {
             if (current == NK_ERROR_SURFACE_LOST) {
-                mark_renderer_lost(h, s->value);
+                if (!surface_loss_preserves_context(s->value))
+                    mark_renderer_lost(h, s->value);
                 return fail(NKGPU_ERROR_DEVICE_LOST, "current: %s", nk_last_error());
             }
             return fail(NKGPU_ERROR_UNKNOWN, "current: %s", nk_last_error());
@@ -5744,9 +5756,15 @@ static nkgpu_result submit_batch(nkgpu_renderer renderer, nkgpu_batch batch,
     if (bs->value.passes.empty())
         return fail(NKGPU_ERROR_WRONG_STATE, "batch has no passes");
     if (frame_target) {
+        if (!target_context_matches_renderer(rs->value, *frame_target)) {
+            ++rs->value.surface_recreations;
+            mark_renderer_lost(renderer, rs->value);
+            return fail(NKGPU_ERROR_DEVICE_LOST,
+                        "surface graphics context changed; recreate the GPU renderer");
+        }
         const nkgpu_result bound = nkgpu_bind_frame_target(frame_target);
         if (bound != NKGPU_OK) {
-            if (bound == NKGPU_ERROR_DEVICE_LOST)
+            if (bound == NKGPU_ERROR_DEVICE_LOST && !surface_loss_preserves_context(rs->value))
                 mark_renderer_lost(renderer, rs->value);
             return bound;
         }
@@ -5991,7 +6009,7 @@ static nkgpu_result end_frame(nkgpu_renderer r, bool present_surface) {
     rs->value.frame_target = {};
     active_renderer = 0;
     if (submit_result != NKGPU_OK) {
-        if (submit_result == NKGPU_ERROR_DEVICE_LOST)
+        if (submit_result == NKGPU_ERROR_DEVICE_LOST && !surface_loss_preserves_context(rs->value))
             mark_renderer_lost(r, rs->value);
         return submit_result;
     }
@@ -6012,7 +6030,7 @@ static nkgpu_result end_frame(nkgpu_renderer r, bool present_surface) {
     }
 #endif
     if (present_result != NK_OK) {
-        if (present_result == NK_ERROR_SURFACE_LOST)
+        if (present_result == NK_ERROR_SURFACE_LOST && !surface_loss_preserves_context(rs->value))
             mark_renderer_lost(r, rs->value);
         return fail(
             present_result == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST : NKGPU_ERROR_UNKNOWN,

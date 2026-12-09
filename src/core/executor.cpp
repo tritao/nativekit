@@ -120,6 +120,31 @@ void render_loop() noexcept {
     }
 }
 
+struct RenderBarrierState {
+    nk_task_fn fn = nullptr;
+    void *user_data = nullptr;
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool done = false;
+};
+
+void NK_CALL run_render_barrier(void *data) {
+    auto *state = static_cast<RenderBarrierState *>(data);
+    if (state && state->fn)
+        state->fn(state->user_data);
+}
+
+void finish_render_barrier(void *data) noexcept {
+    auto *state = static_cast<RenderBarrierState *>(data);
+    if (!state)
+        return;
+    std::lock_guard lock(state->mutex);
+    state->done = true;
+    // Notify while holding the mutex so flush_render_executor() cannot exit and destroy
+    // the stack-allocated RenderBarrierState before notify_all() completes.
+    state->condition.notify_all();
+}
+
 } // namespace
 
 namespace nk::core {
@@ -376,6 +401,44 @@ nk_result dispatch_to_render(nk_task_fn fn, void *user_data, void (*cleanup)(voi
     }
     render_task_condition.notify_one();
     return NK_OK;
+}
+
+bool flush_render_executor(nk_task_fn fn, void *user_data) noexcept {
+    if (!physical())
+        return true;
+    {
+        std::lock_guard lock(executor_mutex);
+        if (!executor_bound)
+            return true;
+        if (std::this_thread::get_id() == render_thread_id)
+            return false;
+    }
+    RenderBarrierState barrier{};
+    barrier.fn = fn;
+    barrier.user_data = user_data;
+#if NK_ENABLE_NO_EXCEPTIONS
+    {
+#else
+    try {
+#endif
+        std::lock_guard lock(render_task_mutex);
+        if (!render_accepting || render_stopping)
+            return true;
+        // Bypass queue capacity limits and charge 0 bytes so barrier synchronization
+        // never fails with NK_ERROR_QUEUE_FULL when render_tasks is full.
+        render_tasks.push_back(AppTask{NK_EXECUTOR_RENDER, &run_render_barrier, &barrier,
+                                       &finish_render_barrier, 0});
+#if !NK_ENABLE_NO_EXCEPTIONS
+    } catch (...) {
+        return false;
+    }
+#else
+    }
+#endif
+    render_task_condition.notify_one();
+    std::unique_lock lock(barrier.mutex);
+    barrier.condition.wait(lock, [&] { return barrier.done; });
+    return true;
 }
 
 void fail_next_platform_dispatch() noexcept {

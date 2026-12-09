@@ -102,9 +102,18 @@ constexpr char websocket_guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 constexpr auto ws_keepalive_idle = std::chrono::seconds(45);
 constexpr auto ws_keepalive_pong_timeout = std::chrono::seconds(15);
 
-std::mutex active_workers_mutex;
-std::condition_variable active_workers_cv;
-std::size_t active_transport_workers = 0;
+struct ActiveTransportWorkers {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::size_t count = 0;
+};
+
+ActiveTransportWorkers &active_workers() noexcept {
+    // Intentionally immortal: a detached worker that outlives shutdown()'s bounded wait may
+    // still decrement the counter during process exit after namespace-scope statics are gone.
+    static auto &workers = *new ActiveTransportWorkers();
+    return workers;
+}
 
 #if defined(NK_SECURE_WEBSOCKET_MESSAGES)
 int64_t steady_now_ms() noexcept {
@@ -643,7 +652,12 @@ int wait_socket(socket_type socket, bool readable, bool writable, uint32_t timeo
                 socket_type wakeup = invalid_socket) noexcept {
     if (socket == invalid_socket)
         return -1;
+    const bool poll_socket = readable || writable;
 #if defined(_WIN32)
+    if (!poll_socket && wakeup == invalid_socket) {
+        Sleep(timeout_ms);
+        return 0;
+    }
     fd_set read_set{};
     fd_set write_set{};
     fd_set error_set{};
@@ -657,41 +671,60 @@ int wait_socket(socket_type socket, bool readable, bool writable, uint32_t timeo
         FD_ZERO(&write_set);
         FD_SET(socket, &write_set);
     }
-    FD_ZERO(&error_set);
-    FD_SET(socket, &error_set);
+    if (poll_socket) {
+        FD_ZERO(&error_set);
+        FD_SET(socket, &error_set);
+    }
     timeval timeout{};
     timeout.tv_sec = static_cast<long>(timeout_ms / 1000u);
     timeout.tv_usec = static_cast<long>((timeout_ms % 1000u) * 1000u);
     const int result = ::select(0, readable || wakeup != invalid_socket ? &read_set : nullptr,
-                                writable ? &write_set : nullptr, &error_set, &timeout);
+                                writable ? &write_set : nullptr,
+                                poll_socket ? &error_set : nullptr, &timeout);
     if (result <= 0)
         return result;
     int ready = 0;
-    if ((readable && FD_ISSET(socket, &read_set)) || FD_ISSET(socket, &error_set))
+    if (poll_socket && ((readable && FD_ISSET(socket, &read_set)) || FD_ISSET(socket, &error_set)))
         ready |= 1;
-    if ((writable && FD_ISSET(socket, &write_set)) || FD_ISSET(socket, &error_set))
+    if (poll_socket && ((writable && FD_ISSET(socket, &write_set)) || FD_ISSET(socket, &error_set)))
         ready |= 2;
     if (wakeup != invalid_socket && FD_ISSET(wakeup, &read_set))
         ready |= 4;
     return ready;
 #else
     pollfd descriptors[2]{};
-    descriptors[0].fd = socket;
-    descriptors[0].events = static_cast<short>((readable ? POLLIN : 0) | (writable ? POLLOUT : 0));
-    descriptors[1].fd = wakeup;
-    descriptors[1].events = POLLIN;
+    nfds_t count = 0;
+    int socket_index = -1;
+    int wakeup_index = -1;
+    if (poll_socket) {
+        socket_index = static_cast<int>(count);
+        descriptors[count].fd = socket;
+        descriptors[count].events =
+            static_cast<short>((readable ? POLLIN : 0) | (writable ? POLLOUT : 0));
+        ++count;
+    }
+    if (wakeup != invalid_socket) {
+        wakeup_index = static_cast<int>(count);
+        descriptors[count].fd = wakeup;
+        descriptors[count].events = POLLIN;
+        ++count;
+    }
     const auto timeout = timeout_ms > static_cast<uint32_t>(std::numeric_limits<int>::max())
                              ? std::numeric_limits<int>::max()
                              : static_cast<int>(timeout_ms);
-    const int result = poll(descriptors, wakeup == invalid_socket ? 1 : 2, timeout);
+    if (count == 0)
+        return poll(nullptr, 0, timeout);
+    const int result = poll(descriptors, count, timeout);
     if (result <= 0)
         return result;
     int ready = 0;
-    if ((descriptors[0].revents & (POLLIN | POLLERR | POLLHUP)) != 0)
-        ready |= 1;
-    if ((descriptors[0].revents & (POLLOUT | POLLERR)) != 0)
-        ready |= 2;
-    if ((descriptors[1].revents & POLLIN) != 0)
+    if (socket_index >= 0) {
+        if ((descriptors[socket_index].revents & (POLLIN | POLLERR | POLLHUP)) != 0)
+            ready |= 1;
+        if ((descriptors[socket_index].revents & (POLLOUT | POLLERR)) != 0)
+            ready |= 2;
+    }
+    if (wakeup_index >= 0 && (descriptors[wakeup_index].revents & POLLIN) != 0)
         ready |= 4;
     return ready;
 #endif
@@ -947,7 +980,7 @@ bool local_peer_is_current_user(socket_type socket) noexcept {
 #endif
 
 nk_result connect_socket(const TransportOptions &options, socket_type &out_socket,
-                         const std::atomic<bool> &stopping, socket_type wakeup) {
+                         const std::atomic<bool> &stopping, SocketWakeup &wakeup) {
     initialize_sockets();
 #if defined(_WIN32)
     if (socket_start_result != 0)
@@ -1018,8 +1051,50 @@ nk_result connect_socket(const TransportOptions &options, socket_type &out_socke
         }
         const auto error = socket_error();
         if (socket_would_block(error)) {
-            const auto ready = wait_socket(socket, false, true, options.timeout_ms, wakeup);
-            if (stopping.load(std::memory_order_acquire) || (ready > 0 && (ready & 4) != 0)) {
+            const auto deadline =
+                clock_type::now() + std::chrono::milliseconds(options.timeout_ms);
+            int ready = 0;
+            bool canceled = false;
+            for (;;) {
+                if (stopping.load(std::memory_order_acquire)) {
+                    canceled = true;
+                    break;
+                }
+                const auto now = clock_type::now();
+                if (now >= deadline) {
+                    ready = 0;
+                    break;
+                }
+                const auto remaining =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+                const uint32_t wait_ms =
+                    remaining <= 0
+                        ? 1u
+                        : static_cast<uint32_t>(std::min<int64_t>(
+                              remaining, std::numeric_limits<uint32_t>::max()));
+                ready = wait_socket(socket, false, true, wait_ms, wakeup.reader());
+                if (ready < 0) {
+                    if (socket_interrupted(socket_error()))
+                        continue;
+                    break;
+                }
+                if (ready == 0) {
+                    if (clock_type::now() >= deadline)
+                        break;
+                    continue;
+                }
+                if ((ready & 4) != 0) {
+                    wakeup.drain();
+                    if (stopping.load(std::memory_order_acquire)) {
+                        canceled = true;
+                        break;
+                    }
+                    if ((ready & 3) == 0)
+                        continue;
+                }
+                break;
+            }
+            if (canceled || stopping.load(std::memory_order_acquire)) {
                 result = NK_TRANSPORT_ERROR_CANCELED;
                 close_socket(socket);
                 break;
@@ -1317,19 +1392,21 @@ class TransportResource final : public nk::core::Resource,
     bool start() noexcept {
         if (!prepare())
             return false;
+        auto &workers = active_workers();
         {
-            std::lock_guard lock(active_workers_mutex);
-            ++active_transport_workers;
+            std::lock_guard lock(workers.mutex);
+            ++workers.count;
         }
         auto launch = [self = shared_from_this()]() mutable {
             struct ActiveWorkerRelease {
                 ~ActiveWorkerRelease() {
+                    auto &w = active_workers();
                     {
-                        std::lock_guard lock(active_workers_mutex);
-                        if (active_transport_workers > 0)
-                            --active_transport_workers;
+                        std::lock_guard lock(w.mutex);
+                        if (w.count > 0)
+                            --w.count;
                     }
-                    active_workers_cv.notify_all();
+                    w.cv.notify_all();
                 }
             } release_guard;
             name_transport_thread("nk", self->options);
@@ -1349,11 +1426,11 @@ class TransportResource final : public nk::core::Resource,
             return true;
         } catch (...) {
             {
-                std::lock_guard lock(active_workers_mutex);
-                if (active_transport_workers > 0)
-                    --active_transport_workers;
+                std::lock_guard lock(workers.mutex);
+                if (workers.count > 0)
+                    --workers.count;
             }
-            active_workers_cv.notify_all();
+            workers.cv.notify_all();
             return false;
         }
 #endif
@@ -1767,11 +1844,14 @@ void queue_control(TransportResource &transport, uint8_t opcode, const void *dat
 }
 
 void TransportResource::emit_data() noexcept {
+    if (closed_by_owner.load(std::memory_order_acquire))
+        return;
     nk_transport_data_event payload{};
     payload.struct_size = sizeof(payload);
     {
         std::lock_guard lock(mutex);
-        if (data_event_pending || incoming.empty() || state != State::open)
+        if (closed_by_owner.load(std::memory_order_acquire) || data_event_pending ||
+            incoming.empty() || state != State::open)
             return;
         payload.available = incoming_bytes;
         data_event_pending = true;
@@ -1783,10 +1863,13 @@ void TransportResource::emit_data() noexcept {
 }
 
 void TransportResource::emit_writable() noexcept {
+    if (closed_by_owner.load(std::memory_order_acquire))
+        return;
     bool should_emit = false;
     {
         std::lock_guard lock(mutex);
-        if (!writable_event_pending && outgoing.empty() && state == State::open) {
+        if (!closed_by_owner.load(std::memory_order_acquire) && !writable_event_pending &&
+            outgoing.empty() && state == State::open) {
             writable_event_pending = true;
             should_emit = true;
         }
@@ -1798,6 +1881,8 @@ void TransportResource::emit_writable() noexcept {
 }
 
 void TransportResource::emit_connected() noexcept {
+    if (closed_by_owner.load(std::memory_order_acquire))
+        return;
     if (auto parent = listener.lock()) {
         nk_transport_accepted_event accepted{};
         accepted.struct_size = sizeof(accepted);
@@ -2162,7 +2247,7 @@ nk_result TransportResource::open_client_socket() noexcept {
         return NK_OK;
     }
 #endif
-    const auto result = connect_socket(options, connected, stopping, wakeup.reader());
+    const auto result = connect_socket(options, connected, stopping, wakeup);
     if (result != NK_OK)
         return result;
     std::lock_guard lock(socket_mutex);
@@ -2305,16 +2390,15 @@ void TransportResource::send_secure_messages(nk::transport::SecureWebSocket &sec
                 condition.wait(lock, ready);
             if (secure_sender_stop || stopping.load(std::memory_order_acquire))
                 return;
-            if (outgoing.empty()) {
-                if (ping_supported && !secure_read_paused.load(std::memory_order_acquire)) {
-                    const int64_t idle_ms =
-                        steady_now_ms() - secure_last_rx_ms.load(std::memory_order_acquire);
-                    if (idle_ms >=
-                        std::chrono::duration_cast<std::chrono::milliseconds>(ws_keepalive_idle)
-                            .count())
-                        should_ping = true;
-                }
-            } else {
+            if (ping_supported && !secure_read_paused.load(std::memory_order_acquire)) {
+                const int64_t idle_ms =
+                    steady_now_ms() - secure_last_rx_ms.load(std::memory_order_acquire);
+                if (idle_ms >=
+                    std::chrono::duration_cast<std::chrono::milliseconds>(ws_keepalive_idle)
+                        .count())
+                    should_ping = true;
+            }
+            if (!should_ping && !outgoing.empty()) {
                 payload = std::move(outgoing.front());
                 outgoing.pop_front();
                 outgoing_bytes -= payload.size();
@@ -2379,52 +2463,61 @@ void TransportResource::run_secure_websocket() noexcept {
         secure->cancel();
     auto result = secure->connect(secure_endpoint(options));
     if (result == NK_OK) {
+        bool stopped = false;
         secure_last_rx_ms.store(steady_now_ms(), std::memory_order_release);
         {
             std::lock_guard lock(mutex);
-            secure_failed = false;
-            state = State::open;
-        }
-        emit_connected();
-        emit_writable();
-        std::atomic<bool> send_failed{false};
-        std::atomic<bool> send_timed_out{false};
-        std::thread sender;
-#if NK_ENABLE_NO_EXCEPTIONS
-        sender = std::thread([&] { send_secure_messages(*secure, send_failed, send_timed_out); });
-#else
-        try {
-            sender =
-                std::thread([&] { send_secure_messages(*secure, send_failed, send_timed_out); });
-        } catch (...) {
-            result = NK_ERROR_OUT_OF_MEMORY;
-        }
-#endif
-        std::vector<uint8_t> message;
-        while (result == NK_OK) {
-            result = secure->receive(message, max_message);
-            if (result == NK_OK) {
-                secure_last_rx_ms.store(steady_now_ms(), std::memory_order_release);
-                if (!receive_application_blocking(message.data(), message.size()))
-                    result = receive_overflow.load(std::memory_order_acquire)
-                                 ? NK_TRANSPORT_ERROR_RECEIVE_OVERFLOW
-                                 : NK_TRANSPORT_ERROR_CLOSED;
-                else
-                    secure_last_rx_ms.store(steady_now_ms(), std::memory_order_release);
+            stopped = stopping.load(std::memory_order_acquire);
+            if (!stopped) {
+                secure_failed = false;
+                state = State::open;
             }
         }
-        secure->cancel();
-        {
-            std::lock_guard lock(mutex);
-            secure_sender_stop = true;
+        if (stopped) {
+            secure->cancel();
+        } else {
+            emit_connected();
+            emit_writable();
+            std::atomic<bool> send_failed{false};
+            std::atomic<bool> send_timed_out{false};
+            std::thread sender;
+#if NK_ENABLE_NO_EXCEPTIONS
+            sender =
+                std::thread([&] { send_secure_messages(*secure, send_failed, send_timed_out); });
+#else
+            try {
+                sender = std::thread(
+                    [&] { send_secure_messages(*secure, send_failed, send_timed_out); });
+            } catch (...) {
+                result = NK_ERROR_OUT_OF_MEMORY;
+            }
+#endif
+            std::vector<uint8_t> message;
+            while (result == NK_OK) {
+                result = secure->receive(message, max_message);
+                if (result == NK_OK) {
+                    secure_last_rx_ms.store(steady_now_ms(), std::memory_order_release);
+                    if (!receive_application_blocking(message.data(), message.size()))
+                        result = receive_overflow.load(std::memory_order_acquire)
+                                     ? NK_TRANSPORT_ERROR_RECEIVE_OVERFLOW
+                                     : NK_TRANSPORT_ERROR_CLOSED;
+                    else
+                        secure_last_rx_ms.store(steady_now_ms(), std::memory_order_release);
+                }
+            }
+            secure->cancel();
+            {
+                std::lock_guard lock(mutex);
+                secure_sender_stop = true;
+            }
+            condition.notify_all();
+            if (sender.joinable())
+                sender.join();
+            if (send_timed_out.load(std::memory_order_acquire))
+                result = NK_TRANSPORT_ERROR_TIMEOUT;
+            else if (send_failed.load(std::memory_order_acquire))
+                result = NK_TRANSPORT_ERROR_CONNECTION;
         }
-        condition.notify_all();
-        if (sender.joinable())
-            sender.join();
-        if (send_timed_out.load(std::memory_order_acquire))
-            result = NK_TRANSPORT_ERROR_TIMEOUT;
-        else if (send_failed.load(std::memory_order_acquire))
-            result = NK_TRANSPORT_ERROR_CONNECTION;
     }
     {
         std::lock_guard lock(secure_mutex);
@@ -2466,9 +2559,16 @@ void TransportResource::run() noexcept {
     }
     ws_last_rx = clock_type::now();
     ws_ping_in_flight = false;
+    bool stopped = false;
     {
         std::lock_guard lock(mutex);
-        state = State::open;
+        stopped = stopping.load(std::memory_order_acquire);
+        if (!stopped)
+            state = State::open;
+    }
+    if (stopped) {
+        finish(NK_TRANSPORT_ERROR_CANCELED);
+        return;
     }
     emit_connected();
     emit_writable();
@@ -2537,7 +2637,7 @@ void TransportResource::run() noexcept {
                          : NK_TRANSPORT_ERROR_CLOSED;
             break;
         }
-        if ((ready & 2) != 0 && !write_socket()) {
+        if (has_output && (ready & 2) != 0 && !write_socket()) {
             result = NK_TRANSPORT_ERROR_CONNECTION;
             break;
         }
@@ -2943,9 +3043,9 @@ void shutdown() noexcept {
         }
     }
     /* Wait briefly for any recently closed detached transport workers to finish before teardown. */
-    std::unique_lock lock(active_workers_mutex);
-    active_workers_cv.wait_for(lock, std::chrono::seconds(2),
-                               [] { return active_transport_workers == 0; });
+    auto &workers = active_workers();
+    std::unique_lock lock(workers.mutex);
+    workers.cv.wait_for(lock, std::chrono::seconds(2), [&] { return workers.count == 0; });
 }
 } // namespace nk::transport
 
