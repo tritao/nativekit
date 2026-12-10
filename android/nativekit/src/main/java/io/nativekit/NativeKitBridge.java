@@ -1091,10 +1091,17 @@ final class NativeKitBridge {
                 @Override
                 public boolean commitText(CharSequence text, int cursor) {
                     int[] replacement = replacementRange();
+                    if (!structuredTextInput) {
+                        CharSequence committed = text != null ? text : "";
+                        BaseInputConnection.removeComposingSpans(editable);
+                        editable.clear();
+                        Selection.setSelection(editable, 0);
+                        emitTextEdit(TEXT_EDIT_COMMIT, committed, replacement[0], replacement[1]);
+                        committed.codePoints().forEach(value -> nativeOnText(nativeHandle, value));
+                        return true;
+                    }
                     boolean result = super.commitText(text, cursor);
                     emitTextEdit(TEXT_EDIT_COMMIT, text, replacement[0], replacement[1]);
-                    if (!structuredTextInput)
-                        text.codePoints().forEach(value -> nativeOnText(nativeHandle, value));
                     return result;
                 }
 

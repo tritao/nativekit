@@ -91,7 +91,7 @@ struct AndroidSurface final : nk::core::Resource {
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLConfig config = nullptr;
     EGLContext context = EGL_NO_CONTEXT;
-    EGLSurface surface = EGL_NO_SURFACE;
+    std::atomic<EGLSurface> surface{EGL_NO_SURFACE};
     ANativeWindow *window = nullptr;
     nk_graphics_api api = NK_GRAPHICS_OPENGL_ES;
     uint32_t major_version = 2;
@@ -831,13 +831,14 @@ bool attach_surface_window(AndroidSurface &resource, JNIEnv *env, jobject java_s
         EGLint visual_id = 0;
         eglGetConfigAttrib(resource.display, resource.config, EGL_NATIVE_VISUAL_ID, &visual_id);
         ANativeWindow_setBuffersGeometry(resource.window, 0, 0, visual_id);
-        resource.surface =
+        EGLSurface egl_surface =
             eglCreateWindowSurface(resource.display, resource.config, resource.window, nullptr);
-        if (resource.surface == EGL_NO_SURFACE) {
+        if (egl_surface == EGL_NO_SURFACE) {
             ANativeWindow_release(resource.window);
             resource.window = nullptr;
             return false;
         }
+        resource.surface.store(egl_surface, std::memory_order_release);
     }
     return true;
 }
@@ -888,14 +889,15 @@ bool recreate_egl_context(AndroidSurface &resource) {
         nk::core::executor_current() != NK_EXECUTOR_RENDER) {
         (void)wait_for_render_barrier(resource.display);
     }
+    const EGLSurface old_surface = resource.surface.load(std::memory_order_acquire);
+    if (old_surface != EGL_NO_SURFACE)
+        resource.surface.store(EGL_NO_SURFACE, std::memory_order_release);
     if (eglGetCurrentContext() == resource.context ||
-        (resource.surface != EGL_NO_SURFACE &&
-         eglGetCurrentSurface(EGL_DRAW) == resource.surface)) {
+        (old_surface != EGL_NO_SURFACE && eglGetCurrentSurface(EGL_DRAW) == old_surface)) {
         eglMakeCurrent(resource.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     }
-    if (resource.surface != EGL_NO_SURFACE) {
-        eglDestroySurface(resource.display, resource.surface);
-        resource.surface = EGL_NO_SURFACE;
+    if (old_surface != EGL_NO_SURFACE) {
+        eglDestroySurface(resource.display, old_surface);
     }
     if (resource.context != EGL_NO_CONTEXT) {
         eglDestroyContext(resource.display, resource.context);
@@ -962,12 +964,13 @@ bool recreate_egl_context(AndroidSurface &resource) {
         EGLint visual_id = 0;
         eglGetConfigAttrib(resource.display, resource.config, EGL_NATIVE_VISUAL_ID, &visual_id);
         ANativeWindow_setBuffersGeometry(resource.window, 0, 0, visual_id);
-        resource.surface =
+        EGLSurface egl_surface =
             eglCreateWindowSurface(resource.display, resource.config, resource.window, nullptr);
-        if (resource.surface == EGL_NO_SURFACE) {
+        if (egl_surface == EGL_NO_SURFACE) {
             resource.context_lost.store(true, std::memory_order_release);
             return false;
         }
+        resource.surface.store(egl_surface, std::memory_order_release);
     }
     resource.context_lost.store(false, std::memory_order_release);
     return true;
@@ -991,18 +994,21 @@ void release_surface_window(AndroidSurface &resource) {
         if (nk::core::executor_satisfies(NK_EXECUTOR_PLATFORM))
             nk::core::finish_surface_frame_completions(resource.handle);
         resource.frame_prepared.store(false, std::memory_order_release);
-    } else if ((resource.surface != EGL_NO_SURFACE || resource.window != nullptr) &&
+    } else if ((resource.surface.load(std::memory_order_acquire) != EGL_NO_SURFACE ||
+                resource.window != nullptr) &&
                resource.display != EGL_NO_DISPLAY && nk::core::render_executor_physical() &&
                nk::core::executor_current() != NK_EXECUTOR_RENDER) {
+        resource.surface_destroy_pending.store(true, std::memory_order_release);
         (void)wait_for_render_barrier(resource.display);
     }
     const bool was_ready = resource.window != nullptr;
-    if (resource.surface != EGL_NO_SURFACE) {
+    const EGLSurface old_surface = resource.surface.load(std::memory_order_acquire);
+    if (old_surface != EGL_NO_SURFACE) {
+        resource.surface.store(EGL_NO_SURFACE, std::memory_order_release);
         if (eglGetCurrentContext() == resource.context ||
-            eglGetCurrentSurface(EGL_DRAW) == resource.surface)
+            eglGetCurrentSurface(EGL_DRAW) == old_surface)
             eglMakeCurrent(resource.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        eglDestroySurface(resource.display, resource.surface);
-        resource.surface = EGL_NO_SURFACE;
+        eglDestroySurface(resource.display, old_surface);
     }
     if (resource.window) {
         ANativeWindow_release(resource.window);
@@ -3216,12 +3222,12 @@ nk_result NK_CALL nk_surface_make_current(nk_handle handle) {
         nk::core::set_error("Android EGL context could not be recreated");
         return NK_ERROR_SURFACE_LOST;
     }
-    if (resource->surface == EGL_NO_SURFACE) {
+    const EGLSurface egl_surface = resource->surface.load(std::memory_order_acquire);
+    if (egl_surface == EGL_NO_SURFACE) {
         nk::core::set_error("Android graphics surface is not ready");
         return NK_ERROR_INVALID_REQUEST;
     }
-    if (!eglMakeCurrent(resource->display, resource->surface, resource->surface,
-                        resource->context)) {
+    if (!eglMakeCurrent(resource->display, egl_surface, egl_surface, resource->context)) {
         const EGLint error = eglGetError();
         if (error == EGL_CONTEXT_LOST) {
             resource->context_lost.store(true, std::memory_order_release);
@@ -3256,27 +3262,30 @@ nk_result NK_CALL nk_surface_present(nk_handle handle) {
         resource = surface(handle);
         if (!resource)
             return NK_ERROR_INVALID_HANDLE;
-    } else if (!eglMakeCurrent(resource->display, resource->surface, resource->surface,
-                               resource->context)) {
-        const EGLint error = eglGetError();
-        resource->frame_prepared.store(false, std::memory_order_release);
-        apply_pending_resize(*resource);
-        if (resource->surface_destroy_pending.load(std::memory_order_acquire))
-            release_surface_window(*resource);
-        if (error == EGL_CONTEXT_LOST) {
-            resource->context_lost.store(true, std::memory_order_release);
-            (void)recreate_egl_context(*resource);
-            nk::core::set_error("Android EGL context was lost");
-            return NK_ERROR_SURFACE_LOST;
+    } else {
+        const EGLSurface egl_surface = resource->surface.load(std::memory_order_acquire);
+        if (!eglMakeCurrent(resource->display, egl_surface, egl_surface, resource->context)) {
+            const EGLint error = eglGetError();
+            resource->frame_prepared.store(false, std::memory_order_release);
+            apply_pending_resize(*resource);
+            if (resource->surface_destroy_pending.load(std::memory_order_acquire))
+                release_surface_window(*resource);
+            if (error == EGL_CONTEXT_LOST) {
+                resource->context_lost.store(true, std::memory_order_release);
+                (void)recreate_egl_context(*resource);
+                nk::core::set_error("Android EGL context was lost");
+                return NK_ERROR_SURFACE_LOST;
+            }
+            if (error == EGL_BAD_SURFACE || error == EGL_BAD_NATIVE_WINDOW) {
+                nk::core::set_error("Android EGL surface is no longer available");
+                return NK_ERROR_SURFACE_LOST;
+            }
+            nk::core::set_error("could not make the Android EGL context current");
+            return NK_ERROR_UNKNOWN;
         }
-        if (error == EGL_BAD_SURFACE || error == EGL_BAD_NATIVE_WINDOW) {
-            nk::core::set_error("Android EGL surface is no longer available");
-            return NK_ERROR_SURFACE_LOST;
-        }
-        nk::core::set_error("could not make the Android EGL context current");
-        return NK_ERROR_UNKNOWN;
     }
-    if (!eglSwapBuffers(resource->display, resource->surface)) {
+    const EGLSurface swap_surface = resource->surface.load(std::memory_order_acquire);
+    if (!eglSwapBuffers(resource->display, swap_surface)) {
         const EGLint error = eglGetError();
         resource->frame_prepared.store(false, std::memory_order_release);
         apply_pending_resize(*resource);
@@ -3337,8 +3346,8 @@ nk_result NK_CALL nk_graphics_bind_frame_target(const nk_surface_frame_target *t
         target->native_present_target
             ? reinterpret_cast<EGLSurface>(static_cast<uintptr_t>(target->native_present_target))
             : EGL_NO_SURFACE;
-    if (target->frame == NK_INVALID_HANDLE && resource)
-        surface = resource->surface;
+    if (target->frame == NK_INVALID_HANDLE && resource && resource->context == context)
+        surface = resource->surface.load(std::memory_order_acquire);
     if (!eglMakeCurrent(display, surface, surface, context)) {
         const EGLint error = eglGetError();
         if (error == EGL_CONTEXT_LOST) {
@@ -3419,7 +3428,7 @@ nk_result NK_CALL nk_frame_backend_finish(nk_handle handle, const nk_surface_fra
     if (!resource)
         return NK_ERROR_INVALID_HANDLE;
     if (!resource->frame_prepared.load(std::memory_order_acquire)) {
-        if (resource->surface == EGL_NO_SURFACE)
+        if (resource->surface.load(std::memory_order_acquire) == EGL_NO_SURFACE)
             return NK_ERROR_SURFACE_LOST;
         nk::core::set_error("Android surface has no prepared frame");
         return NK_ERROR_INVALID_REQUEST;
@@ -3541,8 +3550,8 @@ nk_result NK_CALL nk_surface_get_frame_target(nk_handle handle,
     target.native_target = static_cast<uint64_t>(static_cast<uint32_t>(framebuffer));
     target.native_device = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(resource->display));
     target.native_context = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(resource->context));
-    target.native_present_target =
-        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(resource->surface));
+    target.native_present_target = static_cast<uint64_t>(
+        reinterpret_cast<uintptr_t>(resource->surface.load(std::memory_order_acquire)));
     target.reserved[0] = resource->context_generation.load(std::memory_order_acquire);
     auto device_surface = resource.get();
     while (device_surface->shared_surface)
@@ -3895,7 +3904,8 @@ JNIEXPORT void JNICALL Java_io_nativekit_NativeKitBridge_nativeOnSurfaceFrame(JN
         const auto handle = static_cast<nk_handle>(handle_value);
         auto resource = surface(handle);
         if (!resource || resource->destroying || !resource->frame_callback ||
-            resource->api != NK_GRAPHICS_OPENGL_ES || resource->surface == EGL_NO_SURFACE ||
+            resource->api != NK_GRAPHICS_OPENGL_ES ||
+            resource->surface.load(std::memory_order_acquire) == EGL_NO_SURFACE ||
             resource->frame_prepared.load(std::memory_order_acquire) ||
             resource->surface_destroy_pending.load(std::memory_order_acquire) ||
             resource->framebuffer_width <= 0 || resource->framebuffer_height <= 0)
@@ -3907,11 +3917,11 @@ JNIEXPORT void JNICALL Java_io_nativekit_NativeKitBridge_nativeOnSurfaceFrame(JN
         if (nk_surface_make_current(handle) != NK_OK)
             return;
         resource = surface(handle);
-        if (!resource || resource->surface == EGL_NO_SURFACE ||
+        if (!resource || resource->surface.load(std::memory_order_acquire) == EGL_NO_SURFACE ||
             resource->surface_destroy_pending.load(std::memory_order_acquire)) {
             /* make_current() prepared a legacy frame; close it even when a
                lifecycle callback won the race before user code ran. */
-            if (resource && resource->surface != EGL_NO_SURFACE &&
+            if (resource && resource->surface.load(std::memory_order_acquire) != EGL_NO_SURFACE &&
                 resource->frame_prepared.load(std::memory_order_acquire))
                 (void)nk_surface_present(handle);
             return;
@@ -3927,7 +3937,7 @@ JNIEXPORT void JNICALL Java_io_nativekit_NativeKitBridge_nativeOnSurfaceFrame(JN
         void *user_data = resource->frame_user_data;
         callback(handle, resource->framebuffer_width, resource->framebuffer_height, user_data);
         resource = surface(handle);
-        if (resource && resource->surface != EGL_NO_SURFACE &&
+        if (resource && resource->surface.load(std::memory_order_acquire) != EGL_NO_SURFACE &&
             resource->frame_prepared.load(std::memory_order_acquire))
             nk_surface_present(handle);
     });
