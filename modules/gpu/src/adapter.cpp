@@ -2547,6 +2547,62 @@ nkgpu_result nkgpu_buffer_destroy(nkgpu_renderer r, nkgpu_buffer h) {
     buffer_pool.remove(*s);
     return NKGPU_OK;
 }
+/* Uploads `bytes`, the buffer's complete new contents, through Sokol's whole-buffer update. */
+static nkgpu_result upload_whole_buffer(nkgpu_renderer r, const Renderer &owner, Buffer &buffer,
+                                        const uint8_t *bytes) {
+    const sg_range updated_data{bytes, buffer.size};
+    const bool same_frame = buffer.has_update_frame && buffer.last_update_frame == owner.frames;
+    if (same_frame) {
+        /* Sokol permits one persistent update per resource per frame. If the
+           caller submits another update before the frame advances, replace the
+           idle object so the public arbitrary-range API remains unrestricted. */
+        sg_buffer_desc desc{};
+        desc.size = buffer.size;
+        desc.usage = convert_buffer_usage(buffer.usage, true, false);
+        if (consume_buffer_creation_failure(r))
+            return fail(NKGPU_ERROR_OUT_OF_MEMORY, "injected buffer allocation failure");
+        const sg_buffer object = sg_make_buffer(&desc);
+        if (sg_query_buffer_state(object) != SG_RESOURCESTATE_VALID) {
+            record_allocation_failure(r);
+            return fail(NKGPU_ERROR_OUT_OF_MEMORY, "buffer update allocation failed");
+        }
+        sg_update_buffer(object, &updated_data);
+        if (sg_query_buffer_state(object) != SG_RESOURCESTATE_VALID) {
+            sg_destroy_buffer(object);
+            record_allocation_failure(r);
+            return fail(NKGPU_ERROR_OUT_OF_MEMORY, "buffer update upload failed");
+        }
+        sg_view storage_view{};
+        if (buffer.usage & NKGPU_BUFFER_STORAGE) {
+            sg_view_desc view_desc{};
+            view_desc.storage_buffer.buffer = object;
+            storage_view = sg_make_view(&view_desc);
+            if (sg_query_view_state(storage_view) != SG_RESOURCESTATE_VALID) {
+                if (storage_view.id)
+                    sg_destroy_view(storage_view);
+                sg_destroy_buffer(object);
+                record_allocation_failure(r);
+                return fail_creation(NKGPU_ERROR_OUT_OF_MEMORY,
+                                     "updated storage-buffer view failed");
+            }
+        }
+        if (buffer.storage_view.id)
+            sg_destroy_view(buffer.storage_view);
+        sg_destroy_buffer(buffer.object);
+        buffer.object = object;
+        buffer.storage_view = storage_view;
+    } else {
+        /* Sokol rotates dynamic-update backing slots between committed frames. */
+        sg_update_buffer(buffer.object, &updated_data);
+        if (sg_query_buffer_state(buffer.object) != SG_RESOURCESTATE_VALID) {
+            record_allocation_failure(r);
+            return fail(NKGPU_ERROR_OUT_OF_MEMORY, "buffer update upload failed");
+        }
+    }
+    buffer.has_update_frame = true;
+    buffer.last_update_frame = owner.frames;
+    return NKGPU_OK;
+}
 nkgpu_result nkgpu_buffer_update(nkgpu_renderer r, nkgpu_buffer h, uint32_t offset,
                                  const uint8_t *data, uint32_t size) {
     auto *s = buffer_pool.get(h);
@@ -2563,76 +2619,35 @@ nkgpu_result nkgpu_buffer_update(nkgpu_renderer r, nkgpu_buffer h, uint32_t offs
     const nkgpu_result activated = activate_renderer(r);
     if (activated != NKGPU_OK)
         return activated;
-    const bool replaces_all = offset == 0 && size == s->value.size;
-    std::vector<uint8_t> next_pixels;
-    const uint8_t *upload_pixels = data;
-    if (!replaces_all) {
-        // Partial updates need a complete image for Sokol's dynamic-buffer API.
-        next_pixels = s->value.pixels;
-        memcpy(next_pixels.data() + offset, data, size);
-        upload_pixels = next_pixels.data();
-    }
     auto *owner = renderer_pool.get(r);
-    const bool same_frame =
-        s->value.has_update_frame && s->value.last_update_frame == owner->value.frames;
-    if (same_frame) {
-        /* Sokol permits one persistent update per resource per frame. If the
-           caller submits another update before the frame advances, replace the
-           idle object so the public arbitrary-range API remains unrestricted. */
-        sg_buffer_desc desc{};
-        desc.size = s->value.size;
-        desc.usage = convert_buffer_usage(s->value.usage, true, false);
-        if (consume_buffer_creation_failure(r))
-            return fail(NKGPU_ERROR_OUT_OF_MEMORY, "injected buffer allocation failure");
-        const sg_buffer object = sg_make_buffer(&desc);
-        if (sg_query_buffer_state(object) != SG_RESOURCESTATE_VALID) {
-            record_allocation_failure(r);
-            return fail(NKGPU_ERROR_OUT_OF_MEMORY, "buffer update allocation failed");
-        }
-        const sg_range updated_data{upload_pixels, s->value.size};
-        sg_update_buffer(object, &updated_data);
-        if (sg_query_buffer_state(object) != SG_RESOURCESTATE_VALID) {
-            sg_destroy_buffer(object);
-            record_allocation_failure(r);
-            return fail(NKGPU_ERROR_OUT_OF_MEMORY, "buffer update upload failed");
-        }
-        sg_view storage_view{};
-        if (s->value.usage & NKGPU_BUFFER_STORAGE) {
-            sg_view_desc view_desc{};
-            view_desc.storage_buffer.buffer = object;
-            storage_view = sg_make_view(&view_desc);
-            if (sg_query_view_state(storage_view) != SG_RESOURCESTATE_VALID) {
-                if (storage_view.id)
-                    sg_destroy_view(storage_view);
-                sg_destroy_buffer(object);
-                record_allocation_failure(r);
-                return fail_creation(NKGPU_ERROR_OUT_OF_MEMORY,
-                                     "updated storage-buffer view failed");
-            }
-        }
-        if (s->value.storage_view.id)
-            sg_destroy_view(s->value.storage_view);
-        sg_destroy_buffer(s->value.object);
-        s->value.object = object;
-        s->value.storage_view = storage_view;
-    } else {
-        /* Sokol rotates dynamic-update backing slots between committed frames. */
-        const sg_range updated_data{upload_pixels, s->value.size};
-        sg_update_buffer(s->value.object, &updated_data);
-        if (sg_query_buffer_state(s->value.object) != SG_RESOURCESTATE_VALID) {
-            record_allocation_failure(r);
-            return fail(NKGPU_ERROR_OUT_OF_MEMORY, "buffer update upload failed");
-        }
+    uint8_t *const shadow = s->value.pixels.data();
+    const sg_range range{data, size};
+    if (selected_api->update_buffer_range(s->value.object, offset, &range)) {
+        /* The backend wrote only the range in place; the shadow keeps the whole contents for later
+           whole-buffer updates and recreation. */
+        memmove(shadow + offset, data, size);
+        owner->value.upload_bytes += size;
+        return NKGPU_OK;
     }
-    if (replaces_all) {
-        if (data != s->value.pixels.data())
-            memcpy(s->value.pixels.data(), data, size);
-    } else {
-        s->value.pixels = std::move(next_pixels);
+    /* The backend takes only whole-buffer updates. A partial one patches the shadow in place and
+       uploads it; a failed upload puts the replaced bytes back, so the shadow still holds what the
+       buffer last held. */
+    const bool replaces_all = offset == 0 && size == s->value.size;
+    std::vector<uint8_t> replaced;
+    if (!replaces_all) {
+        replaced.assign(shadow + offset, shadow + offset + size);
+        memmove(shadow + offset, data, size);
     }
-    s->value.has_update_frame = true;
-    s->value.last_update_frame = owner->value.frames;
-    owner->value.upload_bytes += size;
+    const nkgpu_result uploaded =
+        upload_whole_buffer(r, owner->value, s->value, replaces_all ? data : shadow);
+    if (uploaded != NKGPU_OK) {
+        if (!replaces_all)
+            memcpy(shadow + offset, replaced.data(), size);
+        return uploaded;
+    }
+    if (replaces_all)
+        memmove(shadow, data, size);
+    owner->value.upload_bytes += s->value.size;
     return NKGPU_OK;
 }
 nkgpu_result nkgpu_shader_create(nkgpu_renderer r, nkgpu_shader_language language, const char *vs,

@@ -850,6 +850,23 @@ int main() {
         std::fprintf(stderr, "buffer readback did not match source bytes\n");
         return 1;
     }
+    // A second partial update in the same frame keeps both ranges and every byte outside them.
+    const uint8_t tail[] = {0x11, 0x22, 0x33, 0x44};
+    if (!expect_result(nkgpu_buffer_update(resources.renderer, resources.source_buffer,
+                                           sizeof(source_data) - sizeof(tail), tail, sizeof(tail)),
+                       NKGPU_OK, "nkgpu_buffer_update(second range)"))
+        return 1;
+    uint8_t expected_source[sizeof(source_data)];
+    std::memcpy(expected_source, source_data, sizeof(source_data));
+    std::memcpy(expected_source + 8, pixels, sizeof(pixels));
+    std::memcpy(expected_source + sizeof(source_data) - sizeof(tail), tail, sizeof(tail));
+    uint8_t whole_readback[sizeof(source_data)]{};
+    if (!buffer_readback(resources.renderer, resources.source_buffer, 0, sizeof(whole_readback),
+                         whole_readback, sizeof(whole_readback)) ||
+        std::memcmp(whole_readback, expected_source, sizeof(expected_source)) != 0) {
+        std::fprintf(stderr, "partial buffer updates did not keep the bytes around them\n");
+        return 1;
+    }
     nkgpu_buffer_readback_desc invalid_buffer_readback{};
     invalid_buffer_readback.struct_size = sizeof(invalid_buffer_readback);
     invalid_buffer_readback.buffer = resources.source_buffer;

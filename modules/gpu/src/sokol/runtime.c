@@ -1529,6 +1529,37 @@ int nk_sokol_query_max_samples(void) {
 #endif
 }
 
+int nk_sokol_update_buffer_range(sg_buffer buffer, size_t offset, const sg_range *data) {
+#if defined(_SOKOL_ANY_GL)
+    _sg_buffer_t *buf = _sg_lookup_buffer(buffer.id);
+    if (!buf || buf->slot.state != SG_RESOURCESTATE_VALID || buf->cmn.usage.immutable || !data ||
+        !data->ptr || !data->size || offset > (size_t)buf->cmn.size ||
+        data->size > (size_t)buf->cmn.size - offset)
+        return 0;
+    /* Without compute, Sokol's cache never binds the storage target. */
+    if (buf->cmn.usage.storage_buffer && !_sg.features.compute)
+        return 0;
+    const GLuint gl_buf = buf->gl.buf[buf->cmn.active_slot];
+    if (!gl_buf)
+        return 0;
+    /* GL orders the write after every draw already issued from this buffer, so the active slot can be written in
+       place: no rotation, and the other slots are never read until a whole-buffer update rotates onto them. */
+    const GLenum target = _sg_gl_buffer_target(&buf->cmn.usage);
+    _sg_gl_cache_store_buffer_binding(target);
+    _sg_gl_cache_bind_buffer(target, gl_buf);
+    glBufferSubData(target, (GLintptr)offset, (GLsizeiptr)data->size, data->ptr);
+    _sg_gl_cache_restore_buffer_binding(target);
+    return 1;
+#else
+    /* D3D11 dynamic buffers are written by discarding the whole map, and Metal rotates slots that in-flight frames
+       may still read; both take whole-buffer updates. */
+    (void)buffer;
+    (void)offset;
+    (void)data;
+    return 0;
+#endif
+}
+
 uint32_t nk_sokol_external_image_create(sg_image image, sg_view view, int32_t width,
                                         int32_t height) {
     if (!runtime_references || !sg_isvalid() || !image.id || !view.id || width <= 0 ||

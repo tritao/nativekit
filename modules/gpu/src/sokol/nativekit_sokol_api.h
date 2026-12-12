@@ -24,6 +24,7 @@ typedef struct nk_sokol_api {
     sg_pixelformat_info (*query_pixelformat)(sg_pixel_format format);
     int (*query_max_samples)(void);
     void (*update_buffer)(sg_buffer buffer, const sg_range *data);
+    int (*update_buffer_range)(sg_buffer buffer, size_t offset, const sg_range *data);
     void (*apply_viewport)(int x, int y, int width, int height, bool origin_top_left);
     void (*dispatch)(int num_groups_x, int num_groups_y, int num_groups_z);
     const nk_sokol_transfer_api *transfer;

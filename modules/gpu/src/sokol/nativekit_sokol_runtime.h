@@ -12,6 +12,8 @@
 #define nk_sokol_runtime_is_compatible NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, is_compatible)
 #define nk_sokol_runtime_release NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, release)
 #define nk_sokol_query_max_samples NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, query_max_samples)
+#define nk_sokol_update_buffer_range                                                               \
+    NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, update_buffer_range)
 #define nk_sokol_external_image_create                                                             \
     NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, external_image_create)
 #define nk_sokol_external_image_release                                                            \
@@ -42,6 +44,11 @@ int nk_sokol_runtime_is_compatible(const sg_desc *desc, nk_graphics_device devic
                                    uint64_t native_device);
 void nk_sokol_runtime_release(void);
 int nk_sokol_query_max_samples(void);
+
+/* Writes `data` at `offset` into a dynamic-update buffer's current contents, leaving the rest as it is. Returns 0,
+ * having written nothing, when the backend can only replace the whole buffer; the caller then uses
+ * sg_update_buffer with complete contents. */
+int nk_sokol_update_buffer_range(sg_buffer buffer, size_t offset, const sg_range *data);
 
 /* The most recent panic/error message Sokol's installed logger captured
  * (e.g. "buffer pool exhausted"), or NULL if none is pending. Valid only
