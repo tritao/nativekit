@@ -102,6 +102,7 @@ struct WebWindowResource final : nk::core::Resource {
     float scale = 1.0f;
     double pointer_x = 0.0;
     double pointer_y = 0.0;
+    bool has_pointer = false;
     bool visible = false;
     bool focused = true;
     bool hovered = false;
@@ -1218,6 +1219,17 @@ void on_pointer(const nk::web::PointerEvent &event, void *user_data) {
             return;
         }
         if (event.type == nk::web::PointerEventType::wheel) {
+            if (!window->has_pointer || window->pointer_x != event.x || window->pointer_y != event.y) {
+                window->pointer_x = event.x;
+                window->pointer_y = event.y;
+                window->has_pointer = true;
+                const nk_pointer_move_event move_payload{event.x, event.y};
+                nk::core::QueuedEvent move_event;
+                move_event.kind = NK_EVENT_POINTER_MOVE;
+                move_event.source = window->handle;
+                move_event.data = bytes_of(move_payload);
+                nk::core::push_event(std::move(move_event));
+            }
             const nk_pointer_scroll_event payload{event.wheel_x, event.wheel_y};
             nk::core::QueuedEvent queued;
             queued.kind = NK_EVENT_POINTER_SCROLL;
@@ -1229,6 +1241,7 @@ void on_pointer(const nk::web::PointerEvent &event, void *user_data) {
         if (event.type == nk::web::PointerEventType::move) {
             window->pointer_x = event.x;
             window->pointer_y = event.y;
+            window->has_pointer = true;
             const nk_pointer_move_event payload{event.x, event.y};
             nk::core::QueuedEvent queued;
             queued.kind = NK_EVENT_POINTER_MOVE;
@@ -1245,6 +1258,7 @@ void on_pointer(const nk::web::PointerEvent &event, void *user_data) {
         window->buttons[button] = action;
         window->pointer_x = event.x;
         window->pointer_y = event.y;
+        window->has_pointer = true;
         const nk_pointer_button_event payload{button, action, event.modifiers, 0, event.x, event.y};
         nk::core::QueuedEvent queued;
         queued.kind = NK_EVENT_POINTER_BUTTON;

@@ -196,6 +196,8 @@ EM_BOOL wheel_callback(int, const EmscriptenWheelEvent *event, void *user_data) 
     nk::web::PointerEvent pointer{};
     pointer.type = nk::web::PointerEventType::wheel;
     pointer.modifiers = modifiers(*event);
+    pointer.x = event->mouse.targetX;
+    pointer.y = event->mouse.targetY;
     pointer.wheel_x = event->deltaX;
     pointer.wheel_y = event->deltaY;
     if (event->deltaMode == 1) {
