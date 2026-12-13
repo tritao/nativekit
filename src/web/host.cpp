@@ -32,6 +32,8 @@ struct HostState {
     nk::web::HostCallbacks callbacks{};
     void *user_data = nullptr;
     bool installed = false;
+    bool observes_size = false;
+    nk::web::CanvasSize measured_size{};
     int32_t requested_width = 300;
     int32_t requested_height = 150;
 };
@@ -129,6 +131,7 @@ EM_BOOL resize_callback(int, const EmscriptenUiEvent *, void *user_data) {
     auto *state = state_from_user_data(user_data);
     if (state) {
         nk::web::CanvasSize size{};
+        state->measured_size = {};
         if (nk::web::canvas_size(state->selector.c_str(), &size) && state->callbacks.resize)
             state->callbacks.resize(size, state->user_data);
         return EM_TRUE;
@@ -136,6 +139,7 @@ EM_BOOL resize_callback(int, const EmscriptenUiEvent *, void *user_data) {
     for (const auto &[route, candidate] : host_states) {
         (void)route;
         nk::web::CanvasSize size{};
+        candidate->measured_size = {};
         if (nk::web::canvas_size(candidate->selector.c_str(), &size) && candidate->callbacks.resize)
             candidate->callbacks.resize(size, candidate->user_data);
     }
@@ -156,6 +160,11 @@ EM_BOOL key_callback(int event_type, const EmscriptenKeyboardEvent *event, void 
     key.modifiers = modifiers(*event);
     key.repeat = event->repeat != 0;
     state->callbacks.key(key, state->user_data);
+    // Printable keys on the canvas still need a keypress while a queued click
+    // or Tab is handing focus to the platform editor.
+    if (event_type == EMSCRIPTEN_EVENT_KEYDOWN && !event->ctrlKey && !event->metaKey &&
+        event->key[0] && (event->key[1] == '\0' || (static_cast<unsigned char>(event->key[0]) & 0x80)))
+        return EM_FALSE;
     return EM_TRUE;
 }
 
@@ -175,7 +184,9 @@ EM_BOOL mouse_callback(int event_type, const EmscriptenMouseEvent *event, void *
     pointer.x = event->targetX;
     pointer.y = event->targetY;
     state->callbacks.pointer(pointer, state->user_data);
-    return EM_TRUE;
+    // Let the browser focus the canvas on press, before the queued pointer
+    // event has been routed to a widget.
+    return event_type != EMSCRIPTEN_EVENT_MOUSEDOWN;
 }
 
 EM_BOOL wheel_callback(int, const EmscriptenWheelEvent *event, void *user_data) {
@@ -350,18 +361,18 @@ EM_JS(void, nk_web_set_canvas_aspect_ratio,
 
 // Observe layout independently of the user-resizable flag: a non-resizable
 // embedded canvas can still change size through its container or stylesheet.
-EM_JS(void, nk_web_observe_canvas_size, (const char *selector, int route), {
+EM_JS(int, nk_web_observe_canvas_size, (const char *selector, int route), {
     const canvas = document.querySelector(UTF8ToString(selector));
     if (!canvas)
-        return;
+        return 0;
     if (canvas._nkStopSizeObserver)
         canvas._nkStopSizeObserver();
     if (!route)
-        return;
+        return 0;
     const notify = () => ccall("nk_web_host_canvas_resize", null, ["number"], [route]);
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(notify) : null;
     if (observer)
-        observer.observe(canvas);
+        observer.observe(canvas, {box: "border-box"});
     let scaleQuery;
     const watchScale = () => {
         if (scaleQuery)
@@ -380,6 +391,7 @@ EM_JS(void, nk_web_observe_canvas_size, (const char *selector, int route), {
         scaleQuery.removeEventListener("change", onScale);
         delete canvas._nkStopSizeObserver;
     };
+    return observer ? 1 : 0;
 });
 
 EM_JS(void, nk_web_set_canvas_resizable, (const char *selector, int enabled), {
@@ -575,6 +587,15 @@ EM_JS(void, nk_web_configure_text_input,
                   else
                       emit(4, "", 0, 0);
               });
+              input.addEventListener("paste", event => {
+                  const value = event.clipboardData?.getData("text/plain");
+                  if (!input._nkActive || value == null)
+                      return;
+                  event.preventDefault();
+                  input._nkIgnoreInput = false;
+                  if (value)
+                      emit(6, value, 0, 0);
+              });
               input.addEventListener("input", event => {
                   if (input._nkIgnoreInput) {
                       input._nkIgnoreInput = false;
@@ -602,19 +623,19 @@ EM_JS(void, nk_web_configure_text_input,
                   }
                   return index;
               };
-              const emitSelection = () => {
-                  if (!input._nkActive)
+              input.addEventListener("select", () => {
+                  if (document.activeElement !== input ||
+                      (input.selectionStart === input._nkSelectionStart &&
+                       input.selectionEnd === input._nkSelectionEnd))
                       return;
                   const value = input.value;
                   const start = Array.from(value.slice(0, input.selectionStart)).length;
                   const end = Array.from(value.slice(0, input.selectionEnd)).length;
                   emit(5, "", start, end);
-              };
-              input.addEventListener("select", emitSelection);
+              });
               // The input is a sibling of the canvas, so canvas keyboard
               // callbacks cannot see its shortcuts. Text still goes through
               // input/composition events; forwarding keypress would insert it twice.
-              const handledKeys = new Set();
               const emitKey = (event, down) => {
                   const modifiers = (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) |
                                     (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0);
@@ -626,8 +647,12 @@ EM_JS(void, nk_web_configure_text_input,
               input.addEventListener("keydown", event => {
                   if (!input._nkActive || event.isComposing || event.keyCode === 229)
                       return;
-                  emitKey(event, true);
+                  input._nkIgnoreInput = false;
                   const shortcut = event.ctrlKey || event.metaKey;
+                  // Let the browser deliver clipboard data in the trusted paste event.
+                  if (shortcut && !event.altKey && event.key.toLowerCase() === "v")
+                      return;
+                  emitKey(event, true);
                   const contextMenu = event.key === "ContextMenu" ||
                                       (event.key === "F10" && event.shiftKey);
                   const editing = ["Backspace", "Delete", "Enter", "Tab", "Escape", "ArrowLeft",
@@ -635,17 +660,13 @@ EM_JS(void, nk_web_configure_text_input,
                                    "PageUp", "PageDown"].includes(event.key);
                   // Function keys run application commands, not the browser's (F5 would reload the page).
                   const functionKey = /^F[0-9]{1,2}$/.test(event.key);
-                  if (shortcut || editing || contextMenu || functionKey) {
-                      handledKeys.add(event.keyCode);
+                  if (shortcut || editing || contextMenu || functionKey)
                       event.preventDefault();
-                  }
               });
               input.addEventListener("keyup", event => {
                   if (event.isComposing || event.keyCode === 229)
                       return;
                   emitKey(event, false);
-                  if (!handledKeys.delete(event.keyCode))
-                      emitSelection();
               });
               input._nkCodePointToUtf16 = codePointToUtf16;
               canvas.parentElement.appendChild(input);
@@ -670,7 +691,9 @@ EM_JS(void, nk_web_configure_text_input,
                          : input_type === 4 ? "tel"
                          : input_type === 1 ? "email"
                          : input_type === 2 ? "url" : "text";
-          input.value = UTF8ToString(text);
+          const value = UTF8ToString(text);
+          if (input.value !== value)
+              input.value = value;
           input.style.left = Math.max(0, cursor_x) + "px";
           input.style.top = Math.max(0, cursor_y) + "px";
           input.style.width = Math.max(1, cursor_width) + "px";
@@ -678,37 +701,104 @@ EM_JS(void, nk_web_configure_text_input,
           const toUtf16 = input._nkCodePointToUtf16;
           const relativeStart = Math.max(0, selection_start - text_start);
           const relativeEnd = Math.max(relativeStart, selection_end - text_start);
-          input.setSelectionRange(toUtf16(input.value, relativeStart),
-                                  toUtf16(input.value, relativeEnd));
+          input._nkSelectionStart = toUtf16(input.value, relativeStart);
+          input._nkSelectionEnd = toUtf16(input.value, relativeEnd);
+          if (input.selectionStart !== input._nkSelectionStart ||
+              input.selectionEnd !== input._nkSelectionEnd)
+              input.setSelectionRange(input._nkSelectionStart, input._nkSelectionEnd);
           if (active) {
               if (document.activeElement !== input)
                   input.focus({preventScroll: true});
-          } else if (document.activeElement === input) {
-              input.blur();
-              canvas.focus({preventScroll: true});
+          } else {
+              if (document.activeElement === input)
+                  canvas.focus({preventScroll: true});
+              input.setAttribute("aria-hidden", "true");
+              input.removeAttribute("aria-label");
           }
       });
 
+// The private wasm32 views below use 32-bit word offsets. Keep the layout
+// checks next to the reader. No Wasm buffer views survive this call.
+using nk::web::AccessibilityFields;
+static_assert(sizeof(nk::web::AccessibilityNodeView) == 7 * 4);
+static_assert(sizeof(nk::web::AccessibilityOrder) == 3 * 4);
+static_assert(sizeof(nk::web::WebAccessibilityActionSpec) == 3 * 4);
+static_assert(sizeof(nk::web::WebAccessibilityTextRange) == 6 * 4);
+static_assert(offsetof(AccessibilityFields, states) == 4 * 4);
+static_assert(offsetof(AccessibilityFields, x) == 7 * 4);
+static_assert(offsetof(AccessibilityFields, numeric_value) == 12 * 4);
+static_assert(offsetof(AccessibilityFields, text_start) == 18 * 4);
+static_assert(offsetof(AccessibilityFields, set_size) == 22 * 4);
+static_assert(offsetof(AccessibilityFields, hierarchy_level) == 30 * 4);
+
 EM_JS(void, nk_web_set_accessibility_tree,
       (const char *selector, int route, double surface, int width, int height, int visible, double focus,
-       const char *json), {
+       int reset, const void *views, unsigned nodeCount, const void *orders, unsigned orderCount,
+       const void *removed, unsigned removedCount, const void *specs, unsigned specCount), {
           const canvas = document.querySelector(UTF8ToString(selector));
           if (!canvas)
               return;
 
           const id = "__nativekit_accessibility_" + String(surface);
-          let tree = null;
-          try {
-              tree = JSON.parse(UTF8ToString(json));
-          } catch (error) {
-              return;
+          const u = HEAPU32, f = HEAPF32;
+          const ids = (ptr, count) => u.slice(ptr >>> 2, (ptr >>> 2) + count);
+          const optional = value => value === 0xffffffff ? null : value;
+          const tree = {reset, nodes: [], removed: ids(removed, removedCount), order: []};
+          if (reset) {
+              tree.actions = {};
+              tree.bits = {};
+              for (let i = 0, p = specs >>> 2; i < specCount; ++i, p += 3) {
+                  const name = UTF8ToString(u[p + 2]);
+                  tree.actions[name] = u[p];
+                  tree.bits[name] = u[p + 1];
+              }
+          }
+          for (let i = 0, p = orders >>> 2; i < orderCount; ++i, p += 3)
+              tree.order.push([u[p], ids(u[p + 1], u[p + 2])]);
+          for (let i = 0, v = views >>> 2; i < nodeCount; ++i, v += 7) {
+              const p = u[v] >>> 2;
+              const states = u[p + 4], actions = u[p + 5], flags = u[p + 6];
+              const node = {
+                  id: u[p], parent: u[p + 1], index: u[p + 2], role: UTF8ToString(u[v + 1]),
+                  label: UTF8ToString(u[v + 2]), value: UTF8ToString(u[v + 3]),
+                  orientation: u[v + 4] ? UTF8ToString(u[v + 4]) : null,
+                  actions,
+                  focusable: !!(states & 1), focused: u[p] === focus || !!(states & 2),
+                  selected: !!(states & 4), checked: !!(states & 8), disabled: !!(states & 16),
+                  readOnly: !!(states & 32), multiline: !!(states & 64), password: !!(states & 128),
+                  expanded: !!(states & 256), modal: !!(states & 512), required: !!(states & 1024),
+                  invalid: !!(states & 2048), busy: !!(states & 4096), hasPopup: !!(states & 8192),
+                  relative: !!(flags & 1), clipsX: !!(flags & 2), clipsY: !!(flags & 4),
+                  x: f[p + 7], y: f[p + 8], width: f[p + 9], height: f[p + 10],
+                  setSize: u[p + 22], positionInSet: u[p + 23],
+                  rowCount: u[p + 24], columnCount: u[p + 25],
+                  rowIndex: optional(u[p + 26]), columnIndex: optional(u[p + 27]),
+                  rowSpan: u[p + 28], columnSpan: u[p + 29], hierarchyLevel: u[p + 30]
+              };
+              if (node.role === "slider" || node.role === "progress_bar") {
+                  const d = (p >>> 1) + 6;
+                  node.numericValue = HEAPF64[d];
+                  node.numericMinimum = HEAPF64[d + 1];
+                  node.numericMaximum = HEAPF64[d + 2];
+              }
+              if (node.role === "text_field") {
+                  node.textStart = u[p + 18];
+                  node.documentLength = u[p + 19];
+                  node.selectionStart = optional(u[p + 20]);
+                  node.selectionEnd = optional(u[p + 21]);
+              }
+              if (u[v + 6]) {
+                  node.textRanges = [];
+                  for (let j = 0, r = u[v + 5] >>> 2; j < u[v + 6]; ++j, r += 6)
+                      node.textRanges.push({start: u[r], end: u[r + 1], x: f[r + 2], y: f[r + 3],
+                                            width: f[r + 4], height: f[r + 5]});
+              }
+              tree.nodes.push(node);
           }
           // A patch: the nodes new or changed, the ids removed, and the children of each parent whose children
           // changed, in order; `reset` starts from no nodes. The container keeps every node and element between
           // patches, so an update costs what it changes. An empty tree is cleared through
           // nk_web_clear_accessibility_tree.
-          if (!tree || !Array.isArray(tree.nodes))
-              return;
 
           let container = document.getElementById(id);
           if (!container) {
@@ -725,10 +815,12 @@ EM_JS(void, nk_web_set_accessibility_tree,
               container.style.padding = "0";
               container.style.border = "0";
               container.style.outline = "none";
+              container.style.contain = "strict";
+              container.style.willChange = "opacity";
               document.body.appendChild(container);
           }
 
-          const actionIds = tree.actions || {};
+          const actionIds = tree.actions || container._nkActionIds || {};
           const roleNames = {
               group: "group",
               button: "button",
@@ -766,14 +858,27 @@ EM_JS(void, nk_web_set_accessibility_tree,
               status: "status",
               alert: "alert"
           };
-          const setBoolean = (element, name, value) => {
-              if (value)
-                  element.setAttribute(name, "true");
-              else
-                  element.removeAttribute(name);
+          // A geometry patch must not re-announce live text or disturb a field's selection.
+          const attribute = (element, name, value) => {
+              // The bridge owns these attributes. Compare with the last values it wrote
+              // instead of querying the DOM for every absent property of each new row.
+              const attrs = element._nkAttributes;
+              if (value == null) {
+                  if (attrs[name] !== undefined) {
+                      element.removeAttribute(name);
+                      delete attrs[name];
+                  }
+              } else {
+                  const text = String(value);
+                  if (attrs[name] !== text) {
+                      element.setAttribute(name, text);
+                      attrs[name] = text;
+                  }
+              }
           };
+          const setBoolean = (element, name, value) => attribute(element, name, value ? "true" : null);
           const emit = (node, name, value, start, end, granularity) => {
-              const action = actionIds[name];
+              const action = container._nkActionIds[name];
               if (action === undefined ||
                   (node.disabled && name !== "focus" && name !== "clear_focus"))
                   return;
@@ -794,12 +899,112 @@ EM_JS(void, nk_web_set_accessibility_tree,
               }
               return offset;
           };
-          const can = (node, name) => node.actions && node.actions.indexOf(name) >= 0;
+          const can = (node, name) => !!(node.actions & container._nkActionBits[name]);
 
+          // Delegate handlers once on the container instead of attaching 4 listeners per DOM node.
+          if (!container._nkDelegated) {
+              container._nkDelegated = true;
+              container.addEventListener("focus", event => {
+                  const element = event.target;
+                  const currentNode = element && element._nkNode;
+                  if (currentNode && !element._nkSuppressFocus && can(currentNode, "focus"))
+                      emit(currentNode, "focus", "", -1, -1, 0);
+              }, true);
+              container.addEventListener("click", event => {
+                  let element = event.target;
+                  while (element && element !== container && !element._nkNode)
+                      element = element.parentElement;
+                  const currentNode = element && element._nkNode;
+                  if (!currentNode)
+                      return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  let action = "activate";
+                  if ((currentNode.role === "checkbox" || currentNode.role === "switch") && can(currentNode, "toggle"))
+                      action = "toggle";
+                  else if ((currentNode.role === "radio" || currentNode.role === "tab" ||
+                            currentNode.role === "list_item" || currentNode.role === "collection_item") &&
+                           can(currentNode, "select"))
+                      action = "select";
+                  else if (currentNode.role === "tree_item" && currentNode.expanded && can(currentNode, "collapse"))
+                      action = "collapse";
+                  else if (currentNode.role === "tree_item" && !currentNode.expanded && can(currentNode, "expand"))
+                      action = "expand";
+                  if (can(currentNode, action))
+                      emit(currentNode, action, "", -1, -1, 0);
+              });
+              container.addEventListener("contextmenu", event => {
+                  for (let element = event.target; element && element !== container; element = element.parentElement) {
+                      const currentNode = element._nkNode;
+                      if (!currentNode || !can(currentNode, "show_context_menu"))
+                          continue;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      emit(currentNode, "show_context_menu", "", -1, -1, 0);
+                      return;
+                  }
+              });
+              container.addEventListener("keydown", event => {
+                  const tag = event.target && event.target.tagName;
+                  if (tag === "BUTTON" || tag === "A" || tag === "INPUT" || tag === "TEXTAREA")
+                      return;
+                  for (let element = event.target; element && element !== container; element = element.parentElement) {
+                      const currentNode = element._nkNode;
+                      if (!currentNode)
+                          continue;
+                      if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          let action = "activate";
+                          if ((currentNode.role === "checkbox" || currentNode.role === "switch") && can(currentNode, "toggle"))
+                              action = "toggle";
+                          else if (currentNode.role === "tree_item" && !currentNode.expanded && can(currentNode, "expand"))
+                              action = "expand";
+                          if (can(currentNode, action))
+                              emit(currentNode, action, "", -1, -1, 0);
+                          return;
+                      } else if (event.key === "ArrowUp" || event.key === "ArrowRight") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          const action = can(currentNode, "increment") ? "increment"
+                                        : can(currentNode, "scroll_backward") ? "scroll_backward" : null;
+                          if (action)
+                              emit(currentNode, action, "", -1, -1, 0);
+                          return;
+                      } else if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          const action = can(currentNode, "decrement") ? "decrement"
+                                        : can(currentNode, "scroll_forward") ? "scroll_forward" : null;
+                          if (action)
+                              emit(currentNode, action, "", -1, -1, 0);
+                          return;
+                      } else if (event.key === "PageDown") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (can(currentNode, "scroll_forward"))
+                              emit(currentNode, "scroll_forward", "", -1, -1, 0);
+                          return;
+                      } else if (event.key === "PageUp") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (can(currentNode, "scroll_backward"))
+                              emit(currentNode, "scroll_backward", "", -1, -1, 0);
+                          return;
+                      }
+                  }
+              });
+          }
+
+          // Cache canvas rect between resize/scroll/reset events to avoid per-frame layout queries.
+          const bounds = (tree.reset || !container._nkBounds || container._nkCanvas !== canvas)
+                             ? (container._nkBounds = canvas.getBoundingClientRect())
+                             : container._nkBounds;
           const resized = container._nkSurfaceWidth !== width || container._nkSurfaceHeight !== height;
           container._nkSurfaceWidth = width;
           container._nkSurfaceHeight = height;
           container._nkActionIds = actionIds;
+          container._nkActionBits = tree.bits || container._nkActionBits || {};
           container._nkFocus = focus;
           const elements = container._nkElements || new Map();
           const nodes = container._nkNodes || new Map();
@@ -830,67 +1035,70 @@ EM_JS(void, nk_web_set_accessibility_tree,
                       element.remove();
                       replaced.push(key);
                   }
-                  element = document.createElement(tagName);
+                  // Clone only static defaults. A new row needs a fresh DOM identity, with
+                  // no focus, live text, event state or ARIA attributes from a previous row.
+                  const templates = container._nkTemplates || (container._nkTemplates = new Map());
+                  const templateKey = node.role + ":" + tagName;
+                  let template = templates.get(templateKey);
+                  if (!template) {
+                      template = document.createElement(tagName);
+                      const role = roleNames[node.role];
+                      if (role)
+                          template.setAttribute("role", role);
+                      template.tabIndex = -1;
+                      template.style.cssText = "box-sizing:border-box;pointer-events:none;margin:0;padding:0;" +
+                                               "border:0;background:transparent;color:transparent;outline:none;" +
+                                               "position:absolute;overflow:visible";
+                      templates.set(templateKey, template);
+                  }
+                  element = template.cloneNode(false);
                   element._nkRole = node.role;
+                  element._nkAttributes = Object.create(null);
+                  element.dataset.nativekitAccessibilityNode = key;
               }
-              const role = roleNames[node.role];
-              if (role)
-                  element.setAttribute("role", role);
-              else
-                  element.removeAttribute("role");
-              element.dataset.nativekitAccessibilityNode = String(node.id);
-              element.dataset.nativekitAccessibilityParent = String(node.parent);
+              const previous = element._nkNode;
+              if (!previous || previous.parent !== node.parent)
+                  element.dataset.nativekitAccessibilityParent = String(node.parent);
               element._nkNode = node;
-              element.style.position = "absolute";
-              element.style.boxSizing = "border-box";
-              element.style.pointerEvents = "none";
-              element.style.margin = "0";
-              element.style.padding = "0";
-              element.style.border = "0";
-              element.style.background = "transparent";
-              element.style.color = "transparent";
-              element.style.outline = "none";
-              element.tabIndex = node.focusable || node.canFocus ? 0 : -1;
-              if (node.label)
-                  element.setAttribute("aria-label", node.label);
-              else
-                  element.removeAttribute("aria-label");
+              const tabIndex = node.focusable || can(node, "focus") ? 0 : -1;
+              if ((previous ? element.tabIndex : -1) !== tabIndex)
+                  element.tabIndex = tabIndex;
+              attribute(element, "aria-label", node.label || null);
+              const value = node.value || "";
               if (node.role === "text_field") {
-                  if (element.tagName === "INPUT")
-                      element.type = node.password ? "password" : "text";
-                  element.value = node.value || "";
-                  element.readOnly = !!node.readOnly;
+                  const type = node.password ? "password" : "text";
+                  if (element.tagName === "INPUT" && element.type !== type)
+                      element.type = type;
+                  if (element.value !== value)
+                      element.value = value;
+                  if (element.readOnly !== !!node.readOnly)
+                      element.readOnly = !!node.readOnly;
                   if (node.selectionStart !== null && node.selectionEnd !== null) {
                       const start = Math.max(0, node.selectionStart - node.textStart);
                       const end = Math.max(start, node.selectionEnd - node.textStart);
-                      element.setSelectionRange(utf16Offset(element.value, start),
-                                                utf16Offset(element.value, end));
+                      const from = utf16Offset(element.value, start);
+                      const to = utf16Offset(element.value, end);
+                      if (element.selectionStart !== from || element.selectionEnd !== to)
+                          element.setSelectionRange(from, to);
                   }
               } else {
                   // Its own text node, as textContent would also drop the children's elements.
-                  if (!element._nkText) {
-                      element._nkText = document.createTextNode("");
+                  if (value && !element._nkText) {
+                      element._nkText = document.createTextNode(value);
                       element.insertBefore(element._nkText, element.firstChild);
+                  } else if (element._nkText && element._nkText.data !== value) {
+                      element._nkText.data = value;
                   }
-                  element._nkText.data = node.value || "";
+                  attribute(element, "aria-valuetext", value || null);
               }
-              if (node.value && node.role !== "text_field")
-                  element.setAttribute("aria-valuetext", node.value);
-              else
-                  element.removeAttribute("aria-valuetext");
+              // A role change creates a fresh element, so role-specific attributes cannot leak.
               if (node.role === "slider" || node.role === "progress_bar") {
-                  element.setAttribute("aria-valuenow", String(node.numericValue));
-                  element.setAttribute("aria-valuemin", String(node.numericMinimum));
-                  element.setAttribute("aria-valuemax", String(node.numericMaximum));
-              } else {
-                  element.removeAttribute("aria-valuenow");
-                  element.removeAttribute("aria-valuemin");
-                  element.removeAttribute("aria-valuemax");
+                  attribute(element, "aria-valuenow", node.numericValue);
+                  attribute(element, "aria-valuemin", node.numericMinimum);
+                  attribute(element, "aria-valuemax", node.numericMaximum);
               }
               if (node.role === "checkbox" || node.role === "radio" || node.role === "switch")
-                  element.setAttribute("aria-checked", node.checked ? "true" : "false");
-              else
-                  element.removeAttribute("aria-checked");
+                  attribute(element, "aria-checked", node.checked ? "true" : "false");
               setBoolean(element, "aria-selected", node.selected);
               setBoolean(element, "aria-disabled", node.disabled);
               setBoolean(element, "aria-readonly", node.readOnly);
@@ -900,133 +1108,23 @@ EM_JS(void, nk_web_set_accessibility_tree,
               setBoolean(element, "aria-required", node.required);
               setBoolean(element, "aria-invalid", node.invalid);
               setBoolean(element, "aria-busy", node.busy);
-              if (node.hasPopup)
-                  element.setAttribute("aria-haspopup", "true");
-              else
-                  element.removeAttribute("aria-haspopup");
-              if (node.orientation)
-                  element.setAttribute("aria-orientation", node.orientation);
-              else
-                  element.removeAttribute("aria-orientation");
-              if (node.hierarchyLevel)
-                  element.setAttribute("aria-level", String(node.hierarchyLevel));
-              else
-                  element.removeAttribute("aria-level");
-              if (node.positionInSet)
-                  element.setAttribute("aria-posinset", String(node.positionInSet));
-              else
-                  element.removeAttribute("aria-posinset");
-              if (node.setSize)
-                  element.setAttribute("aria-setsize", String(node.setSize));
-              else
-                  element.removeAttribute("aria-setsize");
-              if (node.rowCount)
-                  element.setAttribute("aria-rowcount", String(node.rowCount));
-              else
-                  element.removeAttribute("aria-rowcount");
-              if (node.columnCount)
-                  element.setAttribute("aria-colcount", String(node.columnCount));
-              else
-                  element.removeAttribute("aria-colcount");
-              if (node.rowIndex !== null)
-                  element.setAttribute("aria-rowindex", String(node.rowIndex + 1));
-              else
-                  element.removeAttribute("aria-rowindex");
-              if (node.columnIndex !== null)
-                  element.setAttribute("aria-colindex", String(node.columnIndex + 1));
-              else
-                  element.removeAttribute("aria-colindex");
-              if (node.rowSpan)
-                  element.setAttribute("aria-rowspan", String(node.rowSpan));
-              else
-                  element.removeAttribute("aria-rowspan");
-              if (node.columnSpan)
-                  element.setAttribute("aria-colspan", String(node.columnSpan));
-              else
-                  element.removeAttribute("aria-colspan");
-              if (node.role === "status")
-                  element.setAttribute("aria-live", "polite");
-              else if (node.role === "alert")
-                  element.setAttribute("aria-live", "assertive");
-              else
-                  element.removeAttribute("aria-live");
-              if (node.textRanges && node.textRanges.length)
-                  element.dataset.nativekitAccessibilityTextRanges = JSON.stringify(node.textRanges);
-              else
-                  delete element.dataset.nativekitAccessibilityTextRanges;
+              setBoolean(element, "aria-haspopup", node.hasPopup);
+              attribute(element, "aria-orientation", node.orientation || null);
+              attribute(element, "aria-level", node.hierarchyLevel || null);
+              attribute(element, "aria-posinset", node.positionInSet || null);
+              attribute(element, "aria-setsize", node.setSize || null);
+              attribute(element, "aria-rowcount", node.rowCount || null);
+              attribute(element, "aria-colcount", node.columnCount || null);
+              attribute(element, "aria-rowindex", node.rowIndex == null ? null : node.rowIndex + 1);
+              attribute(element, "aria-colindex", node.columnIndex == null ? null : node.columnIndex + 1);
+              attribute(element, "aria-rowspan", node.rowSpan || null);
+              attribute(element, "aria-colspan", node.columnSpan || null);
+              if (!previous && (node.role === "status" || node.role === "alert"))
+                  element.setAttribute("aria-live", node.role === "status" ? "polite" : "assertive");
+              attribute(element, "data-nativekit-accessibility-text-ranges",
+                        node.textRanges && node.textRanges.length ? JSON.stringify(node.textRanges) : null);
 
               if (!element._nkListenersAttached) {
-                  element.addEventListener("focus", () => {
-                      const currentNode = element._nkNode;
-                      if (!element._nkSuppressFocus && can(currentNode, "focus"))
-                          emit(currentNode, "focus", "", -1, -1, 0);
-                  });
-                  element.addEventListener("click", event => {
-                      const currentNode = element._nkNode;
-                      event.preventDefault();
-                      event.stopPropagation();
-                      let action = "activate";
-                      if ((currentNode.role === "checkbox" || currentNode.role === "switch") && can(currentNode, "toggle"))
-                          action = "toggle";
-                      else if ((currentNode.role === "radio" || currentNode.role === "tab" ||
-                                currentNode.role === "list_item" || currentNode.role === "collection_item") &&
-                               can(currentNode, "select"))
-                          action = "select";
-                      else if (currentNode.role === "tree_item" && currentNode.expanded && can(currentNode, "collapse"))
-                          action = "collapse";
-                      else if (currentNode.role === "tree_item" && !currentNode.expanded && can(currentNode, "expand"))
-                          action = "expand";
-                      if (can(currentNode, action))
-                          emit(currentNode, action, "", -1, -1, 0);
-                  });
-                  element.addEventListener("contextmenu", event => {
-                      const currentNode = element._nkNode;
-                      if (!can(currentNode, "show_context_menu"))
-                          return;
-                      event.preventDefault();
-                      event.stopPropagation();
-                      emit(currentNode, "show_context_menu", "", -1, -1, 0);
-                  });
-                  element.addEventListener("keydown", event => {
-                      const currentNode = element._nkNode;
-                      if (element.tagName === "BUTTON" || element.tagName === "A")
-                          return;
-                      if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          let action = "activate";
-                          if ((currentNode.role === "checkbox" || currentNode.role === "switch") && can(currentNode, "toggle"))
-                              action = "toggle";
-                          else if (currentNode.role === "tree_item" && !currentNode.expanded && can(currentNode, "expand"))
-                              action = "expand";
-                          if (can(currentNode, action))
-                              emit(currentNode, action, "", -1, -1, 0);
-                      } else if (event.key === "ArrowUp" || event.key === "ArrowRight") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          const action = can(currentNode, "increment") ? "increment"
-                                        : can(currentNode, "scroll_backward") ? "scroll_backward" : null;
-                          if (action)
-                              emit(currentNode, action, "", -1, -1, 0);
-                      } else if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          const action = can(currentNode, "decrement") ? "decrement"
-                                        : can(currentNode, "scroll_forward") ? "scroll_forward" : null;
-                          if (action)
-                              emit(currentNode, action, "", -1, -1, 0);
-                      } else if (event.key === "PageDown") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          if (can(currentNode, "scroll_forward"))
-                              emit(currentNode, "scroll_forward", "", -1, -1, 0);
-                      } else if (event.key === "PageUp") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          if (can(currentNode, "scroll_backward"))
-                              emit(currentNode, "scroll_backward", "", -1, -1, 0);
-                      }
-                  });
                   if (node.role === "text_field") {
                       element.addEventListener("input", () => {
                           const currentNode = element._nkNode;
@@ -1034,6 +1132,8 @@ EM_JS(void, nk_web_set_accessibility_tree,
                               emit(currentNode, "set_value", element.value, -1, -1, 0);
                       });
                       const emitSelection = () => {
+                          if (document.activeElement !== element)
+                              return;
                           const currentNode = element._nkNode;
                           const start = currentNode.textStart + codePointOffset(element.value, element.selectionStart);
                           const end = currentNode.textStart + codePointOffset(element.value, element.selectionEnd);
@@ -1048,14 +1148,112 @@ EM_JS(void, nk_web_set_accessibility_tree,
               elements.set(key, element);
               nodes.set(key, node);
           }
+          container._nkElements = elements;
+          container._nkNodes = nodes;
+
+          // One subscription per surface. Callbacks always use the current canvas, maps
+          // and logical dimensions, including after a reset or a canvas replacement.
+          if (!container._nkLayout) {
+              container._nkPosition = (placed, rect, restore = false) => {
+                  const width = container._nkSurfaceWidth;
+                  const height = container._nkSurfaceHeight;
+                  const elements = container._nkElements;
+                  if (restore || container._nkBoxLeft !== rect.left) {
+                      container._nkBoxLeft = rect.left;
+                      container.style.left = rect.left + "px";
+                  }
+                  if (restore || container._nkBoxTop !== rect.top) {
+                      container._nkBoxTop = rect.top;
+                      container.style.top = rect.top + "px";
+                  }
+                  if (restore || container._nkBoxWidth !== rect.width) {
+                      container._nkBoxWidth = rect.width;
+                      container.style.width = rect.width + "px";
+                  }
+                  if (restore || container._nkBoxHeight !== rect.height) {
+                      container._nkBoxHeight = rect.height;
+                      container.style.height = rect.height + "px";
+                  }
+                  const scaleX = width > 0 ? rect.width / width : 1;
+                  const scaleY = height > 0 ? rect.height / height : 1;
+                  for (const node of placed) {
+                      const element = elements.get(String(node.id));
+                      if (!element)
+                          continue;
+                      // Under contain:strict, container is the containing block for fixed children too.
+                      const previous = element._nkPlaced;
+                      if (previous ? previous.relative !== node.relative : !node.relative)
+                          element.style.position = node.relative ? "absolute" : "fixed";
+                      if (!!node.clipsX !== !!(previous && previous.clipsX))
+                          element.style.overflowX = node.clipsX ? "clip" : "visible";
+                      if (!!node.clipsY !== !!(previous && previous.clipsY))
+                          element.style.overflowY = node.clipsY ? "clip" : "visible";
+                      element._nkPlaced = node;
+                      const left = node.x * scaleX;
+                      const top = node.y * scaleY;
+                      const w = Math.max(0, node.width * scaleX);
+                      const h = Math.max(0, node.height * scaleY);
+                      // Scroll patches often move a row on just one axis.
+                      // Avoid dirtying style for the dimensions that stayed put.
+                      if (restore || element._nkLeft !== left) {
+                          element._nkLeft = left;
+                          element.style.left = left + "px";
+                      }
+                      if (restore || element._nkTop !== top) {
+                          element._nkTop = top;
+                          element.style.top = top + "px";
+                      }
+                      if (restore || element._nkWidth !== w) {
+                          element._nkWidth = w;
+                          element.style.width = w + "px";
+                      }
+                      if (restore || element._nkHeight !== h) {
+                          element._nkHeight = h;
+                          element.style.height = h + "px";
+                      }
+                  }
+              };
+              // Full layout events also repair inline bounds changed outside the patch path.
+              const layout = () => {
+                  container._nkBounds = container._nkCanvas.getBoundingClientRect();
+                  container._nkPosition(container._nkNodes.values(), container._nkBounds, true);
+              };
+              container._nkLayout = layout;
+              window.addEventListener("resize", layout);
+              window.addEventListener("scroll", layout, true);
+              if (typeof ResizeObserver !== "undefined")
+                  container._nkResizeObserver = new ResizeObserver(layout);
+          }
+          const changedCanvas = container._nkCanvas !== canvas;
+          if (changedCanvas) {
+              container._nkCanvas = canvas;
+              if (container._nkResizeObserver) {
+                  container._nkResizeObserver.disconnect();
+                  container._nkResizeObserver.observe(canvas);
+              }
+          }
+          const nextDisplay = visible ? "" : "none";
+          if (container._nkDisplay !== nextDisplay) {
+              container._nkDisplay = nextDisplay;
+              container.style.display = nextDisplay;
+          }
+          container._nkPosition(tree.reset || resized || changedCanvas ? nodes.values() : tree.nodes, bounds);
+          // Position new nodes while detached. Attaching first exposes every individual
+          // style write to DOM observers as rows enter a virtual list.
           const place = (parent, ids) => {
               const host = parent === 0 ? container : elements.get(String(parent));
               if (!host)
                   return;
+              // Moving a retained element can blur it. Leave the ordered prefix in place.
+              let next = host.firstElementChild;
               for (const child of ids) {
                   const element = elements.get(String(child));
-                  if (element)
-                      host.appendChild(element);
+                  if (!element)
+                      continue;
+                  if (element === next)
+                      next = next.nextElementSibling;
+                  else
+                      host.insertBefore(element, next);
               }
           };
           for (const [parent, ids] of tree.order || [])
@@ -1073,59 +1271,33 @@ EM_JS(void, nk_web_set_accessibility_tree,
                   place(node.parent, childrenOf(node.parent));
               place(node.id, childrenOf(node.id));
           }
-          container._nkElements = elements;
-          container._nkNodes = nodes;
-
-          const position = placed => {
-              const rect = canvas.getBoundingClientRect();
-              container.style.left = rect.left + "px";
-              container.style.top = rect.top + "px";
-              container.style.width = rect.width + "px";
-              container.style.height = rect.height + "px";
-              const scaleX = width > 0 ? rect.width / width : 1;
-              const scaleY = height > 0 ? rect.height / height : 1;
-              for (const node of placed) {
-                  const element = elements.get(String(node.id));
-                  if (!element)
-                      continue;
-                  // An element nests in its parent's, so relative bounds are its offset there and
-                  // the parent's overflow clips it; surface-local bounds escape both, as fixed.
-                  element.style.position = node.relative ? "absolute" : "fixed";
-                  element.style.overflowX = node.clipsX ? "clip" : "visible";
-                  element.style.overflowY = node.clipsY ? "clip" : "visible";
-                  const left = node.relative ? 0 : rect.left, top = node.relative ? 0 : rect.top;
-                  element.style.left = left + node.x * scaleX + "px";
-                  element.style.top = top + node.y * scaleY + "px";
-                  element.style.width = Math.max(0, node.width * scaleX) + "px";
-                  element.style.height = Math.max(0, node.height * scaleY) + "px";
-              }
-          };
-          const layout = () => position(nodes.values());
-          if (container._nkLayout) {
-              window.removeEventListener("resize", container._nkLayout);
-              window.removeEventListener("scroll", container._nkLayout, true);
-          }
-          if (container._nkResizeObserver)
-              container._nkResizeObserver.disconnect();
-          container._nkLayout = layout;
-          window.addEventListener("resize", layout);
-          window.addEventListener("scroll", layout, true);
-          if (typeof ResizeObserver !== "undefined") {
-              container._nkResizeObserver = new ResizeObserver(layout);
-              container._nkResizeObserver.observe(canvas);
-          }
-          container.style.display = visible ? "" : "none";
-          if (tree.reset || resized)
-              layout();
-          else
-              position(tree.nodes);
           const focusElement = elements.get(String(focus));
           const previousFocus = container._nkFocusedElement;
           if (previousFocus && previousFocus !== focusElement) {
+              previousFocus.removeAttribute("aria-hidden");
               previousFocus._nkSuppressFocus = true;
               previousFocus.blur();
               previousFocus._nkSuppressFocus = false;
           }
+          const editor = document.getElementById("__nativekit_text_input");
+          // Keep the platform editor as the keyboard target while editing.
+          // Re-focusing the projected textbox would split consecutive keys
+          // across the IME transaction and accessibility value routes.
+          if (focusElement && focusElement._nkRole === "text_field" &&
+              editor && editor._nkActive && editor._nkRoute === route &&
+              document.activeElement === editor) {
+              const label = focusElement.getAttribute("aria-label");
+              if (label)
+                  editor.setAttribute("aria-label", label);
+              else
+                  editor.removeAttribute("aria-label");
+              editor.removeAttribute("aria-hidden");
+              focusElement.setAttribute("aria-hidden", "true");
+              container._nkFocusedElement = focusElement;
+              return;
+          }
+          if (focusElement && focusElement._nkRole === "text_field")
+              focusElement.removeAttribute("aria-hidden");
           if (focusElement && document.activeElement !== focusElement) {
               const pendingFocus = focusElement;
               queueMicrotask(() => {
@@ -2230,7 +2402,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_host_resource_drop(uint32_t route, f
 
 extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_host_canvas_resize(uint32_t route) {
     auto *state = state_for_route(route);
-    if (!state || !state->callbacks.resize)
+    if (!state)
+        return;
+    state->measured_size = {};
+    if (!state->callbacks.resize)
         return;
     nk::web::CanvasSize size{};
     if (nk::web::canvas_size(state->selector.c_str(), &size))
@@ -2383,11 +2558,17 @@ bool canvas_size(const char *selector, CanvasSize *out_size) noexcept {
         return false;
     if (!selector || !*selector)
         return false;
+    // Pumping events, drawing and querying the framebuffer can all ask in one frame.
+    // Only cache when the browser will notify us about layout and DPR changes.
+    auto *state = state_for_selector(selector);
+    if (state && state->measured_size.width > 0) {
+        *out_size = state->measured_size;
+        return true;
+    }
     double width = 0.0;
     double height = 0.0;
     if (emscripten_get_element_css_size(selector, &width, &height) != EMSCRIPTEN_RESULT_SUCCESS ||
         width < 1.0 || height < 1.0) {
-        const auto *state = state_for_selector(selector);
         width = state ? state->requested_width : 300;
         height = state ? state->requested_height : 150;
     }
@@ -2397,6 +2578,8 @@ bool canvas_size(const char *selector, CanvasSize *out_size) noexcept {
     out_size->framebuffer_width = std::max(1, static_cast<int32_t>(std::lround(width * scale)));
     out_size->framebuffer_height = std::max(1, static_cast<int32_t>(std::lround(height * scale)));
     out_size->scale = static_cast<float>(scale);
+    if (state && state->observes_size)
+        state->measured_size = *out_size;
     return true;
 }
 
@@ -2406,6 +2589,7 @@ bool set_canvas_size(const char *selector, int32_t width, int32_t height) noexce
     if (width <= 0 || height <= 0)
         return false;
     if (auto *state = state_for_selector(selector)) {
+        state->measured_size = {};
         state->requested_width = width;
         state->requested_height = height;
     }
@@ -2418,15 +2602,21 @@ bool set_canvas_size(const char *selector, int32_t width, int32_t height) noexce
 
 void set_canvas_size_limits(const char *selector, int32_t min_width, int32_t min_height,
                             int32_t max_width, int32_t max_height) noexcept {
+    if (auto *state = state_for_selector(selector))
+        state->measured_size = {};
     nk_web_set_canvas_size_limits(selector, min_width, min_height, max_width, max_height);
 }
 
 void set_canvas_aspect_ratio(const char *selector, int32_t numerator,
                              int32_t denominator) noexcept {
+    if (auto *state = state_for_selector(selector))
+        state->measured_size = {};
     nk_web_set_canvas_aspect_ratio(selector, numerator, denominator);
 }
 
 void set_canvas_resizable(const char *selector, bool enabled) noexcept {
+    if (auto *state = state_for_selector(selector))
+        state->measured_size = {};
     nk_web_set_canvas_resizable(selector, enabled ? 1 : 0);
 }
 
@@ -2483,11 +2673,14 @@ void configure_text_input(const char *selector, uint32_t route,
 
 void set_accessibility_tree(const char *selector, uint32_t route, nk_handle surface, int32_t width,
                             int32_t height, bool visible, nk_accessibility_node_id focus,
-                            const char *json) noexcept {
-    if (json)
-        nk_web_set_accessibility_tree(selector, static_cast<int>(route),
-                                      static_cast<double>(surface), width, height, visible ? 1 : 0,
-                                      static_cast<double>(focus), json);
+                            bool reset, const std::vector<AccessibilityNodeView> &nodes,
+                            const std::vector<AccessibilityOrder> &order,
+                            const std::vector<nk_accessibility_node_id> *removed,
+                            const WebAccessibilityActionSpec *actions, uint32_t action_count) noexcept {
+    nk_web_set_accessibility_tree(selector, static_cast<int>(route), static_cast<double>(surface),
+                                  width, height, visible, focus, reset, nodes.data(), nodes.size(),
+                                  order.data(), order.size(), removed ? removed->data() : nullptr,
+                                  removed ? removed->size() : 0, actions, reset ? action_count : 0);
 }
 
 void clear_accessibility_tree(nk_handle surface) noexcept {
@@ -2789,7 +2982,7 @@ bool install_callbacks(const char *selector, uint32_t route, const HostCallbacks
                                        resize_callback);
         resize_callback_installed = true;
     }
-    nk_web_observe_canvas_size(selector, route);
+    state_ptr->observes_size = nk_web_observe_canvas_size(selector, route) != 0;
     nk_web_track_pointer(selector);
     emscripten_set_mousedown_callback(selector, state_ptr, EM_TRUE, mouse_callback);
     emscripten_set_mouseup_callback(selector, state_ptr, EM_TRUE, mouse_callback);

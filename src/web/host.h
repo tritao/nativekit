@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 #include <emscripten/html5.h>
 #include <emscripten/html5_webgl.h>
@@ -68,7 +69,8 @@ enum class TextInputEventType : uint8_t {
     delete_backward,
     delete_forward,
     finish_composition,
-    selection
+    selection,
+    paste
 };
 
 struct TextInputEvent {
@@ -181,9 +183,77 @@ bool set_cursor(const char *selector, const char *cursor) noexcept;
 bool open_url(const char *url) noexcept;
 void configure_text_input(const char *selector, uint32_t route,
                           const TextInputConfig &config) noexcept;
+
+struct WebAccessibilityTextRange {
+    nk_accessibility_text_position start = 0;
+    nk_accessibility_text_position end = 0;
+    float x = 0;
+    float y = 0;
+    float width = 0;
+    float height = 0;
+};
+
+struct AccessibilityFields {
+    nk_accessibility_node_id id = NK_ACCESSIBILITY_ROOT;
+    nk_accessibility_node_id parent = NK_ACCESSIBILITY_ROOT;
+    uint32_t child_index = 0;
+    nk_accessibility_role role = NK_ACCESSIBILITY_GROUP;
+    nk_accessibility_states states = 0;
+    nk_accessibility_actions actions = 0;
+    nk_accessibility_node_flags flags = 0;
+    float x = 0;
+    float y = 0;
+    float width = 0;
+    float height = 0;
+    double numeric_value = 0;
+    double numeric_minimum = 0;
+    double numeric_maximum = 0;
+    nk_accessibility_text_position text_start = 0;
+    nk_accessibility_text_position document_length = 0;
+    nk_accessibility_text_position selection_start = NK_ACCESSIBILITY_TEXT_POSITION_NONE;
+    nk_accessibility_text_position selection_end = NK_ACCESSIBILITY_TEXT_POSITION_NONE;
+    uint32_t set_size = 0;
+    uint32_t position_in_set = 0;
+    uint32_t row_count = 0;
+    uint32_t column_count = 0;
+    uint32_t row_index = NK_ACCESSIBILITY_INDEX_NONE;
+    uint32_t column_index = NK_ACCESSIBILITY_INDEX_NONE;
+    uint32_t row_span = 0;
+    uint32_t column_span = 0;
+    uint32_t hierarchy_level = 0;
+    nk_accessibility_orientation orientation = NK_ACCESSIBILITY_ORIENTATION_UNSPECIFIED;
+};
+
+struct WebAccessibilityActionSpec {
+    nk_accessibility_action action;
+    nk_accessibility_actions bit;
+    const char *name;
+};
+
+// Borrowed for set_accessibility_tree only. The host copies every retained value
+// before touching the DOM, which can synchronously re-enter the application.
+struct AccessibilityNodeView {
+    const AccessibilityFields *fields;
+    const char *role;
+    const char *label;
+    const char *value;
+    const char *orientation;
+    const WebAccessibilityTextRange *ranges;
+    uint32_t range_count;
+};
+
+struct AccessibilityOrder {
+    nk_accessibility_node_id parent;
+    const nk_accessibility_node_id *children;
+    uint32_t count;
+};
+
 void set_accessibility_tree(const char *selector, uint32_t route, nk_handle surface, int32_t width,
                             int32_t height, bool visible, nk_accessibility_node_id focus,
-                            const char *json) noexcept;
+                            bool reset, const std::vector<AccessibilityNodeView> &nodes,
+                            const std::vector<AccessibilityOrder> &order,
+                            const std::vector<nk_accessibility_node_id> *removed,
+                            const WebAccessibilityActionSpec *actions, uint32_t action_count) noexcept;
 void clear_accessibility_tree(nk_handle surface) noexcept;
 void set_accessibility_visible(nk_handle surface, bool visible) noexcept;
 bool set_clipboard_text(const char *text) noexcept;

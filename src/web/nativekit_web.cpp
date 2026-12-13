@@ -59,46 +59,12 @@ struct WebCursorResource final : nk::core::Resource {
     std::string css;
 };
 
-struct WebAccessibilityTextRange {
-    nk_accessibility_text_position start = 0;
-    nk_accessibility_text_position end = 0;
-    float x = 0;
-    float y = 0;
-    float width = 0;
-    float height = 0;
-};
+using nk::web::WebAccessibilityActionSpec;
+using nk::web::WebAccessibilityTextRange;
 
-struct WebAccessibilityNode {
-    nk_accessibility_node_id id = NK_ACCESSIBILITY_ROOT;
-    nk_accessibility_node_id parent = NK_ACCESSIBILITY_ROOT;
-    uint32_t child_index = 0;
-    nk_accessibility_role role = NK_ACCESSIBILITY_GROUP;
-    nk_accessibility_states states = 0;
-    nk_accessibility_actions actions = 0;
-    nk_accessibility_node_flags flags = 0;
-    float x = 0;
-    float y = 0;
-    float width = 0;
-    float height = 0;
+struct WebAccessibilityNode : nk::web::AccessibilityFields {
     std::string label;
     std::string value;
-    double numeric_value = 0;
-    double numeric_minimum = 0;
-    double numeric_maximum = 0;
-    nk_accessibility_text_position text_start = 0;
-    nk_accessibility_text_position document_length = 0;
-    nk_accessibility_text_position selection_start = NK_ACCESSIBILITY_TEXT_POSITION_NONE;
-    nk_accessibility_text_position selection_end = NK_ACCESSIBILITY_TEXT_POSITION_NONE;
-    uint32_t set_size = 0;
-    uint32_t position_in_set = 0;
-    uint32_t row_count = 0;
-    uint32_t column_count = 0;
-    uint32_t row_index = NK_ACCESSIBILITY_INDEX_NONE;
-    uint32_t column_index = NK_ACCESSIBILITY_INDEX_NONE;
-    uint32_t row_span = 0;
-    uint32_t column_span = 0;
-    uint32_t hierarchy_level = 0;
-    nk_accessibility_orientation orientation = NK_ACCESSIBILITY_ORIENTATION_UNSPECIFIED;
     std::vector<WebAccessibilityTextRange> text_ranges;
 };
 
@@ -568,12 +534,6 @@ bool copy_web_accessibility_node(const nk_accessibility_node &node,
     return true;
 }
 
-struct WebAccessibilityActionSpec {
-    nk_accessibility_action action;
-    nk_accessibility_actions bit;
-    const char *name;
-};
-
 constexpr WebAccessibilityActionSpec web_accessibility_action_specs[] = {
     {NK_ACCESSIBILITY_ACTION_ACTIVATE, NK_ACCESSIBILITY_CAN_ACTIVATE, "activate"},
     {NK_ACCESSIBILITY_ACTION_FOCUS, NK_ACCESSIBILITY_CAN_FOCUS, "focus"},
@@ -696,170 +656,6 @@ const char *web_accessibility_orientation_name(nk_accessibility_orientation orie
     }
 }
 
-void append_json_string(std::string &json, const std::string &value) {
-    static constexpr char hex[] = "0123456789abcdef";
-    json.push_back('"');
-    for (const unsigned char character : value) {
-        switch (character) {
-        case '"':
-            json += "\\\"";
-            break;
-        case '\\':
-            json += "\\\\";
-            break;
-        case '\b':
-            json += "\\b";
-            break;
-        case '\f':
-            json += "\\f";
-            break;
-        case '\n':
-            json += "\\n";
-            break;
-        case '\r':
-            json += "\\r";
-            break;
-        case '\t':
-            json += "\\t";
-            break;
-        default:
-            if (character < 0x20u) {
-                json += "\\u00";
-                json.push_back(hex[character >> 4]);
-                json.push_back(hex[character & 0x0fu]);
-            } else {
-                json.push_back(static_cast<char>(character));
-            }
-            break;
-        }
-    }
-    json.push_back('"');
-}
-
-void append_json_number(std::string &json, double value) {
-    json += std::to_string(value);
-}
-
-void append_json_position(std::string &json, nk_accessibility_text_position value) {
-    if (value == NK_ACCESSIBILITY_TEXT_POSITION_NONE)
-        json += "null";
-    else
-        json += std::to_string(value);
-}
-
-void append_json_node(std::string &json, const WebAccessibilityNode &node,
-                      nk_accessibility_node_id focus) {
-    const auto add_bool = [&](const char *name, bool value) {
-        json += ",\"";
-        json += name;
-        json += value ? "\":true" : "\":false";
-    };
-    json += "{\"id\":" + std::to_string(node.id);
-    json += ",\"parent\":" + std::to_string(node.parent);
-    json += ",\"index\":" + std::to_string(node.child_index);
-    json += ",\"role\":";
-    append_json_string(json, web_accessibility_role_name(node.role));
-    add_bool("focusable", (node.states & NK_ACCESSIBILITY_FOCUSABLE) != 0);
-    add_bool("focused", node.id == focus || (node.states & NK_ACCESSIBILITY_FOCUSED) != 0);
-    add_bool("selected", (node.states & NK_ACCESSIBILITY_SELECTED) != 0);
-    add_bool("checked", (node.states & NK_ACCESSIBILITY_CHECKED) != 0);
-    add_bool("disabled", (node.states & NK_ACCESSIBILITY_DISABLED) != 0);
-    add_bool("readOnly", (node.states & NK_ACCESSIBILITY_READ_ONLY) != 0);
-    add_bool("multiline", (node.states & NK_ACCESSIBILITY_MULTILINE) != 0);
-    add_bool("password", (node.states & NK_ACCESSIBILITY_PASSWORD) != 0);
-    add_bool("expanded", (node.states & NK_ACCESSIBILITY_EXPANDED) != 0);
-    add_bool("modal", (node.states & NK_ACCESSIBILITY_MODAL) != 0);
-    add_bool("required", (node.states & NK_ACCESSIBILITY_REQUIRED) != 0);
-    add_bool("invalid", (node.states & NK_ACCESSIBILITY_INVALID) != 0);
-    add_bool("busy", (node.states & NK_ACCESSIBILITY_BUSY) != 0);
-    add_bool("hasPopup", (node.states & NK_ACCESSIBILITY_HAS_POPUP) != 0);
-    json += ",\"canFocus\":";
-    json += (node.actions & NK_ACCESSIBILITY_CAN_FOCUS) ? "true" : "false";
-    json += ",\"relative\":";
-    json += (node.flags & NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS) ? "true" : "false";
-    json += ",\"clipsX\":";
-    json += (node.flags & NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY) ? "true" : "false";
-    json += ",\"clipsY\":";
-    json += (node.flags & NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY) ? "true" : "false";
-    json += ",\"x\":";
-    append_json_number(json, node.x);
-    json += ",\"y\":";
-    append_json_number(json, node.y);
-    json += ",\"width\":";
-    append_json_number(json, node.width);
-    json += ",\"height\":";
-    append_json_number(json, node.height);
-    json += ",\"label\":";
-    append_json_string(json, node.label);
-    json += ",\"value\":";
-    append_json_string(json, node.value);
-    json += ",\"numericValue\":";
-    append_json_number(json, node.numeric_value);
-    json += ",\"numericMinimum\":";
-    append_json_number(json, node.numeric_minimum);
-    json += ",\"numericMaximum\":";
-    append_json_number(json, node.numeric_maximum);
-    json += ",\"textStart\":";
-    json += std::to_string(node.text_start);
-    json += ",\"documentLength\":";
-    json += std::to_string(node.document_length);
-    json += ",\"selectionStart\":";
-    append_json_position(json, node.selection_start);
-    json += ",\"selectionEnd\":";
-    append_json_position(json, node.selection_end);
-    json += ",\"setSize\":" + std::to_string(node.set_size);
-    json += ",\"positionInSet\":" + std::to_string(node.position_in_set);
-    json += ",\"rowCount\":" + std::to_string(node.row_count);
-    json += ",\"columnCount\":" + std::to_string(node.column_count);
-    json += ",\"rowIndex\":";
-    if (node.row_index == NK_ACCESSIBILITY_INDEX_NONE)
-        json += "null";
-    else
-        json += std::to_string(node.row_index);
-    json += ",\"columnIndex\":";
-    if (node.column_index == NK_ACCESSIBILITY_INDEX_NONE)
-        json += "null";
-    else
-        json += std::to_string(node.column_index);
-    json += ",\"rowSpan\":" + std::to_string(node.row_span);
-    json += ",\"columnSpan\":" + std::to_string(node.column_span);
-    json += ",\"hierarchyLevel\":" + std::to_string(node.hierarchy_level);
-    json += ",\"orientation\":";
-    if (const auto *orientation = web_accessibility_orientation_name(node.orientation))
-        append_json_string(json, orientation);
-    else
-        json += "null";
-    json += ",\"actions\":[";
-    bool first_action = true;
-    for (const auto &spec : web_accessibility_action_specs) {
-        if (!(node.actions & spec.bit))
-            continue;
-        if (!first_action)
-            json.push_back(',');
-        first_action = false;
-        append_json_string(json, spec.name);
-    }
-    json += "]";
-    json += ",\"textRanges\":[";
-    for (std::size_t index = 0; index < node.text_ranges.size(); ++index) {
-        if (index)
-            json.push_back(',');
-        const auto &range = node.text_ranges[index];
-        json += "{\"start\":" + std::to_string(range.start);
-        json += ",\"end\":" + std::to_string(range.end);
-        json += ",\"x\":";
-        append_json_number(json, range.x);
-        json += ",\"y\":";
-        append_json_number(json, range.y);
-        json += ",\"width\":";
-        append_json_number(json, range.width);
-        json += ",\"height\":";
-        append_json_number(json, range.height);
-        json.push_back('}');
-    }
-    json += "]}";
-}
-
 void publish_web_accessibility(WebSurfaceResource &surface,
                                const WebAccessibilityTree::Change *change,
                                std::initializer_list<nk_accessibility_node_id> also);
@@ -884,76 +680,51 @@ void publish_web_accessibility(WebSurfaceResource &surface,
     if (!window)
         return;
     const bool reset = !surface.accessibility_shown;
-    std::vector<nk_accessibility_node_id> ids;
-    std::vector<nk_accessibility_node_id> parents;
+    std::vector<nk::web::AccessibilityNodeView> nodes;
+    std::vector<nk::web::AccessibilityOrder> order;
+    const auto append_node = [&](const WebAccessibilityNode &node) {
+        nodes.push_back({&node, web_accessibility_role_name(node.role), node.label.c_str(),
+                         node.value.c_str(), web_accessibility_orientation_name(node.orientation),
+                         node.text_ranges.data(), static_cast<uint32_t>(node.text_ranges.size())});
+    };
+    const auto append_order = [&](nk_accessibility_node_id parent) {
+        const auto &children = tree.children(parent);
+        order.push_back({parent, children.data(), static_cast<uint32_t>(children.size())});
+    };
     if (reset) {
-        ids.reserve(tree.nodes.size());
-        parents.push_back(NK_ACCESSIBILITY_ROOT);
+        nodes.reserve(tree.nodes.size());
+        append_order(NK_ACCESSIBILITY_ROOT);
         for (const auto &[id, node] : tree.nodes) {
-            ids.push_back(id);
+            append_node(node);
             if (!tree.children(id).empty())
-                parents.push_back(id);
+                append_order(id);
         }
     } else {
         std::unordered_set<nk_accessibility_node_id> seen;
         const auto add = [&](nk_accessibility_node_id id) {
-            if (tree.nodes.count(id) && seen.insert(id).second)
-                ids.push_back(id);
+            const auto found = tree.nodes.find(id);
+            if (found != tree.nodes.end() && seen.insert(id).second)
+                append_node(found->second);
         };
         if (change) {
+            nodes.reserve(change->added.size() + change->updated.size() + also.size());
+            order.reserve(change->reordered.size());
             for (const auto id : change->added)
                 add(id);
             for (const auto id : change->updated)
                 add(id);
-            parents = change->reordered;
+            for (const auto parent : change->reordered)
+                append_order(parent);
         }
         for (const auto id : also)
             add(id);
     }
-    std::string json = "{\"actions\":{";
-    for (std::size_t index = 0;
-         index < sizeof(web_accessibility_action_specs) / sizeof(web_accessibility_action_specs[0]);
-         ++index) {
-        if (index)
-            json.push_back(',');
-        json.push_back('"');
-        json += web_accessibility_action_specs[index].name;
-        json += "\":";
-        json += std::to_string(web_accessibility_action_specs[index].action);
-    }
-    json += "}";
-    json += reset ? ",\"reset\":true" : ",\"reset\":false";
-    json += ",\"nodes\":[";
-    for (std::size_t index = 0; index < ids.size(); ++index) {
-        if (index)
-            json.push_back(',');
-        append_json_node(json, tree.nodes.at(ids[index]), surface.accessibility_focus);
-    }
-    json += "],\"removed\":[";
-    if (!reset && change)
-        for (std::size_t index = 0; index < change->removed.size(); ++index) {
-            if (index)
-                json.push_back(',');
-            json += std::to_string(change->removed[index]);
-        }
-    json += "],\"order\":[";
-    for (std::size_t index = 0; index < parents.size(); ++index) {
-        if (index)
-            json.push_back(',');
-        json += "[" + std::to_string(parents[index]) + ",[";
-        const auto &children = tree.children(parents[index]);
-        for (std::size_t child = 0; child < children.size(); ++child) {
-            if (child)
-                json.push_back(',');
-            json += std::to_string(children[child]);
-        }
-        json += "]]";
-    }
-    json += "]}";
+    const auto *removed = !reset && change ? &change->removed : nullptr;
     const bool visible = surface.visible && window->visible;
     nk::web::set_accessibility_tree(window->selector.c_str(), window->handle, surface.handle,
                                     surface.width, surface.height, visible,
-                                    surface.accessibility_focus, json.c_str());
+                                    surface.accessibility_focus, reset, nodes, order, removed,
+                                    web_accessibility_action_specs, std::size(web_accessibility_action_specs));
     surface.accessibility_shown = true;
 }
 
@@ -1252,8 +1023,10 @@ void apply_canvas_size(WebWindowResource &window, const nk::web::CanvasSize &siz
             surface->framebuffer_width = window.framebuffer_width;
             surface->framebuffer_height = window.framebuffer_height;
             queue_surface_resize(*surface);
+            // Canvas size is polled on input and frame submission. Only a resize changes
+            // the projection here. Visibility, focus and tree edits publish separately.
+            publish_web_accessibility(*surface, nullptr, {});
         }
-        publish_web_accessibility(*surface, nullptr, {});
     }
 }
 
@@ -1513,7 +1286,7 @@ void queue_text_edit(WebSurfaceResource &surface, nk_text_edit_action action,
                      const std::string &text, nk_text_position replace_start,
                      nk_text_position replace_end, nk_text_position selection_start,
                      nk_text_position selection_end, nk_text_position composition_start,
-                     nk_text_position composition_end) {
+                     nk_text_position composition_end, bool paste) {
     nk_text_edit_event payload{};
     payload.action = action;
     payload.text_offset = text.empty() ? 0u : sizeof(payload);
@@ -1524,7 +1297,7 @@ void queue_text_edit(WebSurfaceResource &surface, nk_text_edit_action action,
     payload.selection_end = selection_end;
     payload.composition_start = composition_start;
     payload.composition_end = composition_end;
-    payload.history_kind = nk::core::infer_text_edit_history_kind(
+    payload.history_kind = paste ? NK_TEXT_EDIT_HISTORY_PASTE : nk::core::infer_text_edit_history_kind(
         action, surface.text_input_state.selection_start, surface.text_input_state.selection_end,
         replace_start, replace_end,
         surface.text_input_state.composition_start != NK_TEXT_POSITION_NONE);
@@ -1580,6 +1353,7 @@ void on_text_input(const nk::web::TextInputEvent &event, void *user_data) {
             composition_end = selection_start;
             action = NK_TEXT_EDIT_COMPOSE;
             break;
+        case nk::web::TextInputEventType::paste:
         case nk::web::TextInputEventType::commit:
             if (has_composition) {
                 replace_start = state.composition_start;
@@ -1640,7 +1414,8 @@ void on_text_input(const nk::web::TextInputEvent &event, void *user_data) {
         }
 
         queue_text_edit(*surface, action, text, replace_start, replace_end, selection_start,
-                        selection_end, composition_start, composition_end);
+                        selection_end, composition_start, composition_end,
+                        event.type == nk::web::TextInputEventType::paste);
     });
 }
 
@@ -3342,8 +3117,11 @@ nk_result NK_CALL nk_surface_accessibility_update(nk_handle handle,
                      surface->accessibility.nodes.find(surface->accessibility_focus) ==
                          surface->accessibility.nodes.end())
                 surface->accessibility_focus = NK_ACCESSIBILITY_ROOT;
-            publish_web_accessibility(*surface, &change,
-                                      {previous_focus, surface->accessibility_focus});
+            if (previous_focus != surface->accessibility_focus)
+                publish_web_accessibility(*surface, &change,
+                                          {previous_focus, surface->accessibility_focus});
+            else
+                publish_web_accessibility(*surface, &change, {});
             return NK_OK;
         });
 }

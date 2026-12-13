@@ -48,6 +48,24 @@ int main(void) {
     assert(nk_window_create(&window_options, &second_window) == NK_OK);
     assert(nk_window_set_opacity(second_window, 0.5f) == NK_OK);
 #ifdef __EMSCRIPTEN__
+    // Consecutive size queries reuse the measurement until a resize notification.
+    EM_ASM({
+        const canvas = document.querySelector("canvas[data-nativekit-owned='1']");
+        window.nkMeasuredCanvas = canvas;
+        window.nkSizeReads = 0;
+        canvas.getBoundingClientRect = function() {
+            ++window.nkSizeReads;
+            return Element.prototype.getBoundingClientRect.call(this);
+        };
+        window.dispatchEvent(new Event("resize"));
+    });
+    int32_t width, height;
+    assert(nk_window_get_size(second_window, &width, &height) == NK_OK);
+    assert(nk_window_get_size(second_window, &width, &height) == NK_OK);
+    assert(EM_ASM_INT({
+        delete window.nkMeasuredCanvas.getBoundingClientRect;
+        return window.nkSizeReads === 1 ? 1 : 0;
+    }) == 1);
     assert(EM_ASM_INT({
                const owned = document.querySelectorAll("canvas[data-nativekit-owned='1']");
                return owned.length >= 1 && owned[0].style.opacity == "0.5" ? 1 : 0;
@@ -90,6 +108,9 @@ int main(void) {
     assert(EM_ASM_INT({
         const parent = document.querySelector("[data-nativekit-accessibility-node='1']");
         const ids = Array.from(parent.children).map(element => element.dataset.nativekitAccessibilityNode).join(",");
+        window.nkAccessibilityContainer = parent.parentElement;
+        window.nkAccessibilityObserver = parent.parentElement._nkResizeObserver;
+        window.nkAccessibilityLayout = parent.parentElement._nkLayout;
         window.nkAccessibilityButton = document.querySelector("[data-nativekit-accessibility-node='2']");
         return ids === "2,3" ? 1 : 0;
     }) == 1);
@@ -111,6 +132,60 @@ int main(void) {
                ids === "3,2" ? 1 : 0;
     }) == 1);
     // clang-format on
+    // The host must preserve small slider values and own the label after the call.
+    char label[] = "Volume";
+    nk_accessibility_node slider = make_node(4, 1, NK_ACCESSIBILITY_SLIDER, 0, label, NULL);
+    slider.orientation = NK_ACCESSIBILITY_ORIENTATION_VERTICAL;
+    slider.set_size = 7;
+    slider.position_in_set = 2;
+    slider.numeric_minimum = -1;
+    slider.numeric_maximum = 1;
+    slider.numeric_value = 0.000000125;
+    assert(nk_surface_accessibility_set_node(surface, &slider) == NK_OK);
+    label[0] = 'X';
+    // clang-format off
+    assert(EM_ASM_INT({
+        const slider = document.querySelector("[data-nativekit-accessibility-node='4']");
+        return slider.getAttribute("aria-label") === "Volume" &&
+               slider.getAttribute("aria-orientation") === "vertical" &&
+               slider.getAttribute("aria-setsize") === "7" &&
+               slider.getAttribute("aria-posinset") === "2" &&
+               Number(slider.getAttribute("aria-valuenow")) === 0.000000125 &&
+               slider.getAttribute("aria-valuemin") === "-1" &&
+               slider.getAttribute("aria-valuemax") === "1" ? 1 : 0;
+    }) == 1);
+    // clang-format on
+    assert(nk_surface_accessibility_remove_node(surface, 4) == NK_OK);
+    // Resetting properties must also clear their attributes on the retained element.
+    renamed.states |= NK_ACCESSIBILITY_BUSY;
+    renamed.x = 2.5f;
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    assert(EM_ASM_INT({
+        const button = window.nkAccessibilityButton;
+        const field = document.querySelector("[data-nativekit-accessibility-node='3']");
+        const uncanceled = (target, key) => target.dispatchEvent(
+            new KeyboardEvent("keydown", {key: key, bubbles: true, cancelable: true}));
+        const ranges = JSON.parse(field.getAttribute("data-nativekit-accessibility-text-ranges"));
+        return ranges.length === 1 && ranges[0].start === 0 && ranges[0].end === 5 &&
+               ranges[0].width === 80 && ranges[0].height === 24 &&
+               uncanceled(button, "Enter") && uncanceled(button, " ") && uncanceled(field, "ArrowLeft") &&
+               button.getAttribute("aria-busy") === "true" && button._nkNode.x === 2.5 &&
+               field.selectionStart === 1 && field.selectionEnd === 3 ? 1 : 0;
+    }) == 1);
+    // clang-format on
+    renamed.states &= ~NK_ACCESSIBILITY_BUSY;
+    renamed.label = "";
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    assert(EM_ASM_INT({
+        const button = window.nkAccessibilityButton;
+        return button.isConnected && !button.hasAttribute("aria-busy") &&
+               !button.hasAttribute("aria-label") ? 1 : 0;
+    }) == 1);
+    // clang-format on
+    renamed.label = "Go";
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
     const nk_accessibility_node_id removed = 3;
     update.nodes = NULL;
     update.node_count = 0;
@@ -157,6 +232,8 @@ int main(void) {
         const at = id => document.querySelector("[data-nativekit-accessibility-node='" + id + "']");
         const viewport = at(10).getBoundingClientRect();
         const row = at(12).getBoundingClientRect();
+        window.nkScrollChanges = new MutationObserver(() => {});
+        window.nkScrollChanges.observe(at(11), {subtree: true, attributes: true, characterData: true});
         const scale = viewport.width / 100;
         const near = (a, b) => Math.abs(a - b) < 0.5;
         return near(row.left - viewport.left, 5 * scale) && near(row.top - viewport.top, 30 * scale) &&
@@ -175,7 +252,43 @@ int main(void) {
         const viewport = at(10).getBoundingClientRect();
         const row = at(12).getBoundingClientRect();
         const scale = viewport.width / 100;
-        return Math.abs(row.top - viewport.top - 5 * scale) < 0.5 ? 1 : 0;
+        const container = window.nkAccessibilityContainer;
+        const changes = window.nkScrollChanges.takeRecords();
+        window.nkScrollChanges.disconnect();
+        if (!changes.length || changes.some(change => change.attributeName !== "style"))
+            return 0;
+        if (!container._nkLayout || container._nkLayout !== window.nkAccessibilityLayout ||
+            container._nkResizeObserver !== window.nkAccessibilityObserver)
+            return 0;
+        if (Math.abs(row.top - viewport.top - 5 * scale) >= 0.5)
+            return 0;
+        // The original listener must lay out nodes added after it was registered, at their latest bounds.
+        at(11).style.top = "0px";
+        window.dispatchEvent(new Event("scroll"));
+        return Math.abs(at(12).getBoundingClientRect().top - viewport.top - 5 * scale) < 0.5 ? 1 : 0;
+    }) == 1);
+    // clang-format on
+    // A second button starts with its own defaults. The same element can then switch
+    // between surface and parent coordinates and clear a previously set clip.
+    nk_accessibility_node row_patch = scroll[2];
+    row_patch.flags = NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY;
+    update.nodes = &row_patch;
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    assert(EM_ASM_INT({
+        const row = document.querySelector("[data-nativekit-accessibility-node='12']");
+        window.nkRowButton = row;
+        return row !== window.nkAccessibilityButton && row.getAttribute("aria-label") === "Row" &&
+               row.style.position === "fixed" && row.style.overflowX === "clip" ? 1 : 0;
+    }) == 1);
+    // clang-format on
+    row_patch.flags = NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS;
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    assert(EM_ASM_INT({
+        const row = window.nkRowButton;
+        return row.isConnected && row.style.position === "absolute" &&
+               row.style.overflowX === "visible" ? 1 : 0;
     }) == 1);
     // clang-format on
     const nk_accessibility_node_id scroll_removed = 10;
@@ -184,6 +297,56 @@ int main(void) {
     update.removed_nodes = &scroll_removed;
     update.removed_node_count = 1;
     assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+
+    // A replacement subtree gets fresh DOM identities. A retained sibling
+    // must keep its element and keyboard focus.
+    nk_accessibility_node batch[3];
+    batch[0] = make_node(20, 1, NK_ACCESSIBILITY_GROUP, 0, "Previous", NULL);
+    batch[0].states = NK_ACCESSIBILITY_BUSY;
+    batch[0].flags = NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY;
+    batch[0].position_in_set = 2;
+    batch[1] = make_node(21, 20, NK_ACCESSIBILITY_TEXT, 0, "Old", "Hello");
+    batch[1].states = 0;
+    batch[2] = make_node(22, 20, NK_ACCESSIBILITY_BUTTON, NK_ACCESSIBILITY_CAN_ACTIVATE, "Old", NULL);
+    update.nodes = batch;
+    update.node_count = 3;
+    update.removed_node_count = 0;
+    update.removed_nodes = NULL;
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    EM_ASM({
+        const at = id => document.querySelector("[data-nativekit-accessibility-node='" + id + "']");
+        window.nkOldGroup = at(20);
+        window.nkOldText = at(21);
+        window.nkOldButton = at(22);
+        at(2).focus();
+    });
+    // clang-format on
+    const nk_accessibility_node_id previous_group = 20;
+    update.removed_nodes = &previous_group;
+    update.removed_node_count = 1;
+    batch[0] = make_node(30, 1, NK_ACCESSIBILITY_GROUP, 0, NULL, NULL);
+    batch[0].states = 0;
+    batch[1] = make_node(31, 30, NK_ACCESSIBILITY_TEXT, 0, "New", NULL);
+    batch[1].states = 0;
+    batch[2] = make_node(32, 30, NK_ACCESSIBILITY_BUTTON, NK_ACCESSIBILITY_CAN_ACTIVATE, "New", NULL);
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    assert(EM_ASM_INT({
+        const at = id => document.querySelector("[data-nativekit-accessibility-node='" + id + "']");
+        const group = at(30);
+        const text = at(31);
+        return !at(20) && !at(21) && !at(22) &&
+               group !== window.nkOldGroup && text !== window.nkOldText &&
+               !group.hasAttribute("aria-label") && !group.hasAttribute("aria-busy") &&
+               !group.hasAttribute("aria-posinset") && group.style.overflowY === "visible" &&
+               group.childElementCount === 2 && text.parentElement === group &&
+               text.dataset.nativekitAccessibilityParent === "30" &&
+               text.getAttribute("aria-label") === "New" && !text.hasAttribute("aria-valuetext") &&
+               !text.textContent && !window.nkOldButton.isConnected && at(32) !== window.nkOldButton &&
+               at(2) === window.nkAccessibilityButton && document.activeElement === at(2) ? 1 : 0;
+    }) == 1);
+    // clang-format on
 #endif
 
 #ifdef __EMSCRIPTEN__
@@ -199,26 +362,34 @@ int main(void) {
 
     nk_event event = {0};
     event.struct_size = sizeof(event);
+    int focus_seen = 0;
     int action_seen = 0;
     while (nk_poll_event(&event) == NK_OK && event.kind != NK_EVENT_NONE) {
         if (event.kind == NK_EVENT_ACCESSIBILITY_ACTION) {
             const nk_accessibility_action_event *action =
                 (const nk_accessibility_action_event *)event.data;
             assert(action && action->node_id == 2);
-            assert(action->action == NK_ACCESSIBILITY_ACTION_ACTIVATE);
-            action_seen = 1;
+            if (action->action == NK_ACCESSIBILITY_ACTION_FOCUS) {
+                ++focus_seen;
+            } else {
+                assert(action->action == NK_ACCESSIBILITY_ACTION_ACTIVATE);
+                ++action_seen;
+            }
         }
         nk_event_release(&event);
         event.struct_size = sizeof(event);
     }
     nk_event_release(&event);
-    assert(action_seen);
+    assert(focus_seen == 1 && action_seen == 1);
 
 #ifdef __EMSCRIPTEN__
     EM_ASM({ document.documentElement.dataset.nativekitAccessibilityResult = "passed"; });
 #endif
 
     assert(nk_surface_accessibility_clear(surface) == NK_OK);
+#ifdef __EMSCRIPTEN__
+    assert(EM_ASM_INT({ return window.nkAccessibilityContainer.isConnected ? 0 : 1; }) == 1);
+#endif
     assert(nk_surface_destroy(shared_surface) == NK_OK);
     assert(nk_surface_destroy(surface) == NK_OK);
     assert(nk_window_destroy(second_window) == NK_OK);
