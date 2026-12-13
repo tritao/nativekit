@@ -1765,7 +1765,7 @@ NKGPU_API nkgpu_result nkgpu_bind_frame_target(const nk_surface_frame_target *fr
  * changes. A sealed batch may be submitted more than once.
  */
 NKGPU_API nkgpu_result nkgpu_batch_submit(nkgpu_renderer renderer, nkgpu_batch batch,
-                                          const nk_surface_frame_target *frame_target
+                                          const nk_surface_frame_target *NK_NULLABLE frame_target
 #ifdef __cplusplus
                                           = nullptr
 #endif
