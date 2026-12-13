@@ -1919,7 +1919,8 @@ EM_BOOL frame_loop(double, void *user_data) {
             surface->frame_callback(surface->handle, surface->framebuffer_width,
                                     surface->framebuffer_height, surface->frame_user_data);
     });
-    return surface->frame_callback ? EM_TRUE : EM_FALSE;
+    nk::web::wake_app();
+    return surface->frame_callback && surface->frame_requests.should_draw() ? EM_TRUE : EM_FALSE;
 }
 
 EM_BOOL cooperative_task_frame_loop(double, void *) {

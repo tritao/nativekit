@@ -12,6 +12,9 @@
 #include "core/trace.hpp"
 #include "core/task.hpp"
 #include "net/net_backend.hpp"
+#if defined(NK_BACKEND_WEB)
+#include "web/host.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -94,6 +97,8 @@ nk_result push_event(QueuedEvent event, bool &coalesced) noexcept {
         event_wake_condition.notify_all();
 #if defined(NK_BACKEND_GTK) || defined(NK_BACKEND_WINDOWS)
         nk::backend::wake_event_wait();
+#elif defined(NK_BACKEND_WEB)
+        nk::web::wake_app();
 #endif
     }
     return result;
@@ -135,6 +140,8 @@ void wake_events() noexcept {
     event_wake_condition.notify_all();
 #if defined(NK_BACKEND_GTK) || defined(NK_BACKEND_WINDOWS)
     nk::backend::wake_event_wait();
+#elif defined(NK_BACKEND_WEB)
+    nk::web::wake_app();
 #endif
 }
 

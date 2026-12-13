@@ -16,6 +16,9 @@
 
 namespace nk::web {
 
+// Wake a managed browser guest when native work becomes available.
+void wake_app() noexcept;
+
 struct CanvasSize {
     int32_t width = 0;
     int32_t height = 0;

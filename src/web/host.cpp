@@ -2355,6 +2355,14 @@ nk_web_host_resource_complete(uint32_t request, nk_result result, const void *da
 
 namespace nk::web {
 
+void wake_app() noexcept {
+    MAIN_THREAD_ASYNC_EM_ASM({
+        Module['haxeonWakeSupported'] = true;
+        if (typeof Module['haxeonWake'] === 'function')
+            Module['haxeonWake']();
+    }, 0);
+}
+
 const char *canvas_selector() noexcept {
     return NK_WEB_CANVAS_SELECTOR;
 }
