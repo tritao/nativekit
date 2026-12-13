@@ -152,6 +152,7 @@ struct GtkWindowResource final : nk::core::Resource {
     std::array<nk_input_action, NK_POINTER_BUTTON_LAST + 1> buttons{};
     double pointer_x = 0.0;
     double pointer_y = 0.0;
+    bool has_pointer = false;
     nk_cursor_mode cursor_mode = NK_CURSOR_MODE_NORMAL;
     std::shared_ptr<GtkCursorResource> cursor;
     GdkCursor *decoration_cursor = nullptr;
@@ -1788,7 +1789,8 @@ template <typename T> std::vector<std::byte> bytes_of(const T &value) {
 // Crossing events carry no coordinates in the public ABI. Follow re-entry or
 // native-operation completion with a position so client hover/cursor intent is
 // reconciled too, even when the user has stopped moving the mouse.
-void queue_pointer_position(const GtkWindowResource &resource) {
+void queue_pointer_position(GtkWindowResource &resource) {
+    resource.has_pointer = true;
     const nk_pointer_move_event payload{resource.pointer_x, resource.pointer_y};
     nk::core::QueuedEvent event;
     event.kind = NK_EVENT_POINTER_MOVE;
@@ -2079,6 +2081,7 @@ gboolean on_pointer_move(GtkWidget *widget, GdkEventMotion *motion, gpointer dat
         auto *resource = static_cast<GtkWindowResource *>(data);
         resource->pointer_x = motion->x;
         resource->pointer_y = motion->y;
+        resource->has_pointer = true;
         apply_pointer_cursor(*resource);
         const nk_pointer_move_event payload{motion->x, motion->y};
         nk::core::QueuedEvent event;
@@ -2126,6 +2129,7 @@ gboolean on_pointer_button(GtkWidget *widget, GdkEventButton *button_event, gpoi
         resource->buttons[button] = action;
         resource->pointer_x = button_event->x;
         resource->pointer_y = button_event->y;
+        resource->has_pointer = true;
         apply_pointer_cursor(*resource);
         const nk_pointer_button_event payload{
             button, action,          modifiers(static_cast<GdkModifierType>(button_event->state)),
@@ -2144,6 +2148,13 @@ gboolean on_pointer_scroll(GtkWidget *, GdkEventScroll *scroll, gpointer data) {
     nk::core::callback_boundary([&] {
         constexpr double logical_pixels_per_scroll_unit = 40.0;
         auto *resource = static_cast<GtkWindowResource *>(data);
+        if (!resource->has_pointer || resource->pointer_x != scroll->x ||
+            resource->pointer_y != scroll->y) {
+            resource->pointer_x = scroll->x;
+            resource->pointer_y = scroll->y;
+            apply_pointer_cursor(*resource);
+            queue_pointer_position(*resource);
+        }
         double x = 0.0;
         double y = 0.0;
         if (scroll->direction == GDK_SCROLL_SMOOTH)

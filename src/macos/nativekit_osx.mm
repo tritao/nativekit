@@ -210,6 +210,7 @@ struct MacWindowResource final : nk::core::Resource {
     std::array<nk_input_action, NK_POINTER_BUTTON_LAST + 1> pointer_buttons{};
     double pointer_x = 0.0;
     double pointer_y = 0.0;
+    bool has_pointer = false;
     bool hovered = false;
     nk_cursor_mode cursor_mode = NK_CURSOR_MODE_NORMAL;
     std::shared_ptr<MacCursorResource> cursor;
@@ -1957,6 +1958,7 @@ void emit_pointer_button(MacWindowResource &resource, nk_pointer_button button,
     if (button > NK_POINTER_BUTTON_LAST)
         return;
     resource.pointer_buttons[button] = action;
+    resource.has_pointer = true;
     const nk_pointer_button_event payload{
         button, action, modifiers, 0, resource.pointer_x, resource.pointer_y};
     queue_input_event(NK_EVENT_POINTER_BUTTON, resource.handle, bytes_of(payload));
@@ -2847,6 +2849,7 @@ void emit_window_state(MacWindowResource &resource) noexcept {
             resource->pointer_y = point.y;
             apply_pointer_cursor(*resource, point);
         }
+        resource->has_pointer = true;
         const nk_pointer_move_event payload{resource->pointer_x, resource->pointer_y};
         queue_input_event(NK_EVENT_POINTER_MOVE, resource->handle, bytes_of(payload));
     });
@@ -2973,8 +2976,16 @@ void emit_window_state(MacWindowResource &resource) noexcept {
         return;
     nk::core::callback_boundary([&] {
         const NSPoint point = local_pointer_position(self, event);
-        resource->pointer_x = point.x;
-        resource->pointer_y = point.y;
+        if (!resource->has_pointer || resource->pointer_x != point.x ||
+            resource->pointer_y != point.y) {
+            resource->pointer_x = point.x;
+            resource->pointer_y = point.y;
+            resource->has_pointer = true;
+            if (!resource->pointer_captured)
+                apply_pointer_cursor(*resource, point);
+            const nk_pointer_move_event move_payload{resource->pointer_x, resource->pointer_y};
+            queue_input_event(NK_EVENT_POINTER_MOVE, resource->handle, bytes_of(move_payload));
+        }
         const double scale = event.hasPreciseScrollingDeltas ? 1.0 : 40.0;
         const double x =
             (event.hasPreciseScrollingDeltas ? event.scrollingDeltaX : event.deltaX) * scale;

@@ -402,6 +402,7 @@ struct WinWindowResource final : nk::core::Resource {
     std::array<nk_input_action, NK_POINTER_BUTTON_LAST + 1> pointer_buttons{};
     double pointer_x = 0.0;
     double pointer_y = 0.0;
+    bool has_pointer = false;
     nk_cursor_mode cursor_mode = NK_CURSOR_MODE_NORMAL;
     std::shared_ptr<struct WinCursorResource> cursor;
     bool pointer_captured = false;
@@ -958,6 +959,7 @@ void update_pointer_position(WinWindowResource &resource, LPARAM coordinates) {
     const auto scale = dpi_scale(resource.window);
     resource.pointer_x = static_cast<double>(GET_X_LPARAM(coordinates)) / scale;
     resource.pointer_y = static_cast<double>(GET_Y_LPARAM(coordinates)) / scale;
+    resource.has_pointer = true;
 }
 
 void emit_pointer_button(WinWindowResource &resource, nk_pointer_button button,
@@ -1937,8 +1939,18 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
                 POINT position{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
                 ScreenToClient(window, &position);
                 const auto scale = dpi_scale(window);
-                resource->pointer_x = position.x / scale;
-                resource->pointer_y = position.y / scale;
+                const double x = position.x / scale;
+                const double y = position.y / scale;
+                if (!resource->has_pointer || resource->pointer_x != x ||
+                    resource->pointer_y != y) {
+                    resource->pointer_x = x;
+                    resource->pointer_y = y;
+                    resource->has_pointer = true;
+                    const nk_pointer_move_event move_payload{resource->pointer_x,
+                                                             resource->pointer_y};
+                    queue_input_event(NK_EVENT_POINTER_MOVE, resource->handle,
+                                      bytes_of(move_payload));
+                }
                 const double amount = static_cast<double>(GET_WHEEL_DELTA_WPARAM(wparam)) /
                                       static_cast<double>(WHEEL_DELTA) * 40.0;
                 const nk_pointer_scroll_event payload = message == WM_MOUSEWHEEL
