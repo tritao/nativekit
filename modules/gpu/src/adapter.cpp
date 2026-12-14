@@ -16,6 +16,14 @@
 #endif
 
 #include "sokol_gfx.h"
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/em_js.h>
+
+EM_JS(int, nkgpu_exclusive_webgl_canvas, (), {
+    const canvas = GLctx && GLctx.canvas;
+    return canvas && canvas.hasAttribute && canvas.hasAttribute("data-nativekit-exclusive-webgl") ? 1 : 0;
+});
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -197,6 +205,9 @@ template <class T, Kind K, size_t N, bool Expandable = false> struct Pool {
 };
 
 struct Renderer {
+#if defined(__EMSCRIPTEN__)
+    bool exclusive_webgl = false;
+#endif
     nk_surface surface = 0;
     const nk_sokol_api *api = nullptr;
     nk_graphics_api graphics_api = 0;
@@ -711,6 +722,25 @@ static void release_frame_timing(Renderer &renderer, bool backend_available) {
     renderer.timing_pending_count = 0;
 }
 
+static void reset_frame_state(Renderer &renderer) {
+#if defined(__EMSCRIPTEN__)
+    // Sokol already tracks the GL state it changes. Only reuse it across frames when
+    // this canvas explicitly excludes other GL users and the runtime has one renderer.
+    bool exclusive = nkgpu_exclusive_webgl_canvas() != 0;
+    for (const auto &slot : renderer_pool.slots) {
+        if (slot.active && &slot.value != &renderer) {
+            exclusive = false;
+            break;
+        }
+    }
+    const bool reuse = exclusive && renderer.exclusive_webgl;
+    renderer.exclusive_webgl = exclusive;
+    if (reuse)
+        return;
+#endif
+    renderer.api->gfx->reset_state_cache();
+}
+
 static nkgpu_result begin_frame_with_target(Handle handle, const nk_surface_frame_target &target) {
     auto *slot = renderer_pool.get(handle);
     if (!slot)
@@ -740,7 +770,7 @@ static nkgpu_result begin_frame_with_target(Handle handle, const nk_surface_fram
     const nkgpu_result activated = activate_renderer(handle, &target);
     if (activated != NKGPU_OK)
         return activated;
-    slot->value.api->gfx->reset_state_cache();
+    reset_frame_state(slot->value);
     slot->value.frame_target = target;
     slot->value.has_frame_target = true;
     if (!slot->value.native_context && target.native_context)
@@ -861,7 +891,6 @@ static nkgpu_result prepare_resource_destroy(Handle handle, bool &backend_availa
 #define sg_query_sampler_state(...) (runtime_gfx()->query_sampler_state(__VA_ARGS__))
 #define sg_query_shader_state(...) (runtime_gfx()->query_shader_state(__VA_ARGS__))
 #define sg_query_view_state(...) (runtime_gfx()->query_view_state(__VA_ARGS__))
-#define sg_reset_state_cache(...) (runtime_gfx()->reset_state_cache(__VA_ARGS__))
 #define sg_update_buffer(...) (selected_api->update_buffer(__VA_ARGS__))
 
 static const nk_sokol_api *api_for_graphics_api(nk_graphics_api api,
@@ -1837,6 +1866,12 @@ static nkgpu_result create_renderer_from_target(nk_surface surface,
         nk_graphics_device_release(target.device);
         return fail(NKGPU_ERROR_UNKNOWN, "renderer pool full");
     }
+#if defined(__EMSCRIPTEN__)
+    // Another renderer can change the runtime cache even if it is destroyed before our next frame.
+    for (auto &slot : renderer_pool.slots)
+        if (slot.active)
+            slot.value.exclusive_webgl = false;
+#endif
     selected_renderer = h;
     selected_api = api;
     *out = h;
@@ -3495,7 +3530,7 @@ nkgpu_result nkgpu_frame_begin(nkgpu_renderer h) {
     const nkgpu_result activated = activate_renderer(h);
     if (activated != NKGPU_OK)
         return activated;
-    sg_reset_state_cache();
+    reset_frame_state(s->value);
     s->value.state = RendererState::FrameActive;
     s->value.has_frame_target = false;
     s->value.frame_target = {};
@@ -4232,6 +4267,26 @@ nkgpu_result nkgpu_image_update(nkgpu_renderer r, nkgpu_image h, uint32_t x, uin
     const nkgpu_result activated = activate_renderer(r);
     if (activated != NKGPU_OK)
         return activated;
+    if (selected_api->update_image_region &&
+        selected_api->update_image_region(image->value.object, x, y, width, height, pixels,
+                                          row_pitch)) {
+        /* The backend updated the subrect in place; patch the CPU shadow in place so any later
+           full-image fallback or inspection stays consistent. */
+        const size_t full_size = static_cast<size_t>(image->value.width) * image->value.height *
+                                 bytes_per_pixel;
+        if (image->value.pixels.size() >= full_size) {
+            for (uint32_t row = 0; row < height; ++row) {
+                const auto *source = pixels + static_cast<size_t>(row) * row_pitch;
+                auto *destination =
+                    image->value.pixels.data() +
+                    (static_cast<size_t>(y + row) * image->value.width + x) * bytes_per_pixel;
+                memcpy(destination, source, static_cast<size_t>(width) * bytes_per_pixel);
+            }
+        }
+        renderer_pool.get(r)->value.upload_bytes +=
+            static_cast<uint64_t>(width) * height * bytes_per_pixel;
+        return NKGPU_OK;
+    }
     std::vector<uint8_t> next_pixels;
     next_pixels = image->value.pixels;
     for (uint32_t row = 0; row < height; ++row) {

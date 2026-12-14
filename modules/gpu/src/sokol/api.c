@@ -13,6 +13,7 @@ const nk_sokol_api *nk_sokol_get_api(void) {
         api.query_max_samples = nk_sokol_query_max_samples;
         api.update_buffer = sg_update_buffer;
         api.update_buffer_range = nk_sokol_update_buffer_range;
+        api.update_image_region = nk_sokol_update_image_region;
         api.apply_viewport = sg_apply_viewport;
         api.dispatch = sg_dispatch;
         api.transfer = nk_sokol_transfer_get_api();

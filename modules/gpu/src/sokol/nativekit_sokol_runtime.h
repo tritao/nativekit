@@ -14,6 +14,8 @@
 #define nk_sokol_query_max_samples NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, query_max_samples)
 #define nk_sokol_update_buffer_range                                                               \
     NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, update_buffer_range)
+#define nk_sokol_update_image_region                                                               \
+    NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, update_image_region)
 #define nk_sokol_external_image_create                                                             \
     NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, external_image_create)
 #define nk_sokol_external_image_release                                                            \
@@ -49,6 +51,12 @@ int nk_sokol_query_max_samples(void);
  * having written nothing, when the backend can only replace the whole buffer; the caller then uses
  * sg_update_buffer with complete contents. */
 int nk_sokol_update_buffer_range(sg_buffer buffer, size_t offset, const sg_range *data);
+
+/* Updates a 2D subregion of an existing single-mip, single-layer, non-MSAA image in place.
+ * Returns 1 if the backend updated the texture directly, or 0 (having written nothing) when
+ * the backend or image shape requires recreating the image with complete contents. */
+int nk_sokol_update_image_region(sg_image image, uint32_t x, uint32_t y, uint32_t width,
+                                 uint32_t height, const void *pixels, uint32_t row_pitch);
 
 /* The most recent panic/error message Sokol's installed logger captured
  * (e.g. "buffer pool exhausted"), or NULL if none is pending. Valid only

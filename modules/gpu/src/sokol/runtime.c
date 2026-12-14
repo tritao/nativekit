@@ -1560,6 +1560,113 @@ int nk_sokol_update_buffer_range(sg_buffer buffer, size_t offset, const sg_range
 #endif
 }
 
+int nk_sokol_update_image_region(sg_image image, uint32_t x, uint32_t y, uint32_t width,
+                                 uint32_t height, const void *pixels, uint32_t row_pitch) {
+#if defined(_SOKOL_ANY_GL)
+    _sg_image_t *img = _sg_lookup_image(image.id);
+    if (!img || img->slot.state != SG_RESOURCESTATE_VALID || !pixels || !width || !height ||
+        img->cmn.type != SG_IMAGETYPE_2D || img->cmn.num_mipmaps != 1 ||
+        img->cmn.num_slices != 1 || img->cmn.sample_count != 1 || img->cmn.width <= 0 ||
+        img->cmn.height <= 0 || x > (uint32_t)img->cmn.width || y > (uint32_t)img->cmn.height ||
+        width > (uint32_t)img->cmn.width - x || height > (uint32_t)img->cmn.height - y)
+        return 0;
+    if (img->cmn.active_slot < 0 || img->cmn.active_slot >= img->cmn.num_slots ||
+        img->cmn.active_slot >= SG_NUM_INFLIGHT_FRAMES || img->gl.target != GL_TEXTURE_2D)
+        return 0;
+    const GLuint gl_tex = img->gl.tex[img->cmn.active_slot];
+    if (!gl_tex)
+        return 0;
+
+    GLenum gl_format = 0;
+    GLenum gl_type = 0;
+    uint32_t bytes_per_pixel = 0;
+    switch (img->cmn.pixel_format) {
+    case SG_PIXELFORMAT_R8:
+        gl_format = GL_RED;
+        gl_type = GL_UNSIGNED_BYTE;
+        bytes_per_pixel = 1;
+        break;
+    case SG_PIXELFORMAT_RG8:
+        gl_format = GL_RG;
+        gl_type = GL_UNSIGNED_BYTE;
+        bytes_per_pixel = 2;
+        break;
+    case SG_PIXELFORMAT_RGBA8:
+        gl_format = GL_RGBA;
+        gl_type = GL_UNSIGNED_BYTE;
+        bytes_per_pixel = 4;
+        break;
+    case SG_PIXELFORMAT_R16F:
+        gl_format = GL_RED;
+        gl_type = GL_HALF_FLOAT;
+        bytes_per_pixel = 2;
+        break;
+    case SG_PIXELFORMAT_RG16F:
+        gl_format = GL_RG;
+        gl_type = GL_HALF_FLOAT;
+        bytes_per_pixel = 4;
+        break;
+    case SG_PIXELFORMAT_RGBA16F:
+        gl_format = GL_RGBA;
+        gl_type = GL_HALF_FLOAT;
+        bytes_per_pixel = 8;
+        break;
+    case SG_PIXELFORMAT_R32F:
+        gl_format = GL_RED;
+        gl_type = GL_FLOAT;
+        bytes_per_pixel = 4;
+        break;
+    case SG_PIXELFORMAT_RGBA32F:
+        gl_format = GL_RGBA;
+        gl_type = GL_FLOAT;
+        bytes_per_pixel = 16;
+        break;
+    default:
+        return 0;
+    }
+
+    if ((uint64_t)row_pitch < (uint64_t)width * bytes_per_pixel ||
+        (row_pitch % bytes_per_pixel) != 0)
+        return 0;
+    const uint32_t row_length_pixels = row_pitch / bytes_per_pixel;
+    if (row_length_pixels > (uint32_t)INT32_MAX)
+        return 0;
+
+    /* GL/WebGL2 orders glTexSubImage2D after previously submitted draws using this texture, so
+       updating the active texture in place avoids reallocating storage on every dirty glyph rect. */
+    GLint prev_unpack_alignment = 1;
+    GLint prev_unpack_buffer = 0;
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_unpack_alignment);
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prev_unpack_buffer);
+    if (prev_unpack_buffer != 0)
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+
+    _sg_gl_cache_store_texture_sampler_binding(0);
+    _sg_gl_cache_bind_texture_sampler(0, img->gl.target, gl_tex, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH,
+                  row_length_pixels == width ? 0 : (GLint)row_length_pixels);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, (GLint)x, (GLint)y, (GLsizei)width, (GLsizei)height,
+                    gl_format, gl_type, pixels);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, prev_unpack_alignment);
+    _sg_gl_cache_restore_texture_sampler_binding(0);
+
+    if (prev_unpack_buffer != 0)
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)prev_unpack_buffer);
+    return 1;
+#else
+    (void)image;
+    (void)x;
+    (void)y;
+    (void)width;
+    (void)height;
+    (void)pixels;
+    (void)row_pitch;
+    return 0;
+#endif
+}
+
 uint32_t nk_sokol_external_image_create(sg_image image, sg_view view, int32_t width,
                                         int32_t height) {
     if (!runtime_references || !sg_isvalid() || !image.id || !view.id || width <= 0 ||
