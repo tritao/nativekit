@@ -18,6 +18,9 @@ target_include_directories(nativekit_gpu
         "${CMAKE_CURRENT_SOURCE_DIR}/src/sokol"
         ${NK_SOKOL_GRAPHICS_INCLUDE_DIRS})
 target_compile_definitions(nativekit_gpu PRIVATE ${NK_SOKOL_COMPILE_DEFINITION})
+if(EMSCRIPTEN)
+    target_compile_options(nativekit_gpu PRIVATE $<$<CONFIG:Release>:-Os>)
+endif()
 target_link_libraries(nativekit_gpu PUBLIC NativeKit::nativekit)
 if(NK_BUILD_GPU_BACKEND_MATRIX)
     function(nk_add_gpu_sokol_backend_objects target backend symbol_prefix graphics_include_dirs)

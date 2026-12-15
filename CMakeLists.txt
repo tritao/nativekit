@@ -213,6 +213,7 @@ if(NOT NK_BUILD_SHARED OR EMSCRIPTEN)
 endif()
 
 if(EMSCRIPTEN)
+    target_compile_options(nativekit PRIVATE $<$<CONFIG:Release>:-Os>)
     set(NK_WEB_CANVAS_SELECTOR "#canvas" CACHE STRING
         "CSS selector for the canvas used by NativeKit's browser backend")
     configure_file(src/web/config.h.in
