@@ -207,6 +207,7 @@ template <class T, Kind K, size_t N, bool Expandable = false> struct Pool {
 struct Renderer {
 #if defined(__EMSCRIPTEN__)
     bool exclusive_webgl = false;
+    int8_t exclusive_webgl_attr = -1;
 #endif
     nk_surface surface = 0;
     const nk_sokol_api *api = nullptr;
@@ -726,7 +727,9 @@ static void reset_frame_state(Renderer &renderer) {
 #if defined(__EMSCRIPTEN__)
     // Sokol already tracks the GL state it changes. Only reuse it across frames when
     // this canvas explicitly excludes other GL users and the runtime has one renderer.
-    bool exclusive = nkgpu_exclusive_webgl_canvas() != 0;
+    if (renderer.exclusive_webgl_attr < 0)
+        renderer.exclusive_webgl_attr = nkgpu_exclusive_webgl_canvas() != 0 ? 1 : 0;
+    bool exclusive = renderer.exclusive_webgl_attr != 0;
     for (const auto &slot : renderer_pool.slots) {
         if (slot.active && &slot.value != &renderer) {
             exclusive = false;
@@ -5219,8 +5222,12 @@ nkgpu_result nkgpu_submit_commands(nkgpu_renderer r, const uint8_t *commands, ui
     const nkgpu_result pass = require_active_pass(r);
     if (pass != NKGPU_OK)
         return pass;
+    if (!renderer)
+        return fail(NKGPU_ERROR_INVALID_HANDLE, "stale renderer");
     if (!commands || !size)
         return fail(NKGPU_ERROR_INVALID_ARGUMENT, "empty command stream");
+    Renderer &rs = renderer->value;
+    bool bindings_dirty = true;
     uint32_t offset = 0;
     while (offset < size) {
         if (size - offset < 8)
@@ -5229,8 +5236,157 @@ nkgpu_result nkgpu_submit_commands(nkgpu_renderer r, const uint8_t *commands, ui
         const uint32_t record_size = read_u32(commands + offset + 4);
         if (record_size < 8 || record_size > size - offset)
             return fail(NKGPU_ERROR_INVALID_ARGUMENT, "invalid command size at %u", offset);
-        const nkgpu_result result =
-            submit_command(r, opcode, commands + offset + 8, record_size - 8);
+        const uint8_t *payload = commands + offset + 8;
+        const uint32_t payload_size = record_size - 8;
+        nkgpu_result result = NKGPU_OK;
+        switch (opcode) {
+        case NKGPU_COMMAND_APPLY_PIPELINE: {
+            if (payload_size != 4) {
+                result = NKGPU_ERROR_INVALID_ARGUMENT;
+                break;
+            }
+            auto *p = pipeline_pool.get(nkgpu_pipeline{read_u32(payload)});
+            if (!p || p->value.owner != r) {
+                result = NKGPU_ERROR_INVALID_HANDLE;
+                break;
+            }
+            if (p->value.desc.compute != rs.compute_pass) {
+                result = NKGPU_ERROR_INVALID_ARGUMENT;
+                break;
+            }
+            if (!p->value.desc.compute) {
+                if (p->value.desc.color_count != static_cast<int>(rs.pass_color_count) ||
+                    p->value.desc.sample_count != static_cast<int>(rs.pass_sample_count) ||
+                    p->value.desc.depth.pixel_format != rs.pass_depth_format) {
+                    result = NKGPU_ERROR_INVALID_ARGUMENT;
+                    break;
+                }
+                for (int index = 0; index < p->value.desc.color_count; ++index) {
+                    if (p->value.desc.colors[index].pixel_format != rs.pass_color_formats[index]) {
+                        result = NKGPU_ERROR_INVALID_ARGUMENT;
+                        break;
+                    }
+                }
+                if (result != NKGPU_OK)
+                    break;
+            }
+            if (p->value.desc.index_type == _SG_INDEXTYPE_DEFAULT ||
+                p->value.desc.index_type == SG_INDEXTYPE_NONE) {
+                rs.bindings.index_buffer = {};
+                rs.bindings.index_buffer_offset = 0;
+            }
+            sg_apply_pipeline(p->value.object);
+            bindings_dirty = true;
+            break;
+        }
+        case NKGPU_COMMAND_APPLY_VERTEX_BUFFER: {
+            if (payload_size != 12) {
+                result = NKGPU_ERROR_INVALID_ARGUMENT;
+                break;
+            }
+            const uint32_t slot = read_u32(payload);
+            auto *b = buffer_pool.get(nkgpu_buffer{read_u32(payload + 4)});
+            if (!b || b->value.owner != r || slot >= SG_MAX_VERTEXBUFFER_BINDSLOTS) {
+                result = NKGPU_ERROR_INVALID_HANDLE;
+                break;
+            }
+            const int vb_offset = static_cast<int>(read_u32(payload + 8));
+            if (rs.bindings.vertex_buffers[slot].id != b->value.object.id ||
+                rs.bindings.vertex_buffer_offsets[slot] != vb_offset) {
+                rs.bindings.vertex_buffers[slot] = b->value.object;
+                rs.bindings.vertex_buffer_offsets[slot] = vb_offset;
+                bindings_dirty = true;
+            }
+            break;
+        }
+        case NKGPU_COMMAND_APPLY_INDEX_BUFFER: {
+            if (payload_size != 8) {
+                result = NKGPU_ERROR_INVALID_ARGUMENT;
+                break;
+            }
+            auto *b = buffer_pool.get(nkgpu_buffer{read_u32(payload)});
+            if (!b || b->value.owner != r) {
+                result = NKGPU_ERROR_INVALID_HANDLE;
+                break;
+            }
+            const int ib_offset = static_cast<int>(read_u32(payload + 4));
+            if (rs.bindings.index_buffer.id != b->value.object.id ||
+                rs.bindings.index_buffer_offset != ib_offset) {
+                rs.bindings.index_buffer = b->value.object;
+                rs.bindings.index_buffer_offset = ib_offset;
+                bindings_dirty = true;
+            }
+            break;
+        }
+        case NKGPU_COMMAND_APPLY_IMAGE: {
+            if (payload_size != 8) {
+                result = NKGPU_ERROR_INVALID_ARGUMENT;
+                break;
+            }
+            const uint32_t slot = read_u32(payload);
+            auto *image = image_pool.get(nkgpu_image{read_u32(payload + 4)});
+            if (!image || image->value.owner != r || slot >= SG_MAX_VIEW_BINDSLOTS ||
+                !image->value.view.id || !(image->value.usage & NKGPU_IMAGE_SAMPLED)) {
+                result = NKGPU_ERROR_INVALID_HANDLE;
+                break;
+            }
+            if (rs.bindings.views[slot].id != image->value.view.id) {
+                rs.bindings.views[slot] = image->value.view;
+                bindings_dirty = true;
+            }
+            break;
+        }
+        case NKGPU_COMMAND_APPLY_SAMPLER: {
+            if (payload_size != 8) {
+                result = NKGPU_ERROR_INVALID_ARGUMENT;
+                break;
+            }
+            const uint32_t slot = read_u32(payload);
+            auto *sampler = sampler_pool.get(nkgpu_sampler{read_u32(payload + 4)});
+            if (!sampler || sampler->value.owner != r || slot >= SG_MAX_SAMPLER_BINDSLOTS) {
+                result = NKGPU_ERROR_INVALID_HANDLE;
+                break;
+            }
+            if (rs.bindings.samplers[slot].id != sampler->value.object.id) {
+                rs.bindings.samplers[slot] = sampler->value.object;
+                bindings_dirty = true;
+            }
+            break;
+        }
+        case NKGPU_COMMAND_APPLY_UNIFORMS: {
+            if (payload_size < 8 || payload_size - 8 != read_u32(payload + 4)) {
+                result = NKGPU_ERROR_INVALID_ARGUMENT;
+                break;
+            }
+            sg_range range{payload + 8, payload_size - 8};
+            sg_apply_uniforms(read_u32(payload), &range);
+            break;
+        }
+        case NKGPU_COMMAND_DRAW: {
+            if (payload_size != 12) {
+                result = NKGPU_ERROR_INVALID_ARGUMENT;
+                break;
+            }
+            const uint32_t base = read_u32(payload);
+            const uint32_t count = read_u32(payload + 4);
+            const uint32_t instances = read_u32(payload + 8);
+            if (rs.compute_pass || !count || !instances) {
+                result = NKGPU_ERROR_WRONG_STATE;
+                break;
+            }
+            if (bindings_dirty) {
+                sg_apply_bindings(&rs.bindings);
+                bindings_dirty = false;
+            }
+            sg_draw(static_cast<int>(base), static_cast<int>(count), static_cast<int>(instances));
+            ++rs.draw_calls;
+            break;
+        }
+        default:
+            result = submit_command(r, opcode, payload, payload_size);
+            bindings_dirty = true;
+            break;
+        }
         if (result != NKGPU_OK)
             return fail(result, "invalid command %u at %u", opcode, offset);
         offset += record_size;

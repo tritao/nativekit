@@ -1622,6 +1622,28 @@ EM_JS(int, nk_web_close_notification, (double request), {
     return 1;
 });
 
+EM_JS(int, nk_web_init_gamepad_listeners, (int *active_flag), {
+    if (typeof navigator === "undefined" || typeof navigator.getGamepads !== "function")
+        return 0;
+    const countConnected = () => {
+        const pads = navigator.getGamepads() || [];
+        for (let i = 0; i < pads.length; ++i) {
+            if (pads[i]) return 1;
+        }
+        return 0;
+    };
+    const update = () => {
+        HEAP32[active_flag >> 2] = countConnected();
+    };
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("gamepadconnected", () => { HEAP32[active_flag >> 2] = 1; });
+        window.addEventListener("gamepaddisconnected", update);
+    }
+    const initial = countConnected();
+    HEAP32[active_flag >> 2] = initial;
+    return initial;
+});
+
 EM_JS(int, nk_web_poll_gamepads, (), {
     if (!navigator.getGamepads)
         return 0;
@@ -2744,6 +2766,11 @@ bool close_notification(nk_request_id request) noexcept {
 }
 
 bool poll_gamepads() noexcept {
+    static int g_web_gamepads_active = -1;
+    if (g_web_gamepads_active < 0)
+        nk_web_init_gamepad_listeners(&g_web_gamepads_active);
+    if (g_web_gamepads_active <= 0)
+        return false;
     return nk_web_poll_gamepads() != 0;
 }
 
