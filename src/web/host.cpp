@@ -101,19 +101,6 @@ uint32_t modifiers(const EmscriptenMouseEvent &event) {
     return result;
 }
 
-uint32_t modifiers(const EmscriptenWheelEvent &event) {
-    uint32_t result = 0;
-    if (event.mouse.shiftKey)
-        result |= 1u << 0;
-    if (event.mouse.ctrlKey)
-        result |= 1u << 1;
-    if (event.mouse.altKey)
-        result |= 1u << 2;
-    if (event.mouse.metaKey)
-        result |= 1u << 3;
-    return result;
-}
-
 uint32_t modifiers(const EmscriptenTouchEvent &event) {
     uint32_t result = 0;
     if (event.shiftKey)
@@ -187,28 +174,6 @@ EM_BOOL mouse_callback(int event_type, const EmscriptenMouseEvent *event, void *
     // Let the browser focus the canvas on press, before the queued pointer
     // event has been routed to a widget.
     return event_type != EMSCRIPTEN_EVENT_MOUSEDOWN;
-}
-
-EM_BOOL wheel_callback(int, const EmscriptenWheelEvent *event, void *user_data) {
-    auto *state = state_from_user_data(user_data);
-    if (!state || !event || !state->callbacks.pointer)
-        return EM_FALSE;
-    nk::web::PointerEvent pointer{};
-    pointer.type = nk::web::PointerEventType::wheel;
-    pointer.modifiers = modifiers(*event);
-    pointer.x = event->mouse.targetX;
-    pointer.y = event->mouse.targetY;
-    pointer.wheel_x = event->deltaX;
-    pointer.wheel_y = event->deltaY;
-    if (event->deltaMode == 1) {
-        pointer.wheel_x *= 16.0;
-        pointer.wheel_y *= 16.0;
-    } else if (event->deltaMode == 2) {
-        pointer.wheel_x *= 100.0;
-        pointer.wheel_y *= 100.0;
-    }
-    state->callbacks.pointer(pointer, state->user_data);
-    return EM_TRUE;
 }
 
 EM_BOOL touch_callback(int event_type, const EmscriptenTouchEvent *event, void *user_data) {
@@ -2424,6 +2389,76 @@ extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_host_resource_drop(uint32_t route, f
     state->callbacks.drop(event, state->user_data);
 }
 
+extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_host_wheel(uint32_t route, double x, double y,
+                                                       double dx, double dy, int delta_mode,
+                                                       uint32_t mods) {
+    auto *state = state_for_route(route);
+    if (!state || !state->callbacks.pointer)
+        return;
+    nk::web::PointerEvent pointer{};
+    pointer.type = nk::web::PointerEventType::wheel;
+    pointer.modifiers = mods;
+    pointer.x = x;
+    pointer.y = y;
+    pointer.wheel_x = dx;
+    pointer.wheel_y = dy;
+    if (delta_mode == 1) {
+        pointer.wheel_x *= 16.0;
+        pointer.wheel_y *= 16.0;
+    } else if (delta_mode == 2) {
+        pointer.wheel_x *= 100.0;
+        pointer.wheel_y *= 100.0;
+    }
+    state->callbacks.pointer(pointer, state->user_data);
+}
+
+EM_JS(void, nk_web_install_wheel_handler, (const char *selector_ptr, int route), {
+    if (typeof document === "undefined")
+        return;
+    const selector = UTF8ToString(selector_ptr);
+    const canvas = document.querySelector(selector);
+    if (!canvas)
+        return;
+    if (canvas._nkWheelCleanup)
+        canvas._nkWheelCleanup();
+    let cachedRect = null;
+    const invalidate = () => { cachedRect = null; };
+    const onWheel = (event) => {
+        const rect = cachedRect || (cachedRect = canvas.getBoundingClientRect());
+        const mods = (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) |
+                     (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0);
+        if (typeof _nk_web_host_wheel === "function")
+            _nk_web_host_wheel(route, event.clientX - rect.left, event.clientY - rect.top,
+                               event.deltaX, event.deltaY, event.deltaMode | 0, mods);
+        event.preventDefault();
+    };
+    canvas.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    window.addEventListener("resize", invalidate);
+    window.addEventListener("scroll", invalidate, true);
+    let ro = null;
+    if (typeof ResizeObserver !== "undefined") {
+        ro = new ResizeObserver(invalidate);
+        ro.observe(canvas);
+    }
+    canvas._nkWheelCleanup = () => {
+        canvas.removeEventListener("wheel", onWheel, { capture: true });
+        window.removeEventListener("resize", invalidate);
+        window.removeEventListener("scroll", invalidate, true);
+        if (ro) ro.disconnect();
+        cachedRect = null;
+        canvas._nkWheelCleanup = null;
+    };
+});
+
+EM_JS(void, nk_web_remove_wheel_handler, (const char *selector_ptr), {
+    if (typeof document === "undefined")
+        return;
+    const selector = UTF8ToString(selector_ptr);
+    const canvas = document.querySelector(selector);
+    if (canvas && canvas._nkWheelCleanup)
+        canvas._nkWheelCleanup();
+});
+
 extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_host_canvas_resize(uint32_t route) {
     auto *state = state_for_route(route);
     if (!state)
@@ -3030,7 +3065,7 @@ bool install_callbacks(const char *selector, uint32_t route, const HostCallbacks
     emscripten_set_mousemove_callback(selector, state_ptr, EM_TRUE, mouse_callback);
     emscripten_set_mouseenter_callback(selector, state_ptr, EM_TRUE, mouse_callback);
     emscripten_set_mouseleave_callback(selector, state_ptr, EM_TRUE, mouse_callback);
-    emscripten_set_wheel_callback(selector, state_ptr, EM_TRUE, wheel_callback);
+    nk_web_install_wheel_handler(selector, static_cast<int>(route));
     emscripten_set_touchstart_callback(selector, state_ptr, EM_TRUE, touch_callback);
     emscripten_set_touchend_callback(selector, state_ptr, EM_TRUE, touch_callback);
     emscripten_set_touchmove_callback(selector, state_ptr, EM_TRUE, touch_callback);
@@ -3073,7 +3108,7 @@ void remove_callbacks(const char *selector, uint32_t route) noexcept {
     emscripten_set_mousemove_callback(target, state, EM_TRUE, nullptr);
     emscripten_set_mouseenter_callback(target, state, EM_TRUE, nullptr);
     emscripten_set_mouseleave_callback(target, state, EM_TRUE, nullptr);
-    emscripten_set_wheel_callback(target, state, EM_TRUE, nullptr);
+    nk_web_remove_wheel_handler(target);
     emscripten_set_touchstart_callback(target, state, EM_TRUE, nullptr);
     emscripten_set_touchend_callback(target, state, EM_TRUE, nullptr);
     emscripten_set_touchmove_callback(target, state, EM_TRUE, nullptr);
