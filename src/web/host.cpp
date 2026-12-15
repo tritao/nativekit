@@ -2552,14 +2552,26 @@ nk_web_host_resource_complete(uint32_t request, nk_result result, const void *da
     nk::core::push_event(std::move(event));
 }
 
+#if !defined(__EMSCRIPTEN_PTHREADS__)
+EM_JS(void, nk_web_wake_app, (), {
+    Module['haxeonWakeSupported'] = true;
+    if (typeof Module['haxeonWake'] === 'function')
+        Module['haxeonWake']();
+});
+#endif
+
 namespace nk::web {
 
 void wake_app() noexcept {
+#if defined(__EMSCRIPTEN_PTHREADS__)
     MAIN_THREAD_ASYNC_EM_ASM({
         Module['haxeonWakeSupported'] = true;
         if (typeof Module['haxeonWake'] === 'function')
             Module['haxeonWake']();
     }, 0);
+#else
+    nk_web_wake_app();
+#endif
 }
 
 const char *canvas_selector() noexcept {
