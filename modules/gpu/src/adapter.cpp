@@ -881,6 +881,7 @@ static nkgpu_result prepare_resource_destroy(Handle handle, bool &backend_availa
 #define sg_destroy_view(...) (runtime_gfx()->destroy_view(__VA_ARGS__))
 #define sg_dispatch(...) (selected_api->dispatch(__VA_ARGS__))
 #define sg_draw(...) (runtime_gfx()->draw(__VA_ARGS__))
+#define sg_draw_ex(...) (selected_api->draw_ex(__VA_ARGS__))
 #define sg_end_pass(...) (runtime_gfx()->end_pass(__VA_ARGS__))
 #define sg_make_buffer(...) (runtime_gfx()->make_buffer(__VA_ARGS__))
 #define sg_make_image(...) (runtime_gfx()->make_image(__VA_ARGS__))
@@ -5081,6 +5082,29 @@ nkgpu_result nkgpu_draw(nkgpu_renderer r, uint32_t base, uint32_t count, uint32_
     ++rs->value.draw_calls;
     return NKGPU_OK;
 }
+nkgpu_result nkgpu_draw_ex(nkgpu_renderer r, uint32_t base, uint32_t count, uint32_t instances,
+                           uint32_t base_vertex, uint32_t base_instance) {
+    auto *rs = renderer_pool.get(r);
+    const nkgpu_result pass = require_active_pass(r);
+    if (pass != NKGPU_OK)
+        return pass;
+    if (!rs || rs->value.compute_pass || !count || !instances)
+        return fail(NKGPU_ERROR_WRONG_STATE, "invalid draw/frame");
+    sg_apply_bindings(&rs->value.bindings);
+    sg_draw_ex((int)base, (int)count, (int)instances, (int)base_vertex, (int)base_instance);
+    ++rs->value.draw_calls;
+    return NKGPU_OK;
+}
+uint32_t nkgpu_supports_base_instance(nkgpu_renderer r) {
+    auto *slot = renderer_pool.get(r);
+    if (!slot || slot->value.state == RendererState::Lost)
+        return 0;
+    if (activate_renderer(r) != NKGPU_OK)
+        return 0;
+    return selected_api && selected_api->draw_ex && selected_api->query_features().draw_base_instance
+               ? 1u
+               : 0u;
+}
 nkgpu_result nkgpu_dispatch(nkgpu_renderer r, uint32_t x, uint32_t y, uint32_t z) {
     auto *rs = renderer_pool.get(r);
     const nkgpu_result pass = require_active_pass(r);
@@ -5142,6 +5166,11 @@ static nkgpu_result submit_command(nkgpu_renderer r, uint32_t opcode, const uint
         return size == 12
                    ? nkgpu_draw(r, read_u32(payload), read_u32(payload + 4), read_u32(payload + 8))
                    : NKGPU_ERROR_INVALID_ARGUMENT;
+    case NKGPU_COMMAND_DRAW_EX:
+        return size == 20 ? nkgpu_draw_ex(r, read_u32(payload), read_u32(payload + 4),
+                                          read_u32(payload + 8), read_u32(payload + 12),
+                                          read_u32(payload + 16))
+                          : NKGPU_ERROR_INVALID_ARGUMENT;
     case NKGPU_COMMAND_DISPATCH:
         return size == 12 ? nkgpu_dispatch(r, read_u32(payload), read_u32(payload + 4),
                                            read_u32(payload + 8))
@@ -5382,6 +5411,29 @@ nkgpu_result nkgpu_submit_commands(nkgpu_renderer r, const uint8_t *commands, ui
             ++rs.draw_calls;
             break;
         }
+        case NKGPU_COMMAND_DRAW_EX: {
+            if (payload_size != 20) {
+                result = NKGPU_ERROR_INVALID_ARGUMENT;
+                break;
+            }
+            const uint32_t base = read_u32(payload);
+            const uint32_t count = read_u32(payload + 4);
+            const uint32_t instances = read_u32(payload + 8);
+            const uint32_t base_vertex = read_u32(payload + 12);
+            const uint32_t base_instance = read_u32(payload + 16);
+            if (rs.compute_pass || !count || !instances) {
+                result = NKGPU_ERROR_WRONG_STATE;
+                break;
+            }
+            if (bindings_dirty) {
+                sg_apply_bindings(&rs.bindings);
+                bindings_dirty = false;
+            }
+            sg_draw_ex(static_cast<int>(base), static_cast<int>(count), static_cast<int>(instances),
+                       static_cast<int>(base_vertex), static_cast<int>(base_instance));
+            ++rs.draw_calls;
+            break;
+        }
         default:
             result = submit_command(r, opcode, payload, payload_size);
             bindings_dirty = true;
@@ -5589,6 +5641,10 @@ static bool retain_batch_records(Batch &batch, const uint8_t *commands, uint32_t
         case NKGPU_COMMAND_DRAW:
             if (payload_size != 12)
                 return invalid_batch_record(opcode, offset, "bad draw payload");
+            break;
+        case NKGPU_COMMAND_DRAW_EX:
+            if (payload_size != 20)
+                return invalid_batch_record(opcode, offset, "bad draw-ex payload");
             break;
         case NKGPU_COMMAND_DISPATCH:
             if (payload_size != 12)

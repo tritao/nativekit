@@ -16,6 +16,7 @@ const nk_sokol_api *nk_sokol_get_api(void) {
         api.update_image_region = nk_sokol_update_image_region;
         api.apply_viewport = sg_apply_viewport;
         api.dispatch = sg_dispatch;
+        api.draw_ex = sg_draw_ex;
         api.transfer = nk_sokol_transfer_get_api();
         api.runtime_acquire = nk_sokol_runtime_acquire;
         api.runtime_is_compatible = nk_sokol_runtime_is_compatible;

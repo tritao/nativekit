@@ -838,6 +838,9 @@ enum NK_ENUM(nkgpu_command) {
     /** Download an image region into a buffer; payload matches nkgpu_buffer_image_copy_desc without
        struct_size. */
     NKGPU_COMMAND_COPY_IMAGE_TO_BUFFER = 17,
+    /** Draw primitives with explicit base vertex and base instance; payload: base element, count,
+       instance count, base vertex, base instance. */
+    NKGPU_COMMAND_DRAW_EX = 18,
 };
 
 /** Current version for the explicitly versioned command-stream envelope. */
@@ -1625,6 +1628,12 @@ NKGPU_API nkgpu_result nkgpu_apply_sampler(nkgpu_renderer renderer, uint32_t slo
  */
 NKGPU_API nkgpu_result nkgpu_draw(nkgpu_renderer renderer, uint32_t base_element,
                                   uint32_t element_count, uint32_t instance_count);
+/** Draws primitives with explicit base vertex and base instance offsets. */
+NKGPU_API nkgpu_result nkgpu_draw_ex(nkgpu_renderer renderer, uint32_t base_element,
+                                     uint32_t element_count, uint32_t instance_count,
+                                     uint32_t base_vertex, uint32_t base_instance);
+/** Returns 1 if the renderer backend supports non-zero base_instance draws, 0 otherwise. */
+NKGPU_API uint32_t nkgpu_supports_base_instance(nkgpu_renderer renderer);
 
 /** Dispatches compute workgroups in the active compute pass. */
 NKGPU_API nkgpu_result nkgpu_dispatch(nkgpu_renderer renderer, uint32_t x, uint32_t y, uint32_t z);
