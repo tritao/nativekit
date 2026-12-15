@@ -20,6 +20,14 @@ bool valid_options(const nk_file_watch_options *options, nk_file_watch *out_watc
            options->struct_size >= offsetof(nk_file_watch_options, reserved) && options->flags == 0;
 }
 
+void file_watch_shutdown() noexcept {
+    /* File-watch workers retain their resource while running. Stop and join
+     * them before clearing the registry so shutdown cannot strand inotify
+     * descriptors across runtime generations. */
+    for (const auto watch : nk::core::handles().handles_of_type(nk::core::ResourceType::file_watch))
+        (void)nk::backend::file_watch_destroy(watch);
+}
+
 } // namespace
 
 namespace nk::core {
@@ -115,7 +123,12 @@ nk_result NK_CALL nk_file_watch_create(const nk_file_watch_options *options,
                                              return NK_ERROR_INVALID_ARGUMENT;
                                          }
                                          *out_watch = NK_INVALID_HANDLE;
-                                         return nk::backend::file_watch_create(options, out_watch);
+                                         const auto result =
+                                             nk::backend::file_watch_create(options, out_watch);
+                                         if (result == NK_OK)
+                                             nk::core::register_runtime_shutdown_hook(
+                                                 &file_watch_shutdown);
+                                         return result;
                                      });
 }
 

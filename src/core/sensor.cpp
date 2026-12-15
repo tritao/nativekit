@@ -223,6 +223,10 @@ nk_result NK_CALL nk_sensor_start(nk_sensor sensor, const nk_sensor_options *opt
         resource->latest.coordinate_space = selected.coordinate_space;
         resource->latest.accuracy = NK_SENSOR_ACCURACY_UNAVAILABLE;
     }
+#if defined(NK_BACKEND_WEB)
+    nk::core::sensor_backend::register_callbacks(&nk::core::sensor_publish,
+                                                 &nk::core::sensor_permission_complete);
+#endif
     const auto result = nk::core::sensor_backend::start(sensor, resource->info.type, selected);
     if (result != NK_OK) {
         std::lock_guard lock(resource->mutex);
@@ -283,6 +287,10 @@ nk_result NK_CALL nk_sensor_request_permission(nk_request_id *out_request) {
     }
     *out_request = NK_INVALID_REQUEST_ID;
     const auto request = nk::core::next_request_id();
+#if defined(NK_BACKEND_WEB)
+    nk::core::sensor_backend::register_callbacks(&nk::core::sensor_publish,
+                                                 &nk::core::sensor_permission_complete);
+#endif
     const auto result = nk::core::sensor_backend::request_permission(request);
     if (result != NK_OK) {
         nk::core::set_error("sensor permission is unavailable");

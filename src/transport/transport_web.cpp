@@ -313,6 +313,7 @@ nk_result NK_CALL nk_transport_connect(const nk_transport_options *options,
     if (handle == NK_INVALID_HANDLE)
         return web_fail(NK_ERROR_OUT_OF_MEMORY, "transport handle allocation failed");
     transport->handle = static_cast<nk_transport>(handle);
+    nk::core::register_runtime_shutdown_hook(&nk::transport::shutdown);
     if (!web_socket_create(handle, url.c_str(), protocols,
                            options->timeout_ms ? options->timeout_ms : 5000,
                            static_cast<double>(send_limit))) {

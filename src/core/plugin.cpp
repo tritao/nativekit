@@ -408,6 +408,7 @@ nk_result NK_CALL nk_plugin_register(const nk_plugin_descriptor *descriptor,
                 return NK_ERROR_OUT_OF_MEMORY;
             }
             const auto instance = static_cast<nk_plugin_instance>(handle);
+            nk::core::register_runtime_shutdown_hook(&nk::core::plugins_shutdown);
             {
                 std::lock_guard lock(nk::core::plugin_mutex);
                 nk::core::instances_by_id.emplace(plugin->id, instance);

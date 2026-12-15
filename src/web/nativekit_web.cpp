@@ -194,6 +194,8 @@ std::unordered_map<nk_request_id, PendingWebResourceDialog> pending_resource_dia
 std::unordered_set<nk_request_id> pending_notifications;
 std::unordered_set<nk_request_id> pending_device_orientation_requests;
 std::unordered_set<nk_request_id> pending_sensor_permission_requests;
+nk::core::SensorPublishFn web_sensor_publish = nullptr;
+nk::core::SensorPermissionCompleteFn web_sensor_permission_complete = nullptr;
 std::mutex pending_resource_writes_mutex;
 std::vector<PendingWebResourceWrite> pending_resource_writes;
 nk_orientation last_device_orientation = NK_ORIENTATION_UNKNOWN;
@@ -1871,6 +1873,12 @@ void shutdown() noexcept {
     nk::web::stop_all_sensors();
 }
 
+void register_callbacks(SensorPublishFn publish,
+                        SensorPermissionCompleteFn permission_complete) noexcept {
+    web_sensor_publish = publish;
+    web_sensor_permission_complete = permission_complete;
+}
+
 } // namespace nk::core::sensor_backend
 
 namespace nk::core::haptics_backend {
@@ -2063,7 +2071,8 @@ EMSCRIPTEN_KEEPALIVE void nk_web_host_sensor_permission(uint32_t request, nk_res
     const auto status = result == NK_OK                  ? NK_SENSOR_PERMISSION_GRANTED
                         : result == NK_ERROR_UNSUPPORTED ? NK_SENSOR_PERMISSION_DENIED
                                                          : NK_SENSOR_PERMISSION_UNAVAILABLE;
-    nk::core::sensor_permission_complete(static_cast<nk_request_id>(request), result, status);
+    if (web_sensor_permission_complete)
+        web_sensor_permission_complete(static_cast<nk_request_id>(request), result, status);
 }
 
 EMSCRIPTEN_KEEPALIVE void nk_web_host_sensor_update(uint32_t sensor, uint32_t type, float x,
@@ -2081,8 +2090,9 @@ EMSCRIPTEN_KEEPALIVE void nk_web_host_sensor_update(uint32_t sensor, uint32_t ty
                         : accuracy == 1 ? NK_SENSOR_ACCURACY_LOW
                         : accuracy == 2 ? NK_SENSOR_ACCURACY_MEDIUM
                                         : NK_SENSOR_ACCURACY_HIGH;
-    nk::core::sensor_publish(static_cast<nk_sensor>(sensor), static_cast<nk_sensor_type>(type),
-                             values, status);
+    if (web_sensor_publish)
+        web_sensor_publish(static_cast<nk_sensor>(sensor), static_cast<nk_sensor_type>(type),
+                           values, status);
 }
 
 nk_result NK_CALL nk_system_locale(char *buffer, uint32_t *inout_size) {

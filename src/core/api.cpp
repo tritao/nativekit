@@ -4,7 +4,6 @@
 #include "core/event_queue.hpp"
 #include "core/executor.hpp"
 #include "core/frame_backend.hpp"
-#include "core/plugin.hpp"
 #include "core/request.hpp"
 #include "core/runtime.hpp"
 #include "core/worker_pool.hpp"
@@ -54,7 +53,7 @@ bool valid_event_struct(const nk_event *event) {
 namespace nk::core {
 
 nk_capabilities optional_capabilities() noexcept {
-    return dynamic_library_capabilities() | nk::net::capabilities() | nk::transport::capabilities();
+    return dynamic_library_capabilities() | nk::net::capabilities() | NK_CAP_TRANSPORT;
 }
 
 nk_result require_ui_thread() noexcept {
@@ -239,15 +238,7 @@ void NK_CALL nk_shutdown(void) {
        while the dedicated executor was stopping. */
     nk::core::clear_frame_tickets();
     nk::net::shutdown();
-    nk::transport::shutdown();
-    /* Plugins observe a complete teardown before their runtime disappears. */
-    nk::core::plugins_shutdown();
     nk::core::clear_app_tasks();
-    /* File-watch workers retain their resource while running. Stop and join
-     * them before clearing the registry so shutdown cannot strand inotify
-     * descriptors across runtime generations. */
-    for (const auto watch : handle_registry.handles_of_type(nk::core::ResourceType::file_watch))
-        (void)nk::backend::file_watch_destroy(watch);
     /* Backend resources are still valid while system leases are released. */
     nk::core::system_shutdown();
     nk::backend::shutdown();

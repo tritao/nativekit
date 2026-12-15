@@ -3096,6 +3096,7 @@ nk_result NK_CALL nk_transport_connect(const nk_transport_options *options,
         if (handle == NK_INVALID_HANDLE)
             return fail(NK_ERROR_OUT_OF_MEMORY, "transport handle allocation failed");
         transport->handle = static_cast<nk_transport>(handle);
+        nk::core::register_runtime_shutdown_hook(&nk::transport::shutdown);
         if (!transport->start()) {
             nk::core::handles().erase(handle, nk::core::ResourceType::transport);
             return fail(NK_ERROR_OUT_OF_MEMORY, "transport worker creation failed");
@@ -3160,6 +3161,7 @@ nk_result NK_CALL nk_transport_listen(const nk_transport_options *options,
             return fail(NK_ERROR_OUT_OF_MEMORY, "listener handle allocation failed");
         }
         listener->handle = static_cast<nk_listener>(handle);
+        nk::core::register_runtime_shutdown_hook(&nk::transport::shutdown);
         if (!listener->start()) {
             nk::core::handles().erase(handle, nk::core::ResourceType::listener);
             close_socket(listener->socket);
