@@ -19,7 +19,11 @@ target_include_directories(nativekit_gpu
         ${NK_SOKOL_GRAPHICS_INCLUDE_DIRS})
 target_compile_definitions(nativekit_gpu PRIVATE ${NK_SOKOL_COMPILE_DEFINITION})
 if(EMSCRIPTEN)
-    target_compile_options(nativekit_gpu PRIVATE $<$<CONFIG:Release>:-Os>)
+    target_compile_options(nativekit_gpu PRIVATE
+        $<$<CONFIG:Release>:-Oz>
+        -ffunction-sections
+        -fdata-sections
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
 endif()
 target_link_libraries(nativekit_gpu PUBLIC NativeKit::nativekit)
 if(NK_BUILD_GPU_BACKEND_MATRIX)
@@ -82,7 +86,7 @@ else()
         # OpenGL contexts share textures and programs, but not vertex-array
         # state. Keep an independent Sokol state cache for each surface
         # context while retaining the existing backend API contract.
-        if(NK_SOKOL_BACKEND STREQUAL "glcore" OR NK_SOKOL_BACKEND STREQUAL "gles3")
+        if((NK_SOKOL_BACKEND STREQUAL "glcore" OR NK_SOKOL_BACKEND STREQUAL "gles3") AND NOT EMSCRIPTEN)
             add_library(nativekit_gpu_sokol_secondary_objects OBJECT
                 src/sokol/runtime.c src/sokol/api.c)
             target_include_directories(nativekit_gpu_sokol_secondary_objects PRIVATE

@@ -3,7 +3,9 @@
 #include "core/boundary.hpp"
 #include "core/error.hpp"
 #include "core/gamepad_mapping.hpp"
+#if !defined(__EMSCRIPTEN__)
 #include "core/gamepad_mappings_generated.hpp"
+#endif
 #include "core/gamepad_events.hpp"
 #include "core/runtime.hpp"
 #include "nativekit_joystick.h"
@@ -76,12 +78,14 @@ std::unordered_map<nk_handle, nk_gamepad_state> event_states;
 }
 
 void load_builtins() {
+#if !defined(__EMSCRIPTEN__)
     std::lock_guard lock(mappings_mutex);
     for (const auto *text : nk_builtin_gamepad_mappings) {
         Mapping mapping;
         if (nk::core::gamepad::parse_mapping(text, mapping))
             mappings.push_back({std::move(mapping), NK_GAMEPAD_MAPPING_BUILT_IN});
     }
+#endif
 }
 
 void ensure_builtins() {
@@ -331,7 +335,11 @@ nk_result NK_CALL nk_gamepad_get_builtin_database_revision(char *buffer, uint32_
     return nk::core::result_boundary(
         "unexpected error while reading gamepad database revision", [&]() -> nk_result {
             nk::core::clear_error();
+#if defined(__EMSCRIPTEN__)
+            return copy_string("", buffer, inout_size);
+#else
             return copy_string(nk_builtin_gamepad_database_revision, buffer, inout_size);
+#endif
         });
 }
 

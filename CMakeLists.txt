@@ -213,7 +213,10 @@ if(NOT NK_BUILD_SHARED OR EMSCRIPTEN)
 endif()
 
 if(EMSCRIPTEN)
-    target_compile_options(nativekit PRIVATE $<$<CONFIG:Release>:-Os>)
+    target_compile_options(nativekit PRIVATE
+        $<$<CONFIG:Release>:-Oz>
+        -ffunction-sections
+        -fdata-sections)
     set(NK_WEB_CANVAS_SELECTOR "#canvas" CACHE STRING
         "CSS selector for the canvas used by NativeKit's browser backend")
     configure_file(src/web/config.h.in
@@ -245,6 +248,11 @@ if(EMSCRIPTEN)
     target_include_directories(nativekit_wasm_host_allocator PRIVATE src)
     target_compile_definitions(nativekit_wasm_host_allocator PRIVATE
         NK_WASM_HOST_HEAP_LIMIT=${NK_WASM_HOST_HEAP_LIMIT})
+    target_compile_options(nativekit_wasm_host_allocator PRIVATE
+        $<$<CONFIG:Release>:-Oz>
+        -ffunction-sections
+        -fdata-sections
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
     if(NK_ENABLE_NO_EXCEPTIONS)
         if(MSVC)
             target_compile_options(nativekit_wasm_host_allocator PRIVATE /EHs-c-)
