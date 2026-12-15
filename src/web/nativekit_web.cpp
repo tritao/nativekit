@@ -234,7 +234,7 @@ std::shared_ptr<Resource> get_resource(nk_handle handle, nk::core::ResourceType 
         nk::core::set_error(message);
         return {};
     }
-    return std::dynamic_pointer_cast<Resource>(std::move(resource));
+    return std::static_pointer_cast<Resource>(std::move(resource));
 }
 
 std::shared_ptr<WebWindowResource> get_window(nk_handle handle) {
@@ -1802,13 +1802,13 @@ void shutdown() noexcept {
 }
 
 bool standard_gamepad(nk_handle handle) noexcept {
-    const auto device = std::dynamic_pointer_cast<WebGamepadResource>(
+    const auto device = std::static_pointer_cast<WebGamepadResource>(
         nk::core::handles().get(handle, nk::core::ResourceType::joystick));
     return device && device->standard;
 }
 
 nk_result standard_gamepad_state(nk_handle handle, nk_gamepad_state *out_state) noexcept {
-    const auto device = std::dynamic_pointer_cast<WebGamepadResource>(
+    const auto device = std::static_pointer_cast<WebGamepadResource>(
         nk::core::handles().get(handle, nk::core::ResourceType::joystick));
     if (!device)
         return NK_ERROR_INVALID_HANDLE;
@@ -2006,7 +2006,7 @@ nk_result get_string(nk_system_string_kind kind, std::string &out_value) {
 } // namespace nk::core::system_backend
 
 std::shared_ptr<WebGamepadResource> lookup_web_gamepad(nk_handle handle) {
-    return std::dynamic_pointer_cast<WebGamepadResource>(
+    return std::static_pointer_cast<WebGamepadResource>(
         nk::core::handles().get(handle, nk::core::ResourceType::joystick));
 }
 

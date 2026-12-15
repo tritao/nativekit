@@ -345,12 +345,12 @@ bool copy_request_options(const nk_http_request_options &input, const HttpClient
 }
 
 std::shared_ptr<HttpClientResource> client_resource(nk_http_client handle) {
-    return std::dynamic_pointer_cast<HttpClientResource>(
+    return std::static_pointer_cast<HttpClientResource>(
         nk::core::handles().get(handle, nk::core::ResourceType::http_client));
 }
 
 std::shared_ptr<HttpStreamResource> stream_resource(nk_http_stream handle) {
-    return std::dynamic_pointer_cast<HttpStreamResource>(
+    return std::static_pointer_cast<HttpStreamResource>(
         nk::core::handles().get(handle, nk::core::ResourceType::http_stream));
 }
 

@@ -122,7 +122,7 @@ bool ios_framework_executable(const std::string &path) {
 #endif
 
 std::shared_ptr<DynamicLibrary> library(nk_library handle) {
-    return std::dynamic_pointer_cast<DynamicLibrary>(
+    return std::static_pointer_cast<DynamicLibrary>(
         nk::core::handles().get(static_cast<nk_handle>(handle), nk::core::ResourceType::library));
 }
 

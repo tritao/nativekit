@@ -76,7 +76,7 @@ std::shared_ptr<ResourceCacheResource> get_cache(nk_resource_cache handle) {
         nk::core::set_error("invalid resource cache handle");
         return {};
     }
-    auto cache = std::dynamic_pointer_cast<ResourceCacheResource>(std::move(resource));
+    auto cache = std::static_pointer_cast<ResourceCacheResource>(std::move(resource));
     if (!cache)
         nk::core::set_error("invalid resource cache resource");
     return cache;
@@ -88,7 +88,7 @@ std::shared_ptr<ResourceAssetResource> get_asset(nk_resource_asset handle) {
         nk::core::set_error("invalid resource asset handle");
         return {};
     }
-    auto asset = std::dynamic_pointer_cast<ResourceAssetResource>(std::move(resource));
+    auto asset = std::static_pointer_cast<ResourceAssetResource>(std::move(resource));
     if (!asset)
         nk::core::set_error("invalid resource asset resource");
     return asset;

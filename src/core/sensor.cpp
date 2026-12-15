@@ -47,7 +47,7 @@ std::mutex sensors_mutex;
 std::unordered_map<nk_sensor_type, nk_sensor> sensors;
 
 std::shared_ptr<SensorResource> lookup(nk_sensor sensor) {
-    return std::dynamic_pointer_cast<SensorResource>(
+    return std::static_pointer_cast<SensorResource>(
         nk::core::handles().get(sensor, nk::core::ResourceType::sensor));
 }
 

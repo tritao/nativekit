@@ -215,6 +215,7 @@ endif()
 if(EMSCRIPTEN)
     target_compile_options(nativekit PRIVATE
         $<$<CONFIG:Release>:-Oz>
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
         -ffunction-sections
         -fdata-sections)
     set(NK_WEB_CANVAS_SELECTOR "#canvas" CACHE STRING
