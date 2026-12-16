@@ -16,8 +16,12 @@ Materia projects rather than NativeKit vendor dependencies.
 |---|---|
 | `sokol` | Shared graphics implementation source |
 | `SDL_GameControllerDB` | Generated controller mapping database source |
-| `miniaudio` | Audio playback backend |
-| `daisysp` | DSP oscillators, envelopes, and filters |
+| `dlmalloc` | WebAssembly host allocator implementation |
+
+Module-specific third-party submodules live under their owning module's `vendor/` directory:
+
+- `modules/audio/vendor/`: `miniaudio`, `daisysp`, `signalsmith-basics`, `signalsmith-dsp`, `tinysoundfont`
+- `modules/canvas/vendor/`: `budouxc`, `harfbuzz`, `libunibreak`, `nanovg`, `sheenbidi`, `skribidi`
 
 `webview2` is not a submodule: it carries the WebView2 SDK header and loader
 DLLs from Microsoft's NuGet package, unmodified, with their license and notice

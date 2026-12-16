@@ -2,7 +2,7 @@
 
 The optional audio module provides NativeKit's C ABI for sound playback and
 mixing on top of the pinned miniaudio submodule. Enable it with
-`-DNK_BUILD_AUDIO=ON` after initializing `vendor/miniaudio`.
+`-DNK_BUILD_AUDIO=ON` after initializing `modules/audio/vendor/miniaudio`.
 
 The primitive API is exposed by `nativekit_audio.h` and the
 `NativeKit::audio` target. It owns device lifecycle, clips, voices, transport,

@@ -1,26 +1,31 @@
-if(NOT EXISTS "${NK_VENDOR_DIR}/miniaudio/miniaudio.h" OR
-   NOT EXISTS "${NK_VENDOR_DIR}/miniaudio/miniaudio.c")
+set(NK_AUDIO_VENDOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor")
+if(NOT EXISTS "${NK_AUDIO_VENDOR_DIR}/miniaudio/miniaudio.h" AND EXISTS "${NK_VENDOR_DIR}/miniaudio/miniaudio.h")
+    set(NK_AUDIO_VENDOR_DIR "${NK_VENDOR_DIR}")
+endif()
+
+if(NOT EXISTS "${NK_AUDIO_VENDOR_DIR}/miniaudio/miniaudio.h" OR
+   NOT EXISTS "${NK_AUDIO_VENDOR_DIR}/miniaudio/miniaudio.c")
     message(FATAL_ERROR "miniaudio submodule is missing; run git submodule update --init")
 endif()
 
-if(NOT EXISTS "${NK_VENDOR_DIR}/daisysp/Source/daisysp.h")
+if(NOT EXISTS "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/daisysp.h")
     message(FATAL_ERROR "DaisySP submodule is missing; run git submodule update --init")
 endif()
 
-if(NOT EXISTS "${NK_VENDOR_DIR}/tinysoundfont/tsf.h")
+if(NOT EXISTS "${NK_AUDIO_VENDOR_DIR}/tinysoundfont/tsf.h")
     message(FATAL_ERROR "TinySoundFont submodule is missing; run git submodule update --init --recursive")
 endif()
 
 foreach(NK_SIGNALSMITH_FILE
-    "${NK_VENDOR_DIR}/signalsmith-basics/include/signalsmith-basics/reverb.h"
-    "${NK_VENDOR_DIR}/signalsmith-dsp/include/signalsmith-dsp/delay.h")
+    "${NK_AUDIO_VENDOR_DIR}/signalsmith-basics/include/signalsmith-basics/reverb.h"
+    "${NK_AUDIO_VENDOR_DIR}/signalsmith-dsp/include/signalsmith-dsp/delay.h")
     if(NOT EXISTS "${NK_SIGNALSMITH_FILE}")
         message(FATAL_ERROR "Signalsmith submodules are missing; run git submodule update --init --recursive")
     endif()
 endforeach()
 
-add_library(nativekit_miniaudio OBJECT "${NK_VENDOR_DIR}/miniaudio/miniaudio.c")
-target_include_directories(nativekit_miniaudio PRIVATE "${NK_VENDOR_DIR}/miniaudio")
+add_library(nativekit_miniaudio OBJECT "${NK_AUDIO_VENDOR_DIR}/miniaudio/miniaudio.c")
+target_include_directories(nativekit_miniaudio PRIVATE "${NK_AUDIO_VENDOR_DIR}/miniaudio")
 target_compile_definitions(nativekit_miniaudio PRIVATE MA_NO_ENCODING)
 set_target_properties(nativekit_miniaudio PROPERTIES
     POSITION_INDEPENDENT_CODE ON
@@ -35,35 +40,35 @@ if(EMSCRIPTEN)
 endif()
 
 add_library(nativekit_daisysp OBJECT
-    "${NK_VENDOR_DIR}/daisysp/Source/Dynamics/crossfade.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Utility/dcblock.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Synthesis/fm2.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/PhysicalModeling/stringvoice.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/PhysicalModeling/KarplusString.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/PhysicalModeling/modalvoice.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/PhysicalModeling/resonator.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/PhysicalModeling/drip.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Drums/analogbassdrum.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Drums/synthbassdrum.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Drums/analogsnaredrum.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Drums/synthsnaredrum.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Drums/hihat.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Synthesis/formantosc.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Synthesis/vosim.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Synthesis/zoscillator.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Synthesis/variablesawosc.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Synthesis/variableshapeosc.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Synthesis/oscillatorbank.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Noise/grainlet.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Noise/particle.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Noise/clockednoise.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Sampling/granularplayer.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Control/phasor.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Dynamics/crossfade.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Utility/dcblock.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Synthesis/fm2.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/PhysicalModeling/stringvoice.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/PhysicalModeling/KarplusString.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/PhysicalModeling/modalvoice.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/PhysicalModeling/resonator.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/PhysicalModeling/drip.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Drums/analogbassdrum.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Drums/synthbassdrum.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Drums/analogsnaredrum.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Drums/synthsnaredrum.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Drums/hihat.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Synthesis/formantosc.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Synthesis/vosim.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Synthesis/zoscillator.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Synthesis/variablesawosc.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Synthesis/variableshapeosc.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Synthesis/oscillatorbank.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Noise/grainlet.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Noise/particle.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Noise/clockednoise.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Sampling/granularplayer.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Control/phasor.cpp"
 
-    "${NK_VENDOR_DIR}/daisysp/Source/Control/adsr.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Filters/svf.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Synthesis/oscillator.cpp"
-    "${NK_VENDOR_DIR}/daisysp/Source/Synthesis/wavetable_oscillator.cpp")
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Control/adsr.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Filters/svf.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Synthesis/oscillator.cpp"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Synthesis/wavetable_oscillator.cpp")
 target_compile_features(nativekit_daisysp PRIVATE cxx_std_17)
 # All Daisy headers and compiled sources must share the host random binding.
 target_compile_definitions(nativekit_daisysp PRIVATE DAISYSP_SCOPED_RANDOM)
@@ -76,10 +81,10 @@ set_target_properties(nativekit_daisysp PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN YES)
 target_include_directories(nativekit_daisysp SYSTEM PRIVATE
-    "${NK_VENDOR_DIR}/daisysp/Source"
-    "${NK_VENDOR_DIR}/daisysp/Source/Utility"
-    "${NK_VENDOR_DIR}/daisysp/Source/Sampling"
-    "${NK_VENDOR_DIR}/daisysp/Source/PhysicalModeling")
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Utility"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Sampling"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/PhysicalModeling")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     target_compile_options(nativekit_daisysp PRIVATE -Wno-enum-compare-conditional)
 endif()
@@ -118,13 +123,13 @@ target_include_directories(nativekit_audio
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
         "${PROJECT_SOURCE_DIR}/src"
-        "${NK_VENDOR_DIR}/miniaudio")
+        "${NK_AUDIO_VENDOR_DIR}/miniaudio")
 target_include_directories(nativekit_audio SYSTEM PRIVATE
-    "${NK_VENDOR_DIR}/daisysp/Source"
-    "${NK_VENDOR_DIR}/daisysp/Source/Utility"
-    "${NK_VENDOR_DIR}/signalsmith-basics/include"
-    "${NK_VENDOR_DIR}/signalsmith-dsp/include"
-    "${NK_VENDOR_DIR}/tinysoundfont")
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source"
+    "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Utility"
+    "${NK_AUDIO_VENDOR_DIR}/signalsmith-basics/include"
+    "${NK_AUDIO_VENDOR_DIR}/signalsmith-dsp/include"
+    "${NK_AUDIO_VENDOR_DIR}/tinysoundfont")
 target_link_libraries(nativekit_audio PUBLIC NativeKit::nativekit)
 if(MSVC)
     target_compile_options(nativekit_audio PRIVATE /W4 /permissive-)
@@ -171,7 +176,7 @@ set_target_properties(nativekit_audio_dsp PROPERTIES EXPORT_NAME audio_dsp)
 
 if(NK_BUILD_TESTS)
     add_executable(nativekit_miniaudio_splitter_tests
-        "${NK_VENDOR_DIR}/miniaudio/tests/node_graph/splitter_clock.c")
+        "${NK_AUDIO_VENDOR_DIR}/miniaudio/tests/node_graph/splitter_clock.c")
     if(UNIX)
         target_link_libraries(nativekit_miniaudio_splitter_tests PRIVATE m)
     endif()
@@ -180,7 +185,7 @@ if(NK_BUILD_TESTS)
 
     find_package(Threads REQUIRED)
     add_executable(nativekit_miniaudio_detach_tests
-        "${NK_VENDOR_DIR}/miniaudio/tests/node_graph/detach_iteration.cpp")
+        "${NK_AUDIO_VENDOR_DIR}/miniaudio/tests/node_graph/detach_iteration.cpp")
     target_compile_features(nativekit_miniaudio_detach_tests PRIVATE cxx_std_17)
     target_link_libraries(nativekit_miniaudio_detach_tests PRIVATE Threads::Threads)
     if(UNIX)
@@ -214,9 +219,9 @@ if(NK_BUILD_TESTS)
 
     add_executable(nativekit_audio_effects_tests tests/audio_effects.cpp src/audio_effect_processor.cpp src/audio_delay_processor.cpp)
     target_compile_features(nativekit_audio_effects_tests PRIVATE cxx_std_17)
-    target_include_directories(nativekit_audio_effects_tests PRIVATE src "${NK_VENDOR_DIR}/miniaudio")
+    target_include_directories(nativekit_audio_effects_tests PRIVATE src "${NK_AUDIO_VENDOR_DIR}/miniaudio")
     target_include_directories(nativekit_audio_effects_tests SYSTEM PRIVATE
-            "${NK_VENDOR_DIR}/signalsmith-basics/include" "${NK_VENDOR_DIR}/signalsmith-dsp/include")
+            "${NK_AUDIO_VENDOR_DIR}/signalsmith-basics/include" "${NK_AUDIO_VENDOR_DIR}/signalsmith-dsp/include")
     target_sources(nativekit_audio_effects_tests PRIVATE $<TARGET_OBJECTS:nativekit_miniaudio>)
     target_link_libraries(nativekit_audio_effects_tests PRIVATE NativeKit::audio_graph)
     if(UNIX AND NOT APPLE)
@@ -234,17 +239,17 @@ if(NK_BUILD_TESTS)
     target_compile_features(nativekit_audio_daisy_boundaries_tests PRIVATE cxx_std_17)
     target_include_directories(nativekit_audio_daisy_boundaries_tests PRIVATE src include "${PROJECT_SOURCE_DIR}/include")
     target_include_directories(nativekit_audio_daisy_boundaries_tests SYSTEM PRIVATE
-        "${NK_VENDOR_DIR}/daisysp/Source" "${NK_VENDOR_DIR}/daisysp/Source/Utility")
+        "${NK_AUDIO_VENDOR_DIR}/daisysp/Source" "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Utility")
     add_test(NAME audio_daisy_boundaries COMMAND nativekit_audio_daisy_boundaries_tests)
     set_tests_properties(audio_daisy_boundaries PROPERTIES LABELS "audio")
 
     add_executable(nativekit_audio_daisy_initialization_tests
-        "${NK_VENDOR_DIR}/daisysp/tests/initialization.cpp" $<TARGET_OBJECTS:nativekit_daisysp>)
+        "${NK_AUDIO_VENDOR_DIR}/daisysp/tests/initialization.cpp" $<TARGET_OBJECTS:nativekit_daisysp>)
     target_compile_definitions(nativekit_audio_daisy_initialization_tests PRIVATE DAISYSP_SCOPED_RANDOM)
     target_compile_features(nativekit_audio_daisy_initialization_tests PRIVATE cxx_std_17)
     target_include_directories(nativekit_audio_daisy_initialization_tests PRIVATE src)
     target_include_directories(nativekit_audio_daisy_initialization_tests SYSTEM PRIVATE
-        "${NK_VENDOR_DIR}/daisysp/Source" "${NK_VENDOR_DIR}/daisysp/Source/Utility")
+        "${NK_AUDIO_VENDOR_DIR}/daisysp/Source" "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Utility")
     add_test(NAME audio_daisy_initialization COMMAND nativekit_audio_daisy_initialization_tests)
     set_tests_properties(audio_daisy_initialization PROPERTIES LABELS "audio")
 
@@ -306,21 +311,21 @@ if(NOT NK_LIBRARY_TYPE STREQUAL "SHARED" AND UNIX AND NOT APPLE AND NOT EMSCRIPT
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/NativeKit)
 endif()
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES "${NK_VENDOR_DIR}/miniaudio/LICENSE"
+install(FILES "${NK_AUDIO_VENDOR_DIR}/miniaudio/LICENSE"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit
     RENAME miniaudio-LICENSE)
-install(FILES "${NK_VENDOR_DIR}/daisysp/LICENSE"
+install(FILES "${NK_AUDIO_VENDOR_DIR}/daisysp/LICENSE"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit
     RENAME DaisySP-LICENSE)
 
 # Compile only the selected header processors; avoid fetching unrelated FFT/Hilbert dependencies.
-install(FILES "${NK_VENDOR_DIR}/signalsmith-basics/LICENSE.txt"
+install(FILES "${NK_AUDIO_VENDOR_DIR}/signalsmith-basics/LICENSE.txt"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit RENAME Signalsmith-Basics-LICENSE)
-install(FILES "${NK_VENDOR_DIR}/signalsmith-dsp/LICENSE.txt"
+install(FILES "${NK_AUDIO_VENDOR_DIR}/signalsmith-dsp/LICENSE.txt"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit RENAME Signalsmith-DSP-LICENSE)
 
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/patches/Signalsmith-STFX-LICENSE.txt"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit)
 
-install(FILES "${NK_VENDOR_DIR}/tinysoundfont/LICENSE"
+install(FILES "${NK_AUDIO_VENDOR_DIR}/tinysoundfont/LICENSE"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit RENAME TinySoundFont-LICENSE)
