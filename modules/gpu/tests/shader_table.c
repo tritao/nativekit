@@ -1,5 +1,6 @@
 #include "nativekit_time.h"
 #include "nativekit_window.h"
+#include "render_thread.h"
 #include "shader_table_bindings.h"
 #include "shader_table_target.h"
 
@@ -166,6 +167,7 @@ int main(int argc, char **argv) {
     nk_init_options init = {0};
     init.struct_size = sizeof(init);
     init.api_version = NK_API_VERSION;
+    init.render_thread = nkgpu_test_render_thread();
     if (nk_init(&init) != NK_OK)
         return 1;
 

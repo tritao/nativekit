@@ -22,12 +22,8 @@ jobs:
           cmake -S . -B build -GNinja -DCMAKE_BUILD_TYPE=Debug
           -DNK_BUILD_SHARED=OFF -DNK_BUILD_EXAMPLES=OFF
           -DNK_BUILD_TESTS=ON -DNK_BUILD_GPU=ON -DNK_BUILD_UI=OFF
-      - name: Build GPU tests
-        run: >-
-          cmake --build build --target nativekit_gpu_transfer_smoke_test
-          nativekit_gpu_compute_readback_smoke_test nativekit_gpu_timestamp_smoke_test
-          nativekit_gpu_cubemap_smoke_test nativekit_gpu_contract_smoke_test
-          nativekit_gpu_batch_submit_test nativekit_gpu_color_mask_smoke_test
+      - name: Build
+        run: cmake --build build
       - name: Run transfer and contract tests
         run: >-
           ctest --test-dir build --output-on-failure --timeout 120

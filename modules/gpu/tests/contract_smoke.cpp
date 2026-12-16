@@ -1,6 +1,7 @@
 #include "nativekit.h"
 #include "nativekit_gpu.h"
 #include "nativekit_window.h"
+#include "render_thread.h"
 #include "testing.h"
 
 #include <chrono>
@@ -53,6 +54,7 @@ int main() {
     nk_init_options init{};
     init.struct_size = sizeof(init);
     init.api_version = NK_API_VERSION;
+    init.render_thread = nkgpu_test_render_thread();
     if (nk_init(&init) != NK_OK) {
         std::fprintf(stderr, "nk_init failed: %s\n", nk_last_error());
         return 1;

@@ -1,6 +1,7 @@
 #include "nativekit.h"
 #include "nativekit_gpu.h"
 #include "nativekit_window.h"
+#include "render_thread.h"
 
 #include <chrono>
 #include <cstdint>
@@ -124,6 +125,7 @@ int main() {
     nk_init_options init{};
     init.struct_size = sizeof(init);
     init.api_version = NK_API_VERSION;
+    init.render_thread = nkgpu_test_render_thread();
     if (nk_init(&init) != NK_OK)
         return 1;
     resources.initialized = true;
