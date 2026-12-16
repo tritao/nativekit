@@ -250,7 +250,7 @@ std::pair<int, int> surface_request_size(const RenderPlan &plan, ResourceId surf
 
 } // namespace
 
-bool execute_render_plan(UiRenderer &renderer, const RenderPlan &plan,
+bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
                          const FrameResources &resources, const WindowTarget &window,
                          RenderExecutionError *error) {
     RenderCostProbe render_cost("executor", {"schedule", "begin", "dependencies", "prepare", "draw", "submit"});
@@ -278,7 +278,7 @@ bool execute_render_plan(UiRenderer &renderer, const RenderPlan &plan,
     if (!renderer.beginFrame(record, &window.frame_target))
         return fail(error, 0, 0, renderer.lastError());
     struct FrameGuard {
-        UiRenderer &renderer;
+        CanvasRenderer &renderer;
         bool complete = false;
         ~FrameGuard() {
             if (!complete)
@@ -536,7 +536,7 @@ bool execute_render_plan(UiRenderer &renderer, const RenderPlan &plan,
     return true;
 }
 
-bool execute_render_plan(UiRenderer &renderer, const SealedRenderPlan &sealed,
+bool execute_render_plan(CanvasRenderer &renderer, const SealedRenderPlan &sealed,
                          const WindowTarget &window, RenderExecutionError *error) {
     return execute_render_plan(renderer, sealed.plan(), sealed.resources(), window, error);
 }

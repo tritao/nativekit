@@ -1,4 +1,4 @@
-#include "prepare/nanovg_recorder.h"
+#include "nanovg_recorder.h"
 
 #include "nanovg.h"
 

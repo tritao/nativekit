@@ -12,11 +12,11 @@
 
 namespace nkcanvas {
 
-using namespace ui_renderer_detail;
+using namespace canvas_renderer_detail;
 
 namespace {
 
-void destroy_target(UiRendererImpl::State &state, UiRendererImpl::State::Target &target) {
+void destroy_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target &target) {
     if (target.color.id)
         nkgpu_image_destroy(state.renderer, target.color);
     target = {};
@@ -28,7 +28,7 @@ bool is_transient_target(ResourceId target) {
 
 constexpr size_t kMaxPooledTransientTargets = 4;
 
-void recycle_transient_target(UiRendererImpl::State &state, UiRendererImpl::State::Target target) {
+void recycle_transient_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target target) {
     if (!target.color.id)
         return;
     if (pooled_transient_target_count(state) >= kMaxPooledTransientTargets) {
@@ -37,16 +37,16 @@ void recycle_transient_target(UiRendererImpl::State &state, UiRendererImpl::Stat
             --state.stats.gpu_resources;
         return;
     }
-    const UiRendererImpl::State::TargetPoolKey key{target.width, target.height};
+    const CanvasRendererImpl::State::TargetPoolKey key{target.width, target.height};
     state.transient_target_pool[key].push_back(std::move(target));
 }
 
-bool create_target(UiRendererImpl::State &state, UiRendererImpl::State::Target &target, int width,
+bool create_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target &target, int width,
                    int height);
 
-bool acquire_transient_target(UiRendererImpl::State &state, UiRendererImpl::State::Target &target,
+bool acquire_transient_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target &target,
                               int width, int height) {
-    const UiRendererImpl::State::TargetPoolKey key{width, height};
+    const CanvasRendererImpl::State::TargetPoolKey key{width, height};
     auto found = state.transient_target_pool.find(key);
     if (found != state.transient_target_pool.end() && !found->second.empty()) {
         target = std::move(found->second.back());
@@ -60,7 +60,7 @@ bool acquire_transient_target(UiRendererImpl::State &state, UiRendererImpl::Stat
     return create_target(state, target, width, height);
 }
 
-bool create_target(UiRendererImpl::State &state, UiRendererImpl::State::Target &target, int width,
+bool create_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target &target, int width,
                    int height) {
     nkgpu_image_desc color_desc{};
     color_desc.struct_size = sizeof(color_desc);
@@ -95,7 +95,7 @@ constexpr size_t kMaxCachedRasterTargets = 128;
 
 constexpr uint64_t kMaxCachedEffectBytes = 64u * 1024u * 1024u;
 
-uint64_t effect_target_bytes(const UiRendererImpl::State::Target &target) {
+uint64_t effect_target_bytes(const CanvasRendererImpl::State::Target &target) {
     if (target.width <= 0 || target.height <= 0)
         return 0;
     const uint64_t width = static_cast<uint64_t>(target.width);
@@ -105,30 +105,30 @@ uint64_t effect_target_bytes(const UiRendererImpl::State::Target &target) {
     return width * height * 4u;
 }
 
-void destroy_cached_raster(UiRendererImpl::State &state,
-                           UiRendererImpl::State::EffectCacheEntry &entry) {
+void destroy_cached_raster(CanvasRendererImpl::State &state,
+                           CanvasRendererImpl::State::EffectCacheEntry &entry) {
     const bool alive = entry.target.color.id != 0;
     destroy_target(state, entry.target);
     if (alive && state.stats.gpu_resources)
         --state.stats.gpu_resources;
 }
 
-void touch_raster_cache_entry(UiRendererImpl::State &state, uint64_t key,
-                              UiRendererImpl::State::EffectCacheEntry &entry) {
+void touch_raster_cache_entry(CanvasRendererImpl::State &state, uint64_t key,
+                              CanvasRendererImpl::State::EffectCacheEntry &entry) {
     entry.key = key;
     entry.last_used_frame = state.frame_serial;
     state.raster_lru.touch(&entry);
 }
 
-void unlink_raster_cache_entry(UiRendererImpl::State &state,
-                               UiRendererImpl::State::EffectCacheEntry &entry,
+void unlink_raster_cache_entry(CanvasRendererImpl::State &state,
+                               CanvasRendererImpl::State::EffectCacheEntry &entry,
                                uint64_t entry_bytes) {
     state.raster_lru.unlink(&entry);
     state.raster_cache_bytes =
         state.raster_cache_bytes > entry_bytes ? state.raster_cache_bytes - entry_bytes : 0;
 }
 
-bool make_effect_cache_room(UiRendererImpl::State &state, int width, int height) {
+bool make_effect_cache_room(CanvasRendererImpl::State &state, int width, int height) {
     if (width <= 0 || height <= 0)
         return false;
     const uint64_t width_value = static_cast<uint64_t>(width);
@@ -171,8 +171,8 @@ bool make_effect_cache_room(UiRendererImpl::State &state, int width, int height)
     return true;
 }
 
-bool make_raster_cache_room(UiRendererImpl::State &state, int width, int height,
-                            UiRendererImpl::State::EffectCacheEntry &replacement) {
+bool make_raster_cache_room(CanvasRendererImpl::State &state, int width, int height,
+                            CanvasRendererImpl::State::EffectCacheEntry &replacement) {
     if (width <= 0 || height <= 0)
         return false;
     const uint64_t width_value = static_cast<uint64_t>(width);
@@ -220,7 +220,7 @@ bool make_raster_cache_room(UiRendererImpl::State &state, int width, int height,
     return true;
 }
 
-bool acquire_depth_scratch(UiRendererImpl::State &state, int width, int height, nkgpu_image &image) {
+bool acquire_depth_scratch(CanvasRendererImpl::State &state, int width, int height, nkgpu_image &image) {
     auto &scratch = state.depth_scratch[{width, height}];
     if (!scratch.image.id) {
         nkgpu_image_desc desc{};
@@ -239,7 +239,7 @@ bool acquire_depth_scratch(UiRendererImpl::State &state, int width, int height, 
     return true;
 }
 
-bool begin_target_pass(UiRendererImpl::State &state, UiRendererImpl::State::Target &target,
+bool begin_target_pass(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target &target,
                        bool load_existing) {
     if (!target.color.id)
         return false;
@@ -301,9 +301,9 @@ bool begin_target_pass(UiRendererImpl::State &state, UiRendererImpl::State::Targ
 
 } // namespace
 
-namespace ui_renderer_detail {
+namespace canvas_renderer_detail {
 
-size_t pooled_transient_target_count(const UiRendererImpl::State &state) {
+size_t pooled_transient_target_count(const CanvasRendererImpl::State &state) {
     size_t result = 0;
     for (const auto &[key, targets] : state.transient_target_pool) {
         (void)key;
@@ -312,7 +312,7 @@ size_t pooled_transient_target_count(const UiRendererImpl::State &state) {
     return result;
 }
 
-uint64_t pooled_transient_target_bytes(const UiRendererImpl::State &state) {
+uint64_t pooled_transient_target_bytes(const CanvasRendererImpl::State &state) {
     uint64_t result = 0;
     for (const auto &[key, targets] : state.transient_target_pool) {
         const uint64_t bytes =
@@ -326,7 +326,7 @@ uint64_t pooled_transient_target_bytes(const UiRendererImpl::State &state) {
  * A producer's target is kept under its resource's ID, which a destroyed resource never returns to. Once the owner the
  * surface was marked with is gone, nothing can draw the target again: release it with its surface state.
  */
-void trim_surfaces(UiRendererImpl::State &state) {
+void trim_surfaces(CanvasRendererImpl::State &state) {
     for (auto it = state.surfaces.begin(); it != state.surfaces.end();) {
         if (!it->second.owned || !it->second.owner.expired()) {
             ++it;
@@ -343,7 +343,7 @@ void trim_surfaces(UiRendererImpl::State &state) {
     }
 }
 
-void recycle_transient_targets(UiRendererImpl::State &state) {
+void recycle_transient_targets(CanvasRendererImpl::State &state) {
     for (auto iterator = state.targets.begin(); iterator != state.targets.end();) {
         if (!is_transient_target(ResourceId{iterator->first})) {
             ++iterator;
@@ -354,7 +354,7 @@ void recycle_transient_targets(UiRendererImpl::State &state) {
     }
 }
 
-uint64_t cached_effect_bytes(const UiRendererImpl::State &state) {
+uint64_t cached_effect_bytes(const CanvasRendererImpl::State &state) {
     uint64_t result = 0;
     for (const auto &[key, entry] : state.effect_cache) {
         (void)key;
@@ -366,29 +366,29 @@ uint64_t cached_effect_bytes(const UiRendererImpl::State &state) {
     return result;
 }
 
-uint64_t cached_raster_bytes(const UiRendererImpl::State &state) {
+uint64_t cached_raster_bytes(const CanvasRendererImpl::State &state) {
     return state.raster_cache_bytes;
 }
 
-void destroy_cached_effect(UiRendererImpl::State &state,
-                           UiRendererImpl::State::EffectCacheEntry &entry) {
+void destroy_cached_effect(CanvasRendererImpl::State &state,
+                           CanvasRendererImpl::State::EffectCacheEntry &entry) {
     const bool alive = entry.target.color.id != 0;
     destroy_target(state, entry.target);
     if (alive && state.stats.gpu_resources)
         --state.stats.gpu_resources;
 }
 
-std::unordered_map<uint64_t, UiRendererImpl::State::EffectCacheEntry>::iterator
+std::unordered_map<uint64_t, CanvasRendererImpl::State::EffectCacheEntry>::iterator
 erase_raster_cache_entry(
-    UiRendererImpl::State &state,
-    std::unordered_map<uint64_t, UiRendererImpl::State::EffectCacheEntry>::iterator it) {
+    CanvasRendererImpl::State &state,
+    std::unordered_map<uint64_t, CanvasRendererImpl::State::EffectCacheEntry>::iterator it) {
     const uint64_t bytes = effect_target_bytes(it->second.target);
     unlink_raster_cache_entry(state, it->second, bytes);
     destroy_cached_raster(state, it->second);
     return state.raster_cache.erase(it);
 }
 
-UiRendererImpl::State::Target *resolve_target(UiRendererImpl::State &state, ResourceId id) {
+CanvasRendererImpl::State::Target *resolve_target(CanvasRendererImpl::State &state, ResourceId id) {
     const auto alias = state.target_aliases.find(id.value);
     if (alias != state.target_aliases.end()) {
         if (alias->second.raster) {
@@ -407,7 +407,7 @@ UiRendererImpl::State::Target *resolve_target(UiRendererImpl::State &state, Reso
 }
 
 /* An extent that stopped being drawn releases its depth image; one drawn now and then keeps it for a while. */
-void trim_depth_scratch(UiRendererImpl::State &state) {
+void trim_depth_scratch(CanvasRendererImpl::State &state) {
     constexpr uint64_t idle_frames = 120;
     for (auto it = state.depth_scratch.begin(); it != state.depth_scratch.end();) {
         if (state.frame_serial - it->second.last_used_frame > idle_frames) {
@@ -419,7 +419,7 @@ void trim_depth_scratch(UiRendererImpl::State &state) {
     }
 }
 
-uint64_t cache_resources(const UiRendererImpl::State &state) {
+uint64_t cache_resources(const CanvasRendererImpl::State &state) {
     uint64_t result = state.depth_scratch.size() + pooled_transient_target_count(state);
     for (const auto *cache : {&state.effect_cache, &state.raster_cache})
         for (const auto &[key, entry] : *cache) {
@@ -444,9 +444,9 @@ uint64_t cache_resources(const UiRendererImpl::State &state) {
     return result;
 }
 
-} // namespace ui_renderer_detail
+} // namespace canvas_renderer_detail
 
-bool UiRendererImpl::beginWindowPass(int width, int height, bool clear) {
+bool CanvasRendererImpl::beginWindowPass(int width, int height, bool clear) {
     if (!valid() || !state_->in_frame || state_->in_pass || width <= 0 || height <= 0)
         return fail(*state_, "invalid UI window pass");
     if (state_->recording) {
@@ -471,7 +471,7 @@ bool UiRendererImpl::beginWindowPass(int width, int height, bool clear) {
     return true;
 }
 
-bool UiRendererImpl::beginTargetPass(ResourceId target_id, int width, int height,
+bool CanvasRendererImpl::beginTargetPass(ResourceId target_id, int width, int height,
                                      bool load_existing) {
     if (!valid() || !state_->in_frame || state_->in_pass ||
         !is_resource_id(target_id, ResourceKind::RenderTarget) || width <= 0 || height <= 0)
@@ -505,7 +505,7 @@ bool UiRendererImpl::beginTargetPass(ResourceId target_id, int width, int height
     return begin_target_pass(*state_, target, load_existing);
 }
 
-bool UiRendererImpl::beginEffectPass(ResourceId target_id, uint64_t cache_key, int width,
+bool CanvasRendererImpl::beginEffectPass(ResourceId target_id, uint64_t cache_key, int width,
                                      int height, bool &cache_hit) {
     cache_hit = false;
     if (!valid() || !state_->in_frame || state_->in_pass ||
@@ -555,7 +555,7 @@ bool UiRendererImpl::beginEffectPass(ResourceId target_id, uint64_t cache_key, i
     return true;
 }
 
-bool UiRendererImpl::beginRasterPass(ResourceId target_id, uint64_t cache_key, int width,
+bool CanvasRendererImpl::beginRasterPass(ResourceId target_id, uint64_t cache_key, int width,
                                      int height, bool &cache_hit) {
     cache_hit = false;
     if (!valid() || !state_->in_frame || state_->in_pass ||
@@ -606,7 +606,7 @@ bool UiRendererImpl::beginRasterPass(ResourceId target_id, uint64_t cache_key, i
     return true;
 }
 
-bool UiRendererImpl::beginSurfacePass(ResourceId target, const SurfaceDescriptor &description,
+bool CanvasRendererImpl::beginSurfacePass(ResourceId target, const SurfaceDescriptor &description,
                                       bool load_existing) {
     /*
      * A live producer renders through callbacks and cannot be recorded, so the
@@ -627,12 +627,12 @@ bool UiRendererImpl::beginSurfacePass(ResourceId target, const SurfaceDescriptor
     return beginTargetPass(target, description.width, description.height, load_existing);
 }
 
-bool UiRendererImpl::surfaceHasContent(ResourceId target) const {
+bool CanvasRendererImpl::surfaceHasContent(ResourceId target) const {
     const auto found = state_->targets.find(target.value);
     return found != state_->targets.end() && found->second.color.id && found->second.image.id;
 }
 
-bool UiRendererImpl::surfaceIsCurrent(ResourceId target, uint32_t generation,
+bool CanvasRendererImpl::surfaceIsCurrent(ResourceId target, uint32_t generation,
                                       const SurfaceDescriptor &description) const {
     const auto found = state_->surfaces.find(target.value);
     if (found == state_->surfaces.end())
@@ -644,7 +644,7 @@ bool UiRendererImpl::surfaceIsCurrent(ResourceId target, uint32_t generation,
            surface.color_space == description.color_space;
 }
 
-void UiRendererImpl::markSurfaceCurrent(ResourceId target, uint32_t generation,
+void CanvasRendererImpl::markSurfaceCurrent(ResourceId target, uint32_t generation,
                                         const SurfaceDescriptor &description,
                                         std::weak_ptr<const void> owner) {
     const bool owned = !owner.expired();
@@ -653,7 +653,7 @@ void UiRendererImpl::markSurfaceCurrent(ResourceId target, uint32_t generation,
         description.alpha, description.filter, description.color_space, std::move(owner), owned};
 }
 
-bool UiRendererImpl::endPass() {
+bool CanvasRendererImpl::endPass() {
     if (!state_->in_pass)
         return fail(*state_, "no UI pass to end");
     if (state_->recording) {

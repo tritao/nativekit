@@ -9,7 +9,7 @@
 
 namespace nkcanvas {
 
-using namespace ui_renderer_detail;
+using namespace canvas_renderer_detail;
 
 namespace {
 
@@ -37,7 +37,7 @@ struct MaskUniforms {
 
 static_assert(sizeof(MaskUniforms) == sizeof(float) * 12);
 
-float render_target_v(const UiRendererImpl::State &state, float top_fraction) {
+float render_target_v(const CanvasRendererImpl::State &state, float top_fraction) {
     // GL render textures have a bottom-left origin; D3D/Metal use top-left.
     return state.graphics_api == NK_GRAPHICS_D3D11 || state.graphics_api == NK_GRAPHICS_METAL
                ? top_fraction : 1.0f - top_fraction;
@@ -53,7 +53,7 @@ std::array<TextureVertex, 4> composite_vertices(float x, float y, float width, f
             point(x + width, y + height, right_u, bottom_v), point(x, y + height, 0.0f, bottom_v)};
 }
 
-bool valid_composite(UiRendererImpl::State &state, const float transform[6], float opacity,
+bool valid_composite(CanvasRendererImpl::State &state, const float transform[6], float opacity,
                      const std::array<float, 2> &source_uv_extent) {
     if (!state.in_pass || !transform || !std::isfinite(opacity) || opacity < 0.0f || opacity > 1.0f)
         return fail(state, "invalid image composite");
@@ -66,7 +66,7 @@ bool valid_composite(UiRendererImpl::State &state, const float transform[6], flo
     return true;
 }
 
-bool draw_composite(UiRendererImpl::State &state, float x, float y, float width, float height,
+bool draw_composite(CanvasRendererImpl::State &state, float x, float y, float width, float height,
                     const float transform[6], float opacity, nkgpu_image image,
                     nk_graphics_image external_image, nkgpu_sampler sampler,
                     const std::array<float, 2> &source_uv_extent,
@@ -98,11 +98,11 @@ bool draw_composite(UiRendererImpl::State &state, float x, float y, float width,
 
 } // namespace
 
-bool UiRendererImpl::applyEffect(ResourceId source, const EffectDescriptor &effect) {
+bool CanvasRendererImpl::applyEffect(ResourceId source, const EffectDescriptor &effect) {
     return applyEffectRegion(source, effect, 0.0f, 0.0f, 0.0f, 0.0f);
 }
 
-bool UiRendererImpl::applyEffectRegion(ResourceId source, const EffectDescriptor &effect, float x,
+bool CanvasRendererImpl::applyEffectRegion(ResourceId source, const EffectDescriptor &effect, float x,
                                        float y, float region_width, float region_height) {
     return renderer_hooks::apply_effect_region
                ? renderer_hooks::apply_effect_region(*this, source, effect, x, y, region_width,
@@ -110,9 +110,9 @@ bool UiRendererImpl::applyEffectRegion(ResourceId source, const EffectDescriptor
                : fail(*state_, "unsupported UI effect");
 }
 
-namespace ui_renderer_detail {
+namespace canvas_renderer_detail {
 
-bool apply_effect_region_impl(UiRendererImpl &renderer, ResourceId source,
+bool apply_effect_region_impl(CanvasRendererImpl &renderer, ResourceId source,
                               const EffectDescriptor &effect, float x, float y, float region_width,
                               float region_height) {
     auto *state_ = &renderer.state();
@@ -190,7 +190,7 @@ bool apply_effect_region_impl(UiRendererImpl &renderer, ResourceId source,
                      found->image);
 }
 
-bool apply_custom_effect_region_impl(UiRendererImpl &renderer, ResourceId source,
+bool apply_custom_effect_region_impl(CanvasRendererImpl &renderer, ResourceId source,
                                      const CustomEffectDescriptor &effect, float x, float y,
                                      float region_width, float region_height) {
     auto *state_ = &renderer.state();
@@ -242,7 +242,7 @@ bool apply_custom_effect_region_impl(UiRendererImpl &renderer, ResourceId source
                      state_->composite_vertices, found->image);
 }
 
-bool apply_mask_impl(UiRendererImpl &renderer, ResourceId source, const MaskDescriptor &mask,
+bool apply_mask_impl(CanvasRendererImpl &renderer, ResourceId source, const MaskDescriptor &mask,
                      const PreparedTexture *image) {
     auto *state_ = &renderer.state();
     if (!state_->in_pass || mask.kind < MaskKind::Rectangle || mask.kind > MaskKind::Image)
@@ -296,13 +296,13 @@ bool apply_mask_impl(UiRendererImpl &renderer, ResourceId source, const MaskDesc
                      0, mask_gpu_image, mask_gpu_sampler);
 }
 
-} // namespace ui_renderer_detail
+} // namespace canvas_renderer_detail
 
-bool UiRendererImpl::applyCustomEffect(ResourceId source, const CustomEffectDescriptor &effect) {
+bool CanvasRendererImpl::applyCustomEffect(ResourceId source, const CustomEffectDescriptor &effect) {
     return applyCustomEffectRegion(source, effect, 0.0f, 0.0f, 0.0f, 0.0f);
 }
 
-bool UiRendererImpl::applyCustomEffectRegion(ResourceId source,
+bool CanvasRendererImpl::applyCustomEffectRegion(ResourceId source,
                                              const CustomEffectDescriptor &effect, float x, float y,
                                              float region_width, float region_height) {
     return renderer_hooks::apply_custom_effect_region
@@ -311,13 +311,13 @@ bool UiRendererImpl::applyCustomEffectRegion(ResourceId source,
                : fail(*state_, "invalid custom UI effect");
 }
 
-bool UiRendererImpl::applyMask(ResourceId source, const MaskDescriptor &mask,
+bool CanvasRendererImpl::applyMask(ResourceId source, const MaskDescriptor &mask,
                                const PreparedTexture *image) {
     return renderer_hooks::apply_mask ? renderer_hooks::apply_mask(*this, source, mask, image)
                                       : fail(*state_, "unsupported UI mask");
 }
 
-bool UiRendererImpl::compositeImage(ResourceId target_id, float x, float y, float width,
+bool CanvasRendererImpl::compositeImage(ResourceId target_id, float x, float y, float width,
                                     float height, const float transform[6], float opacity,
                                     const std::array<float, 2> &source_uv_extent) {
     if (!valid_composite(*state_, transform, opacity, source_uv_extent))
@@ -341,7 +341,7 @@ bool UiRendererImpl::compositeImage(ResourceId target_id, float x, float y, floa
                           sampler, source_uv_extent, found->width, found->height);
 }
 
-bool UiRendererImpl::compositeImage(nk_graphics_image image, float x, float y, float width,
+bool CanvasRendererImpl::compositeImage(nk_graphics_image image, float x, float y, float width,
                                     float height, const float transform[6], float opacity,
                                     const std::array<float, 2> &source_uv_extent) {
     if (!valid_composite(*state_, transform, opacity, source_uv_extent) || !image.id)

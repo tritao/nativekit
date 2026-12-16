@@ -155,7 +155,7 @@ struct CustomEffectRegistrationStorage {
 };
 
 struct RendererSlot {
-    std::unique_ptr<nkcanvas::UiRenderer> renderer;
+    std::unique_ptr<nkcanvas::CanvasRenderer> renderer;
     nk_graphics_api backend_api = 0;
     nk_graphics_device backend_device{};
     uint64_t backend_native_device = 0;
@@ -169,10 +169,10 @@ struct RendererSlot {
     std::list<PathCacheKey> path_recency;
     std::vector<CustomEffectRegistrationStorage> custom_effects;
     std::size_t registered_custom_effects = 0;
-    nkcanvas::UiGpuStats retired_gpu{};
+    nkcanvas::CanvasGpuStats retired_gpu{};
     nkcanvas_renderer_stats stats{};
     /* Latest backend renderer snapshot published by the render thread so nkcanvas_renderer_get_stats never stalls it. */
-    nkcanvas::UiRendererStats published_renderer_stats{};
+    nkcanvas::CanvasRendererStats published_renderer_stats{};
     bool has_published_renderer_stats = false;
     /* Set by nkcanvas_renderer_set_gpu_frame_timing, and handed to each backend renderer the slot gets. */
     bool gpu_frame_timing = false;
@@ -275,13 +275,13 @@ bool text_options_from_api(const nkcanvas_text_style *text_style,
 
 // api_render.cpp
 nkcanvas_result map_surface_status(nk_result status);
-nkcanvas_result map_renderer_failure(const nkcanvas::UiRenderer *renderer);
+nkcanvas_result map_renderer_failure(const nkcanvas::CanvasRenderer *renderer);
 void discard_stale_renderer(RendererSlot &slot, const nk_surface_frame_target &target);
 nkcanvas_result register_custom_effects(RendererSlot &slot);
 void retain_text_engine(const std::shared_ptr<nkcanvas::TextEngine> &engine,
                         std::vector<nkcanvas::TextEngine *> &engines,
                         std::vector<std::shared_ptr<nkcanvas::TextEngine>> &owners);
-nkcanvas_result register_ui_frame_step(std::unique_ptr<RenderSubmission> submission,
+nkcanvas_result register_canvas_frame_step(std::unique_ptr<RenderSubmission> submission,
                                   nk_surface_frame_step *out_step);
 bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission);
 

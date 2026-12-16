@@ -1,6 +1,6 @@
 // Browser Canvas 2D text backend for Emscripten (NKCANVAS_WEB_CANVAS_TEXT).
 // Replaces HarfBuzz/Skribidi/SheenBidi/libunibreak with CanvasRenderingContext2D measurement
-// and run-level R8Mask rasterization into a shelf-packed atlas consumed by UiRenderer.
+// and run-level R8Mask rasterization into a shelf-packed atlas consumed by CanvasRenderer.
 
 #include "prepare/text_engine.h"
 #include "prepare/text_raster.h"

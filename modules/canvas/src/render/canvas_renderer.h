@@ -36,7 +36,7 @@ struct CustomEffectRegistration {
     std::array<float, 4> ink_overflow{};
 };
 
-struct UiGpuStats {
+struct CanvasGpuStats {
     uint64_t frames = 0;
     uint64_t passes = 0;
     uint64_t draw_calls = 0;
@@ -57,7 +57,7 @@ struct UiGpuStats {
     uint64_t failed_allocations = 0;
 };
 
-struct UiRendererStats {
+struct CanvasRendererStats {
     uint32_t passes = 0;
     uint32_t draws = 0;
     /** State records actually submitted: an encoded pass counts them after redundant-state removal. */
@@ -106,7 +106,7 @@ struct UiRendererStats {
     uint64_t surface_targets_live = 0;
     uint64_t raster_cache_bytes = 0;
     uint64_t cache_resources = 0;
-    UiGpuStats gpu{};
+    CanvasGpuStats gpu{};
 };
 
 struct SurfaceMeshVertex {
@@ -133,9 +133,9 @@ struct UiStreamBufferConfig {
     uint64_t memory_budget_bytes = 64 * 1024 * 1024;
 };
 
-class UiRenderer {
+class CanvasRenderer {
   public:
-    virtual ~UiRenderer() = default;
+    virtual ~CanvasRenderer() = default;
     /** Encode backend commands per pass while the executor exclusively owns the frame. */
     virtual bool encodePassCommands() { return true; }
     virtual bool prepareCommands(const RenderPlan &, const FrameResources &, int, int) { return true; }
@@ -241,14 +241,14 @@ class UiRenderer {
     /** Discards incomplete recorded commands without presenting a partial frame. */
     virtual void abortFrame() { endFrame(); }
     virtual bool resourceLimited() const { return false; }
-    virtual UiRendererStats stats() const = 0;
+    virtual CanvasRendererStats stats() const = 0;
     virtual const char *lastError() const = 0;
 };
 
-std::unique_ptr<UiRenderer> create_ui_renderer(nk_surface surface);
-std::unique_ptr<UiRenderer> create_ui_renderer(nk_surface surface,
+std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface);
+std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface,
                                                const nk_surface_frame_target *frame_target);
-std::unique_ptr<UiRenderer> create_ui_renderer(nk_surface surface,
+std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface,
     const nk_surface_frame_target *frame_target, const UiStreamBufferConfig &streams);
 
 } // namespace nkcanvas

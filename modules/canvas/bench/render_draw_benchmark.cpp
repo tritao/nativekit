@@ -338,7 +338,7 @@ int run(nk_surface surface, int width, int height, const Options &options) {
     nk_surface_frame_target target{};
     target.struct_size = sizeof(target);
     if (nk_surface_get_frame_target(surface, &target) != NK_OK) return 2;
-    auto renderer = create_ui_renderer(surface, &target);
+    auto renderer = create_canvas_renderer(surface, &target);
     if (!renderer || !renderer->initialize()) {
         std::fprintf(stderr, "renderer: %s\n", renderer ? renderer->lastError() : "none");
         return 3;
@@ -354,7 +354,7 @@ int run(nk_surface surface, int width, int height, const Options &options) {
     wall_times.reserve(frames);
     instructions.reserve(frames);
     const InstructionCounter counter;
-    UiRendererStats first{}, last{};
+    CanvasRendererStats first{}, last{};
     uint64_t checksum = 0;
     for (int frame = 0; frame < warmup + frames; ++frame) {
         hover(scene, frame);

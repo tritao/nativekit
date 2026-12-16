@@ -36,7 +36,7 @@ class MeshSurfaceProducer final : public SurfaceProducer {
     bool describe(int requested_width, int requested_height,
                   SurfaceDescriptor &description) const override;
     uint32_t generation() const override { return generation_; }
-    SurfaceRenderResult render(UiRenderer &renderer, ResourceId target,
+    SurfaceRenderResult render(CanvasRenderer &renderer, ResourceId target,
                                const SurfaceDescriptor &description) const override;
     std::shared_ptr<const SurfaceProducer> snapshot_for_frame() const override;
 

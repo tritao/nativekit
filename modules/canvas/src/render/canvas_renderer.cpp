@@ -11,12 +11,12 @@
 
 namespace nkcanvas {
 
-using namespace ui_renderer_detail;
+using namespace canvas_renderer_detail;
 
 namespace {
 
 template <typename Table>
-bool create_shader(UiRendererImpl::State &state, const Table &table, nkgpu_shader &out_shader) {
+bool create_shader(CanvasRendererImpl::State &state, const Table &table, nkgpu_shader &out_shader) {
     return gpu_result(state, nkgpu_shader_create_from_table(state.renderer, table,
                                                             std::size(table), &out_shader));
 }
@@ -40,7 +40,7 @@ struct PipelineOptions {
     bool instanced = false;
 };
 
-bool create_pipeline(UiRendererImpl::State &state, nkgpu_shader shader, uint32_t stride,
+bool create_pipeline(CanvasRendererImpl::State &state, nkgpu_shader shader, uint32_t stride,
                      std::span<const VertexAttribute> attributes,
                      const PipelineOptions &options, nkgpu_pipeline &out_pipeline) {
     nkgpu_pipeline_builder builder{};
@@ -66,7 +66,7 @@ bool create_pipeline(UiRendererImpl::State &state, nkgpu_shader shader, uint32_t
     return gpu_result(state, nkgpu_pipeline_end(builder, &out_pipeline));
 }
 
-bool create_pipeline(UiRendererImpl::State &state, nkgpu_shader shader, uint32_t stride,
+bool create_pipeline(CanvasRendererImpl::State &state, nkgpu_shader shader, uint32_t stride,
                      std::initializer_list<VertexAttribute> attributes,
                      const PipelineOptions &options, nkgpu_pipeline &out_pipeline) {
     return create_pipeline(state, shader, stride, std::span{attributes}, options, out_pipeline);
@@ -92,7 +92,7 @@ const char *custom_fragment_source(nkgpu_backend backend,
                                           : registration.glsl410_fragment;
 }
 
-bool create_custom_effect(UiRendererImpl::State &state,
+bool create_custom_effect(CanvasRendererImpl::State &state,
                           const CustomEffectRegistration &registration, nkgpu_shader &out_shader,
                           nkgpu_pipeline &out_pipeline) {
     if (!registration.registration_id || !registration.name || !registration.name[0] ||
@@ -128,10 +128,10 @@ nkgpu_stencil_face_state stencil_face(nkgpu_compare_func compare, nkgpu_stencil_
 
 } // namespace
 
-namespace ui_renderer_detail {
+namespace canvas_renderer_detail {
 
 template <typename Table>
-static bool ensure_texture_pipeline(UiRendererImpl::State &state, const Table &table,
+static bool ensure_texture_pipeline(CanvasRendererImpl::State &state, const Table &table,
                                     nkgpu_shader &shader, nkgpu_pipeline &pipeline) {
     if (pipeline.id)
         return true;
@@ -146,7 +146,7 @@ static bool ensure_texture_pipeline(UiRendererImpl::State &state, const Table &t
                            color_options, pipeline);
 }
 
-bool ensure_composite_pipeline(UiRendererImpl::State &state) {
+bool ensure_composite_pipeline(CanvasRendererImpl::State &state) {
     return ensure_texture_pipeline(state, shader_source::composite_default_table,
                                    state.composite_shader, state.composite_pipeline);
 }
@@ -162,7 +162,7 @@ static nkgpu_stencil_state make_stencil_state(nkgpu_stencil_face_state front,
     return result;
 }
 
-bool ensure_clear_pipeline(UiRendererImpl::State &state) {
+bool ensure_clear_pipeline(CanvasRendererImpl::State &state) {
     if (state.clear_pipeline.id)
         return true;
     if (!state.solid_shader.id &&
@@ -173,7 +173,7 @@ bool ensure_clear_pipeline(UiRendererImpl::State &state) {
                            PipelineOptions{}, state.clear_pipeline);
 }
 
-bool ensure_fill_stencil_pipeline(UiRendererImpl::State &state, bool even_odd) {
+bool ensure_fill_stencil_pipeline(CanvasRendererImpl::State &state, bool even_odd) {
     auto &pipeline = even_odd ? state.fill_stencil_even_odd_pipeline : state.fill_stencil_pipeline;
     if (pipeline.id)
         return true;
@@ -201,7 +201,7 @@ bool ensure_fill_stencil_pipeline(UiRendererImpl::State &state, bool even_odd) {
                            pipeline);
 }
 
-static bool ensure_path_variant(UiRendererImpl::State &state, const PipelineOptions &options,
+static bool ensure_path_variant(CanvasRendererImpl::State &state, const PipelineOptions &options,
                                 nkgpu_pipeline &pipeline) {
     if (pipeline.id)
         return true;
@@ -214,7 +214,7 @@ static bool ensure_path_variant(UiRendererImpl::State &state, const PipelineOpti
                            options, pipeline);
 }
 
-bool ensure_path_pipeline(UiRendererImpl::State &state) {
+bool ensure_path_pipeline(CanvasRendererImpl::State &state) {
     if (state.path_pipeline.id)
         return true;
     const auto premultiplied = premultiplied_blend();
@@ -223,7 +223,7 @@ bool ensure_path_pipeline(UiRendererImpl::State &state) {
     return ensure_path_variant(state, options, state.path_pipeline);
 }
 
-bool ensure_path_cover_pipeline(UiRendererImpl::State &state) {
+bool ensure_path_cover_pipeline(CanvasRendererImpl::State &state) {
     if (state.path_cover_pipeline.id)
         return true;
     const auto premultiplied = premultiplied_blend();
@@ -236,7 +236,7 @@ bool ensure_path_cover_pipeline(UiRendererImpl::State &state) {
     return ensure_path_variant(state, options, state.path_cover_pipeline);
 }
 
-bool ensure_path_fringe_pipeline(UiRendererImpl::State &state) {
+bool ensure_path_fringe_pipeline(CanvasRendererImpl::State &state) {
     if (state.path_fringe_pipeline.id)
         return true;
     const auto premultiplied = premultiplied_blend();
@@ -249,37 +249,37 @@ bool ensure_path_fringe_pipeline(UiRendererImpl::State &state) {
     return ensure_path_variant(state, options, state.path_fringe_pipeline);
 }
 
-bool apply_effect_region_impl(UiRendererImpl &renderer, ResourceId source,
+bool apply_effect_region_impl(CanvasRendererImpl &renderer, ResourceId source,
                               const EffectDescriptor &effect, float x, float y, float region_width,
                               float region_height);
-bool apply_custom_effect_region_impl(UiRendererImpl &renderer, ResourceId source,
+bool apply_custom_effect_region_impl(CanvasRendererImpl &renderer, ResourceId source,
                                      const CustomEffectDescriptor &effect, float x, float y,
                                      float region_width, float region_height);
-bool apply_mask_impl(UiRendererImpl &renderer, ResourceId source, const MaskDescriptor &mask,
+bool apply_mask_impl(CanvasRendererImpl &renderer, ResourceId source, const MaskDescriptor &mask,
                      const PreparedTexture *image);
-bool draw_surface_mesh_impl(UiRendererImpl &renderer, const SurfaceMeshView &mesh);
+bool draw_surface_mesh_impl(CanvasRendererImpl &renderer, const SurfaceMeshView &mesh);
 
-static bool ensure_effect_pipeline_impl(UiRendererImpl::State &state) {
+static bool ensure_effect_pipeline_impl(CanvasRendererImpl::State &state) {
     return ensure_texture_pipeline(state, shader_source::effect_default_table, state.effect_shader,
                                    state.effect_pipeline);
 }
 
-static bool ensure_blur_pipeline_impl(UiRendererImpl::State &state) {
+static bool ensure_blur_pipeline_impl(CanvasRendererImpl::State &state) {
     return ensure_texture_pipeline(state, shader_source::blur_default_table, state.blur_shader,
                                    state.blur_pipeline);
 }
 
-static bool ensure_drop_shadow_pipeline_impl(UiRendererImpl::State &state) {
+static bool ensure_drop_shadow_pipeline_impl(CanvasRendererImpl::State &state) {
     return ensure_texture_pipeline(state, shader_source::drop_shadow_default_table,
                                    state.drop_shadow_shader, state.drop_shadow_pipeline);
 }
 
-static bool ensure_mask_pipeline_impl(UiRendererImpl::State &state) {
+static bool ensure_mask_pipeline_impl(CanvasRendererImpl::State &state) {
     return ensure_texture_pipeline(state, shader_source::mask_default_table, state.mask_shader,
                                    state.mask_pipeline);
 }
 
-static bool ensure_surface_mesh_pipeline_impl(UiRendererImpl::State &state) {
+static bool ensure_surface_mesh_pipeline_impl(CanvasRendererImpl::State &state) {
     if (state.surface_mesh_pipeline.id)
         return true;
     if (!state.surface_mesh_shader.id &&
@@ -296,64 +296,64 @@ static bool ensure_surface_mesh_pipeline_impl(UiRendererImpl::State &state) {
                            surface_options, state.surface_mesh_pipeline);
 }
 
-bool ensure_effect_pipeline(UiRendererImpl::State &state) {
+bool ensure_effect_pipeline(CanvasRendererImpl::State &state) {
     return renderer_hooks::ensure_effect ? renderer_hooks::ensure_effect(state) : false;
 }
 
-bool ensure_blur_pipeline(UiRendererImpl::State &state) {
+bool ensure_blur_pipeline(CanvasRendererImpl::State &state) {
     return renderer_hooks::ensure_blur ? renderer_hooks::ensure_blur(state) : false;
 }
 
-bool ensure_drop_shadow_pipeline(UiRendererImpl::State &state) {
+bool ensure_drop_shadow_pipeline(CanvasRendererImpl::State &state) {
     return renderer_hooks::ensure_drop_shadow ? renderer_hooks::ensure_drop_shadow(state) : false;
 }
 
-bool ensure_mask_pipeline(UiRendererImpl::State &state) {
+bool ensure_mask_pipeline(CanvasRendererImpl::State &state) {
     return renderer_hooks::ensure_mask ? renderer_hooks::ensure_mask(state) : false;
 }
 
-bool ensure_surface_mesh_pipeline(UiRendererImpl::State &state) {
+bool ensure_surface_mesh_pipeline(CanvasRendererImpl::State &state) {
     return renderer_hooks::ensure_surface_mesh ? renderer_hooks::ensure_surface_mesh(state) : false;
 }
 
-} // namespace ui_renderer_detail
+} // namespace canvas_renderer_detail
 
 namespace renderer_hooks {
 
-bool (*ensure_effect)(UiRendererImpl::State &) = nullptr;
-bool (*ensure_blur)(UiRendererImpl::State &) = nullptr;
-bool (*ensure_drop_shadow)(UiRendererImpl::State &) = nullptr;
-bool (*ensure_mask)(UiRendererImpl::State &) = nullptr;
-bool (*ensure_surface_mesh)(UiRendererImpl::State &) = nullptr;
-bool (*apply_effect_region)(UiRendererImpl &, ResourceId, const EffectDescriptor &, float, float,
+bool (*ensure_effect)(CanvasRendererImpl::State &) = nullptr;
+bool (*ensure_blur)(CanvasRendererImpl::State &) = nullptr;
+bool (*ensure_drop_shadow)(CanvasRendererImpl::State &) = nullptr;
+bool (*ensure_mask)(CanvasRendererImpl::State &) = nullptr;
+bool (*ensure_surface_mesh)(CanvasRendererImpl::State &) = nullptr;
+bool (*apply_effect_region)(CanvasRendererImpl &, ResourceId, const EffectDescriptor &, float, float,
                             float, float) = nullptr;
-bool (*apply_custom_effect_region)(UiRendererImpl &, ResourceId, const CustomEffectDescriptor &,
+bool (*apply_custom_effect_region)(CanvasRendererImpl &, ResourceId, const CustomEffectDescriptor &,
                                    float, float, float, float) = nullptr;
-bool (*apply_mask)(UiRendererImpl &, ResourceId, const MaskDescriptor &,
+bool (*apply_mask)(CanvasRendererImpl &, ResourceId, const MaskDescriptor &,
                    const PreparedTexture *) = nullptr;
-bool (*draw_surface_mesh)(UiRendererImpl &, const SurfaceMeshView &) = nullptr;
+bool (*draw_surface_mesh)(CanvasRendererImpl &, const SurfaceMeshView &) = nullptr;
 
 } // namespace renderer_hooks
 
 void register_display_list_renderer_hooks() {
-    renderer_hooks::ensure_effect = &ui_renderer_detail::ensure_effect_pipeline_impl;
-    renderer_hooks::ensure_blur = &ui_renderer_detail::ensure_blur_pipeline_impl;
-    renderer_hooks::ensure_drop_shadow = &ui_renderer_detail::ensure_drop_shadow_pipeline_impl;
-    renderer_hooks::ensure_mask = &ui_renderer_detail::ensure_mask_pipeline_impl;
-    renderer_hooks::apply_effect_region = &ui_renderer_detail::apply_effect_region_impl;
+    renderer_hooks::ensure_effect = &canvas_renderer_detail::ensure_effect_pipeline_impl;
+    renderer_hooks::ensure_blur = &canvas_renderer_detail::ensure_blur_pipeline_impl;
+    renderer_hooks::ensure_drop_shadow = &canvas_renderer_detail::ensure_drop_shadow_pipeline_impl;
+    renderer_hooks::ensure_mask = &canvas_renderer_detail::ensure_mask_pipeline_impl;
+    renderer_hooks::apply_effect_region = &canvas_renderer_detail::apply_effect_region_impl;
     renderer_hooks::apply_custom_effect_region =
-        &ui_renderer_detail::apply_custom_effect_region_impl;
-    renderer_hooks::apply_mask = &ui_renderer_detail::apply_mask_impl;
+        &canvas_renderer_detail::apply_custom_effect_region_impl;
+    renderer_hooks::apply_mask = &canvas_renderer_detail::apply_mask_impl;
 }
 
 void register_surface_mesh_renderer_hooks() {
-    renderer_hooks::ensure_surface_mesh = &ui_renderer_detail::ensure_surface_mesh_pipeline_impl;
-    renderer_hooks::draw_surface_mesh = &ui_renderer_detail::draw_surface_mesh_impl;
+    renderer_hooks::ensure_surface_mesh = &canvas_renderer_detail::ensure_surface_mesh_pipeline_impl;
+    renderer_hooks::draw_surface_mesh = &canvas_renderer_detail::draw_surface_mesh_impl;
 }
 
-UiRendererImpl::UiRendererImpl(nk_surface surface) : UiRendererImpl(surface, nullptr) {}
+CanvasRendererImpl::CanvasRendererImpl(nk_surface surface) : CanvasRendererImpl(surface, nullptr) {}
 
-UiRendererImpl::UiRendererImpl(nk_surface surface, const nk_surface_frame_target *frame_target,
+CanvasRendererImpl::CanvasRendererImpl(nk_surface surface, const nk_surface_frame_target *frame_target,
                                const UiStreamBufferConfig &streams)
     : state_(new State) {
     state_->stream_config = streams;
@@ -371,7 +371,7 @@ UiRendererImpl::UiRendererImpl(nk_surface surface, const nk_surface_frame_target
     state_->graphics_api = nkgpu_query_graphics_api(state_->renderer);
 }
 
-UiRendererImpl::~UiRendererImpl() {
+CanvasRendererImpl::~CanvasRendererImpl() {
     if (!state_)
         return;
     if (state_->in_frame)
@@ -383,7 +383,7 @@ UiRendererImpl::~UiRendererImpl() {
     delete state_;
 }
 
-bool UiRendererImpl::initialize() {
+bool CanvasRendererImpl::initialize() {
     if (!state_ || !state_->renderer.id)
         return fail(*state_, "NativeKit GPU renderer creation failed");
     if (state_->initialized)
@@ -467,15 +467,15 @@ bool UiRendererImpl::initialize() {
     return true;
 }
 
-nkgpu_renderer UiRendererImpl::gpuRenderer() const {
+nkgpu_renderer CanvasRendererImpl::gpuRenderer() const {
     return state_ ? state_->renderer : nkgpu_renderer{};
 }
 
-bool UiRendererImpl::valid() const {
+bool CanvasRendererImpl::valid() const {
     return state_ && state_->initialized && !lost();
 }
 
-bool UiRendererImpl::lost() const {
+bool CanvasRendererImpl::lost() const {
     if (!state_ || !state_->renderer.id)
         return false;
     nkgpu_renderer_state renderer_state = NKGPU_RENDERER_READY;
@@ -483,14 +483,14 @@ bool UiRendererImpl::lost() const {
            renderer_state == NKGPU_RENDERER_LOST;
 }
 
-bool UiRendererImpl::encodePassCommands() {
+bool CanvasRendererImpl::encodePassCommands() {
     if (!state_ || !state_->in_frame || state_->in_pass || state_->recording)
         return state_ ? fail(*state_, "pass encoding requires an immediate frame between passes") : false;
     state_->encoding_pass = true;
     return true;
 }
 
-bool UiRendererImpl::beginFrame(bool record, const nk_surface_frame_target *frame_target) {
+bool CanvasRendererImpl::beginFrame(bool record, const nk_surface_frame_target *frame_target) {
     if (!valid() || state_->in_frame)
         return fail(*state_, "invalid UI frame state");
     state_->resource_limited = false;
@@ -530,7 +530,7 @@ bool UiRendererImpl::beginFrame(bool record, const nk_surface_frame_target *fram
     return true;
 }
 
-bool UiRendererImpl::registerCustomEffect(const CustomEffectRegistration &registration) {
+bool CanvasRendererImpl::registerCustomEffect(const CustomEffectRegistration &registration) {
     if (!state_->initialized)
         return fail(*state_, "custom effects require an initialized UI renderer");
     if (!registration.registration_id || !registration.name ||
@@ -549,7 +549,7 @@ bool UiRendererImpl::registerCustomEffect(const CustomEffectRegistration &regist
     return true;
 }
 
-bool UiRendererImpl::endFrame() {
+bool CanvasRendererImpl::endFrame() {
     if (!state_ || !state_->in_frame)
         return true;
     if (state_->in_pass && !endPass())
@@ -586,7 +586,7 @@ bool UiRendererImpl::endFrame() {
     return true;
 }
 
-void UiRendererImpl::abortFrame() {
+void CanvasRendererImpl::abortFrame() {
     if (!state_ || !state_->in_frame)
         return;
     if (state_->batch.id) nkgpu_batch_destroy(state_->batch);
@@ -614,12 +614,12 @@ void UiRendererImpl::abortFrame() {
     for (auto &[id, surface] : state_->surfaces) surface.generation = 0;
 }
 
-bool UiRendererImpl::resourceLimited() const { return state_ && state_->resource_limited; }
+bool CanvasRendererImpl::resourceLimited() const { return state_ && state_->resource_limited; }
 
-UiRendererStats UiRendererImpl::stats() const {
+CanvasRendererStats CanvasRendererImpl::stats() const {
     if (!state_)
         return {};
-    UiRendererStats stats = state_->stats;
+    CanvasRendererStats stats = state_->stats;
     stats.atlas_pages = state_->atlases.size();
     stats.atlas_bytes = 0;
     for (const auto &[key, atlas] : state_->atlases) {
@@ -666,27 +666,27 @@ UiRendererStats UiRendererImpl::stats() const {
     return stats;
 }
 
-const char *UiRendererImpl::lastError() const {
+const char *CanvasRendererImpl::lastError() const {
     return state_ ? state_->error.c_str() : "UI renderer is unavailable";
 }
 
-std::unique_ptr<UiRenderer> create_ui_renderer(nk_surface surface) {
+std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface) {
     if (!surface)
         return nullptr;
-    return std::make_unique<UiRendererImpl>(surface);
+    return std::make_unique<CanvasRendererImpl>(surface);
 }
 
-std::unique_ptr<UiRenderer> create_ui_renderer(nk_surface surface,
+std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface,
                                                const nk_surface_frame_target *frame_target) {
     if (!surface)
         return nullptr;
-    return std::make_unique<UiRendererImpl>(surface, frame_target);
+    return std::make_unique<CanvasRendererImpl>(surface, frame_target);
 }
 
-std::unique_ptr<UiRenderer> create_ui_renderer(nk_surface surface,
+std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface,
     const nk_surface_frame_target *frame_target, const UiStreamBufferConfig &streams) {
     if (!surface) return nullptr;
-    return std::make_unique<UiRendererImpl>(surface, frame_target, streams);
+    return std::make_unique<CanvasRendererImpl>(surface, frame_target, streams);
 }
 
 } // namespace nkcanvas

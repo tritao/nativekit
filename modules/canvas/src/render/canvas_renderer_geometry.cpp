@@ -11,11 +11,11 @@
 
 namespace nkcanvas {
 
-using namespace ui_renderer_detail;
+using namespace canvas_renderer_detail;
 
 namespace {
 
-bool same_draw_mesh(const UiRendererImpl::State::DrawMesh &a, const UiRendererImpl::State::DrawMesh &b) {
+bool same_draw_mesh(const CanvasRendererImpl::State::DrawMesh &a, const CanvasRendererImpl::State::DrawMesh &b) {
     return a.pipeline.id == b.pipeline.id && a.sampler.id == b.sampler.id && a.image.id == b.image.id &&
         a.vertex_page == b.vertex_page && a.index_page == b.index_page && a.vertex_offset == b.vertex_offset &&
         a.index_offset == b.index_offset && a.stride == b.stride && a.count == b.count && a.indices == b.indices &&
@@ -25,7 +25,7 @@ bool same_draw_mesh(const UiRendererImpl::State::DrawMesh &a, const UiRendererIm
         a.instanced == b.instanced;
 }
 
-bool same_kept(const UiRendererImpl::State::KeptRun &a, const UiRendererImpl::State::KeptRun &b) {
+bool same_kept(const CanvasRendererImpl::State::KeptRun &a, const CanvasRendererImpl::State::KeptRun &b) {
     if (a.within != b.within || a.entries != b.entries || a.serials != b.serials || a.meshes.size() != b.meshes.size()) return false;
     for (std::size_t index = 0; index < a.meshes.size(); ++index)
         if (!same_draw_mesh(a.meshes[index], b.meshes[index])) return false;
@@ -63,7 +63,7 @@ uint64_t parameters_generation(const RenderCommand &command) {
 
 /* Whether what a pipeline paints follows its vertices' positions alone (not the position before placement, as a path's
    paint does), so a copy of a mesh's vertices moved by whole pixels draws the mesh moved. */
-bool movable_pipeline(const UiRendererImpl::State &state, nkgpu_pipeline pipeline) {
+bool movable_pipeline(const CanvasRendererImpl::State &state, nkgpu_pipeline pipeline) {
     if (!pipeline.id) return false;
     for (const auto movable : {state.ui_fill_pipeline, state.ui_glyph_pipeline, state.ui_shadow_pipeline,
                                state.solid_pipeline, state.fill_stencil_pipeline,
@@ -73,9 +73,9 @@ bool movable_pipeline(const UiRendererImpl::State &state, nkgpu_pipeline pipelin
 }
 
 using Pixels = std::array<int32_t, 4>;
-using Area = UiRendererImpl::State::Area;
+using Area = CanvasRendererImpl::State::Area;
 
-bool binds_like(const UiRendererImpl::State::DrawMesh &a, const UiRendererImpl::State::DrawMesh &b) {
+bool binds_like(const CanvasRendererImpl::State::DrawMesh &a, const CanvasRendererImpl::State::DrawMesh &b) {
     return a.image.id == b.image.id && a.sampler.id == b.sampler.id;
 }
 
@@ -152,8 +152,8 @@ Area command_area(const RenderCommand &command, const std::array<float, 2> &offs
 }
 
 /* Draws a batch: its bindings and uniforms once, a placed one's moved by its shift, and its indices in one draw. */
-bool draw_batch(UiRendererImpl::State &state, const UiRendererImpl::State::PreparedPass &pass,
-                const UiRendererImpl::State::Batch &batch) {
+bool draw_batch(CanvasRendererImpl::State &state, const CanvasRendererImpl::State::PreparedPass &pass,
+                const CanvasRendererImpl::State::Batch &batch) {
     const auto &head = batch.head;
     auto &geometry = *state.geometry;
     if (!emit_scissor(state, static_cast<uint32_t>(head.scissor[0]), head.scissor[1], head.scissor[2], head.scissor[3],
@@ -225,7 +225,7 @@ bool draw_batch(UiRendererImpl::State &state, const UiRendererImpl::State::Prepa
 
 } // namespace
 
-bool UiRendererImpl::prepareCommands(const RenderPlan &plan, const FrameResources &resources,
+bool CanvasRendererImpl::prepareCommands(const RenderPlan &plan, const FrameResources &resources,
                                       int width, int height) {
     using DrawMesh = State::DrawMesh;
     using KeptRun = State::KeptRun;
@@ -1386,11 +1386,11 @@ bool UiRendererImpl::prepareCommands(const RenderPlan &plan, const FrameResource
     return true;
 }
 
-bool UiRendererImpl::preparedPass(std::size_t pass) const {
+bool CanvasRendererImpl::preparedPass(std::size_t pass) const {
     return pass < state_->prepared_passes.size() && state_->prepared_passes[pass].prepared;
 }
 
-bool UiRendererImpl::drawPreparedPass(std::size_t pass, const PreparedCommandDraw &draw) {
+bool CanvasRendererImpl::drawPreparedPass(std::size_t pass, const PreparedCommandDraw &draw) {
     if (!preparedPass(pass)) return fail(*state_, "pass was not prepared");
     const auto &prepared = state_->prepared_passes[pass];
     for (const auto &band : prepared.bands) {
@@ -1407,7 +1407,7 @@ bool UiRendererImpl::drawPreparedPass(std::size_t pass, const PreparedCommandDra
     return true;
 }
 
-std::array<uint64_t, 3> UiRendererImpl::geometryCacheStats() const {
+std::array<uint64_t, 3> CanvasRendererImpl::geometryCacheStats() const {
     return state_->geometry ? std::array<uint64_t, 3>{state_->geometry->hits, state_->geometry->misses,
                                                      state_->geometry->size_bytes()} : std::array<uint64_t, 3>{};
 }

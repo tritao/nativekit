@@ -21,7 +21,7 @@ static void apply_gpu_frame_timing(RendererSlot &slot);
 
 namespace {
 
-void accumulate_gpu_lifetime(nkcanvas::UiGpuStats &total, const nkcanvas::UiGpuStats &current) {
+void accumulate_gpu_lifetime(nkcanvas::CanvasGpuStats &total, const nkcanvas::CanvasGpuStats &current) {
     total.frames += current.frames;
     total.passes += current.passes;
     total.draw_calls += current.draw_calls;
@@ -41,7 +41,7 @@ nkcanvas_result map_surface_status(nk_result status) {
     return status == NK_ERROR_SURFACE_LOST ? NKCANVAS_ERROR_RESOURCE_LIMIT : NKCANVAS_ERROR_RENDERING;
 }
 
-nkcanvas_result map_renderer_failure(const nkcanvas::UiRenderer *renderer) {
+nkcanvas_result map_renderer_failure(const nkcanvas::CanvasRenderer *renderer) {
     return renderer && (renderer->resourceLimited() || renderer->lost())
                ? NKCANVAS_ERROR_RESOURCE_LIMIT
                : NKCANVAS_ERROR_RENDERING;
@@ -61,8 +61,8 @@ void discard_stale_renderer(RendererSlot &slot, const nk_surface_frame_target &t
         slot.backend_context_generation != target.reserved[0];
     if (!was_lost && !api_changed && !device_changed && !context_changed)
         return;
-    const nkcanvas::UiRendererStats old_stats = slot.renderer->stats();
-    const nkcanvas::UiGpuStats &old = old_stats.gpu;
+    const nkcanvas::CanvasRendererStats old_stats = slot.renderer->stats();
+    const nkcanvas::CanvasGpuStats &old = old_stats.gpu;
     accumulate_gpu_lifetime(slot.retired_gpu, old);
     slot.retired_gpu.resource_destructions += old.buffers_live + old.images_live +
                                               old.samplers_live + old.shaders_live +
@@ -129,7 +129,7 @@ void finish_counted_step(RenderSubmission &submission) noexcept {
 /* A renderer's backend handed to the render thread to release. The waiting caller and the task
    share it. */
 struct RendererRelease {
-    std::unique_ptr<nkcanvas::UiRenderer> renderer;
+    std::unique_ptr<nkcanvas::CanvasRenderer> renderer;
     std::mutex mutex;
     std::condition_variable condition;
     bool released = false;
@@ -171,9 +171,9 @@ void finish_renderer_release(void *data) noexcept {
 /* Releases a renderer's backend before returning, on every platform: a surface cannot close while
    its GPU resources remain. With a render thread the backend belongs to that thread, so the
    release runs there, after the work queued before it that still uses the backend. */
-void run_after_render_work(std::unique_ptr<nkcanvas::UiRenderer> renderer);
+void run_after_render_work(std::unique_ptr<nkcanvas::CanvasRenderer> renderer);
 
-void release_renderer_backend(std::unique_ptr<nkcanvas::UiRenderer> renderer) {
+void release_renderer_backend(std::unique_ptr<nkcanvas::CanvasRenderer> renderer) {
     if (!renderer)
         return;
     if (!nk::core::render_executor_physical() || nk_executor_is_current(NK_EXECUTOR_RENDER)) {
@@ -185,7 +185,7 @@ void release_renderer_backend(std::unique_ptr<nkcanvas::UiRenderer> renderer) {
 
 /* Waits for the render work queued so far, releasing `renderer` (when there is one) on the render
    thread after it. */
-void run_after_render_work(std::unique_ptr<nkcanvas::UiRenderer> renderer) {
+void run_after_render_work(std::unique_ptr<nkcanvas::CanvasRenderer> renderer) {
     auto release = std::make_shared<RendererRelease>();
     release->renderer = std::move(renderer);
     auto *task = new std::shared_ptr<RendererRelease>(release);
@@ -222,11 +222,11 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
            frame left the context current on this thread. */
         nk_graphics_unbind_frame_target(&submission.frame_target);
     render_cost.mark(0);
-    nkcanvas::UiRenderer *renderer_impl = nullptr;
+    nkcanvas::CanvasRenderer *renderer_impl = nullptr;
     bool new_backend = false;
     nkgpu_frame_timing gpu_timing{};
     bool have_gpu_timing = false;
-    nkcanvas::UiRendererStats published_stats{};
+    nkcanvas::CanvasRendererStats published_stats{};
     bool have_published_stats = false;
     if (bound) {
         std::shared_lock<std::shared_mutex> renderer_execution_lock(renderer_execution_mutex,
@@ -244,7 +244,7 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
                 }
                 if (!slot->renderer) {
                     slot->renderer =
-                        nkcanvas::create_ui_renderer(submission.surface, &submission.frame_target);
+                        nkcanvas::create_canvas_renderer(submission.surface, &submission.frame_target);
                     slot->backend_api = submission.frame_target.api;
                     slot->backend_device = submission.frame_target.device;
                     slot->backend_native_device = submission.frame_target.native_device;
@@ -363,7 +363,7 @@ void clear_path_cache(RendererSlot &renderer) {
 
 namespace nkcanvas_api {
 
-nkcanvas_result register_ui_frame_step(std::unique_ptr<RenderSubmission> submission,
+nkcanvas_result register_canvas_frame_step(std::unique_ptr<RenderSubmission> submission,
                                   nk_surface_frame_step *out_step) {
     submission->frame = submission->frame_target.frame;
     submission->enqueued_at_ns = nk_time_now_ns();
@@ -483,7 +483,7 @@ extern "C" nkcanvas_result nkcanvas_renderer_prepare(nkcanvas_renderer renderer,
         return NKCANVAS_ERROR_INVALID_HANDLE;
     discard_stale_renderer(*slot, target);
     if (!slot->renderer) {
-        slot->renderer = nkcanvas::create_ui_renderer(surface);
+        slot->renderer = nkcanvas::create_canvas_renderer(surface);
         if (!slot->renderer)
             return NKCANVAS_ERROR_RENDERING;
         slot->backend_api = target.api;
@@ -529,7 +529,7 @@ extern "C" nkcanvas_result nkcanvas_renderer_destroy(nkcanvas_renderer renderer)
         if (pending)
             run_after_render_work(nullptr);
     }
-    std::unique_ptr<nkcanvas::UiRenderer> backend;
+    std::unique_ptr<nkcanvas::CanvasRenderer> backend;
     {
         std::lock_guard<std::mutex> lock(renderers_mutex);
         auto *slot = resolve(renderer);
@@ -622,7 +622,7 @@ extern "C" nkcanvas_result nkcanvas_renderer_get_stats(nkcanvas_renderer rendere
     *out_stats = slot->stats;
     out_stats->struct_size = sizeof(*out_stats);
     out_stats->paths.cache.entries = slot->paths.size();
-    const nkcanvas::UiGpuStats &retired = slot->retired_gpu;
+    const nkcanvas::CanvasGpuStats &retired = slot->retired_gpu;
     out_stats->gpu.frames = retired.frames;
     out_stats->gpu.passes = retired.passes;
     out_stats->gpu.draw_calls = retired.draw_calls;
@@ -633,7 +633,7 @@ extern "C" nkcanvas_result nkcanvas_renderer_get_stats(nkcanvas_renderer rendere
     out_stats->gpu.device_losses = retired.device_losses;
     out_stats->gpu.failed_allocations = retired.failed_allocations;
     const bool threaded = nk::core::render_executor_physical();
-    nkcanvas::UiRendererStats ui_stats{};
+    nkcanvas::CanvasRendererStats ui_stats{};
     bool have_ui_stats = false;
     if (threaded) {
         if (slot->has_published_renderer_stats) {
@@ -645,7 +645,7 @@ extern "C" nkcanvas_result nkcanvas_renderer_get_stats(nkcanvas_renderer rendere
         have_ui_stats = true;
     }
     if (have_ui_stats) {
-        const nkcanvas::UiGpuStats &gpu = ui_stats.gpu;
+        const nkcanvas::CanvasGpuStats &gpu = ui_stats.gpu;
         out_stats->gpu.frames += gpu.frames;
         out_stats->gpu.passes += gpu.passes;
         out_stats->gpu.draw_calls += gpu.draw_calls;

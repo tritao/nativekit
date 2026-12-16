@@ -23,7 +23,7 @@
 #include <vector>
 
 namespace {
-bool check(bool value, const char *message, nkcanvas::UiRenderer *renderer = nullptr) {
+bool check(bool value, const char *message, nkcanvas::CanvasRenderer *renderer = nullptr) {
     if (!value) std::fprintf(stderr, "stream buffers: %s: %s\n", message,
         renderer ? renderer->lastError() : nk_last_error());
     return value;
@@ -81,7 +81,7 @@ bool pixels_match(bool swapped = false) {
     return left[0] > 240 && left[2] < 10 && right[0] < 10 && right[2] > 240;
 }
 bool rounded_fills(nk_surface surface) {
-    auto renderer = nkcanvas::create_ui_renderer(surface);
+    auto renderer = nkcanvas::create_canvas_renderer(surface);
     if (!renderer || !renderer->initialize()) return false;
     nkcanvas::PreparedPaint paint{};
     paint.transform[0] = paint.transform[3] = paint.feather = 1;
@@ -322,7 +322,7 @@ bool batch_storage() {
 }
 
 bool raster_reuse(nk_surface surface, bool recorded, bool encoded = false) {
-    auto renderer = nkcanvas::create_ui_renderer(surface);
+    auto renderer = nkcanvas::create_canvas_renderer(surface);
     if (!check(renderer && renderer->initialize(), "initialize raster reuse", renderer.get())) return false;
     const auto begin = [&] {
         return renderer->beginFrame(recorded) && (!encoded || renderer->encodePassCommands());
@@ -331,7 +331,7 @@ bool raster_reuse(nk_surface surface, bool recorded, bool encoded = false) {
     auto blue = texture(2, {0, 0, 255, 255});
     auto white = texture(3, {255, 255, 255, 255});
     const auto target = nkcanvas::make_resource_id(nkcanvas::ResourceKind::RenderTarget, 1, 0x8000);
-    nkcanvas::UiRendererStats full{};
+    nkcanvas::CanvasRendererStats full{};
     // Establish the borrowed window framebuffer before the offscreen passes.
     // Overflow the 128-entry cache with equal-sized, changing contents. Its
     // GPU allocation count must plateau while every new result still renders.
@@ -412,7 +412,7 @@ bool raster_reuse(nk_surface surface, bool recorded, bool encoded = false) {
 }
 bool run(nk_surface surface, bool recorded, bool encoded = false) {
     nkcanvas::UiStreamBufferConfig config{64, 64, 64, 8192};
-    auto renderer = nkcanvas::create_ui_renderer(surface, nullptr, config);
+    auto renderer = nkcanvas::create_canvas_renderer(surface, nullptr, config);
     if (!check(renderer && renderer->initialize(), "initialize", renderer.get())) return false;
     const auto begin = [&] {
         return renderer->beginFrame(recorded) && (!encoded || renderer->encodePassCommands());
@@ -427,7 +427,7 @@ bool run(nk_surface surface, bool recorded, bool encoded = false) {
     std::vector<uint32_t> indices;
     for (int index = 0; index < 64; ++index) indices.insert(indices.end(), {0, 1, 2});
     nkcanvas::SurfaceMeshView mesh{vertices, indices, {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}};
-    nkcanvas::UiRendererStats high_water{};
+    nkcanvas::CanvasRendererStats high_water{};
     for (int frame = 0; frame < 6; ++frame) {
         if (!check(begin() && renderer->beginWindowPass(64, 64, true),
                    "begin frame", renderer.get())) return false;
@@ -453,7 +453,7 @@ bool run(nk_surface surface, bool recorded, bool encoded = false) {
     // A rejected recorded frame must not be replayed, and its next frame must work.
     // The four initial stream pages (vertex, two small vertex, index) fill the budget: the next page exceeds it.
     config.memory_budget_bytes = 256;
-    renderer = nkcanvas::create_ui_renderer(surface, nullptr, config);
+    renderer = nkcanvas::create_canvas_renderer(surface, nullptr, config);
     if (!check(renderer->initialize(), "initialize bounded renderer", renderer.get())) return false;
     for (int attempt = 0; attempt < 3; ++attempt) {
         if (!check(begin() && renderer->beginWindowPass(64, 64, true) &&
@@ -468,7 +468,7 @@ bool run(nk_surface surface, bool recorded, bool encoded = false) {
     }
     renderer.reset();
     config.memory_budget_bytes = 8192;
-    renderer = nkcanvas::create_ui_renderer(surface, nullptr, config);
+    renderer = nkcanvas::create_canvas_renderer(surface, nullptr, config);
     if (!check(renderer->initialize() && begin() &&
                renderer->beginWindowPass(64, 64, true) &&
                renderer->drawImage(red, 0, 0, 32, 64, identity), "allocation failure setup", renderer.get())) return false;
@@ -490,7 +490,7 @@ bool run(nk_surface surface, bool recorded, bool encoded = false) {
  * clears what the frame before left in a target kept across frames.
  */
 bool offscreen_clear_draws(nk_surface surface, bool recorded, bool encoded = false) {
-    auto renderer = nkcanvas::create_ui_renderer(surface);
+    auto renderer = nkcanvas::create_canvas_renderer(surface);
     if (!check(renderer && renderer->initialize(), "initialize offscreen clear", renderer.get())) return false;
     const auto begin = [&] {
         return renderer->beginFrame(recorded) && (!encoded || renderer->encodePassCommands());

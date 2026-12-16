@@ -13,7 +13,7 @@
 
 namespace nkcanvas {
 
-class UiRenderer;
+class CanvasRenderer;
 
 enum class SurfacePixelFormat : uint8_t {
     Rgba8 = 1,
@@ -74,7 +74,7 @@ class SurfaceProducer {
     /** Captures independent native state for render-executor submission, when supported. */
     virtual std::shared_ptr<const SurfaceProducer> snapshot_for_frame() const { return {}; }
     // Return Unavailable for a transient synchronization miss; Failed aborts the frame.
-    virtual SurfaceRenderResult render(UiRenderer &renderer, ResourceId target,
+    virtual SurfaceRenderResult render(CanvasRenderer &renderer, ResourceId target,
                                        const SurfaceDescriptor &description) const = 0;
 };
 

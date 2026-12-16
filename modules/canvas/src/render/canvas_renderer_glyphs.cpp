@@ -9,7 +9,7 @@
 
 namespace nkcanvas {
 
-using namespace ui_renderer_detail;
+using namespace canvas_renderer_detail;
 
 namespace {
 
@@ -17,10 +17,10 @@ AtlasTextureKey atlas_key(AtlasTextureId texture, uint32_t generation) {
     return {texture, generation};
 }
 
-void copy_atlas_pixels(UiRendererImpl::State::AtlasImage &target, const AtlasUpload &upload,
+void copy_atlas_pixels(CanvasRendererImpl::State::AtlasImage &target, const AtlasUpload &upload,
                        bool full);
 
-bool create_atlas_image(UiRendererImpl::State &state, UiRendererImpl::State::AtlasImage &atlas,
+bool create_atlas_image(CanvasRendererImpl::State &state, CanvasRendererImpl::State::AtlasImage &atlas,
                         const AtlasUpload &upload) {
     const nkgpu_image_format format = upload.format == AtlasTextureFormat::Rgba8Premultiplied
                                           ? NKGPU_IMAGEFORMAT_RGBA8
@@ -43,12 +43,12 @@ bool create_atlas_image(UiRendererImpl::State &state, UiRendererImpl::State::Atl
 }
 
 // Retained geometry bakes glyph UVs for one atlas page: once the page is gone those versions can never be drawn.
-void drop_geometry_for_missing_atlases(UiRendererImpl::State &state) {
+void drop_geometry_for_missing_atlases(CanvasRendererImpl::State &state) {
     if (!state.geometry) return;
     state.geometry->drop_stale_atlases([&state](const AtlasTextureKey &key) { return state.atlases.contains(key); });
 }
 
-void copy_atlas_pixels(UiRendererImpl::State::AtlasImage &target, const AtlasUpload &upload,
+void copy_atlas_pixels(CanvasRendererImpl::State::AtlasImage &target, const AtlasUpload &upload,
                        bool full) {
     const int32_t x = full ? 0 : upload.x;
     const int32_t y = full ? 0 : upload.y;
@@ -75,7 +75,7 @@ bool valid_atlas_upload(const AtlasUpload &upload) {
     return true;
 }
 
-void retire_atlas_generations(UiRendererImpl::State &state, AtlasTextureId texture,
+void retire_atlas_generations(CanvasRendererImpl::State &state, AtlasTextureId texture,
                               uint32_t generation) {
     const uint64_t epoch = state.atlas_epoch;
     for (auto iterator = state.atlases.begin(); iterator != state.atlases.end();) {
@@ -113,11 +113,11 @@ void align_native_alpha_glyph(std::array<GlyphVertex, 4> &corners,
 
 } // namespace
 
-namespace ui_renderer_detail {
+namespace canvas_renderer_detail {
 
 // Run after frame submission: queued uploads keep their source owner alive.
 // Geometry entries are created only against live atlases, so they go stale only when one is retired.
-void trim_atlas_cache(UiRendererImpl::State &state) {
+void trim_atlas_cache(CanvasRendererImpl::State &state) {
     const uint64_t epoch = state.atlas_epoch;
     for (auto it = state.atlases.begin(); it != state.atlases.end();) {
         if (!it->second.owner.expired()) { ++it; continue; }
@@ -128,9 +128,9 @@ void trim_atlas_cache(UiRendererImpl::State &state) {
     if (state.atlas_epoch != epoch) drop_geometry_for_missing_atlases(state);
 }
 
-} // namespace ui_renderer_detail
+} // namespace canvas_renderer_detail
 
-bool UiRendererImpl::uploadAtlases(TextEngine &engine, bool include_clean) {
+bool CanvasRendererImpl::uploadAtlases(TextEngine &engine, bool include_clean) {
     if (engine.resource_limited()) {
         state_->resource_limited = true;
         return fail(*state_, "glyph atlas identity capacity exhausted");
@@ -248,12 +248,12 @@ bool UiRendererImpl::uploadAtlases(TextEngine &engine, bool include_clean) {
     return true;
 }
 
-bool UiRendererImpl::drawGlyphs(const PreparedGlyphs &glyphs, float opacity) {
+bool CanvasRendererImpl::drawGlyphs(const PreparedGlyphs &glyphs, float opacity) {
     static const float identity[6] = {1, 0, 0, 1, 0, 0};
     return drawGlyphs(glyphs, identity, 0.0f, 0.0f, opacity);
 }
 
-bool UiRendererImpl::drawGlyphs(const PreparedGlyphs &glyphs, const float transform[6],
+bool CanvasRendererImpl::drawGlyphs(const PreparedGlyphs &glyphs, const float transform[6],
                                 float origin_x, float origin_y, float opacity) {
     if ((!state_->in_pass && !state_->preparing) || !transform || !std::isfinite(opacity) || opacity < 0.0f ||
         opacity > 1.0f || !std::isfinite(glyphs.pixel_scale) || glyphs.pixel_scale <= 0.0f)

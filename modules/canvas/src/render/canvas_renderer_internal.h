@@ -30,12 +30,12 @@
 
 namespace nkcanvas {
 
-class UiRendererImpl final : public UiRenderer {
+class CanvasRendererImpl final : public CanvasRenderer {
   public:
-    explicit UiRendererImpl(nk_surface surface);
-    UiRendererImpl(nk_surface surface, const nk_surface_frame_target *frame_target,
+    explicit CanvasRendererImpl(nk_surface surface);
+    CanvasRendererImpl(nk_surface surface, const nk_surface_frame_target *frame_target,
                    const UiStreamBufferConfig &streams = {});
-    ~UiRendererImpl() override;
+    ~CanvasRendererImpl() override;
     bool initialize() override;
     bool valid() const override;
     bool lost() const override;
@@ -94,7 +94,7 @@ class UiRendererImpl final : public UiRenderer {
     bool endFrame() override;
     void abortFrame() override;
     bool resourceLimited() const override;
-    UiRendererStats stats() const override;
+    CanvasRendererStats stats() const override;
     const char *lastError() const override;
 
     struct State;
@@ -104,7 +104,7 @@ class UiRendererImpl final : public UiRenderer {
     State *state_ = nullptr;
 };
 
-namespace ui_renderer_detail {
+namespace canvas_renderer_detail {
 
 /*
  * canvas_quad.glsl's instance: one primitive, the two triangles (c0, c1, c2) and (c0, c2, c3) of its corners, with its
@@ -122,9 +122,9 @@ struct QuadInstance {
 };
 static_assert(sizeof(QuadInstance) == 120 && offsetof(QuadInstance, corners) == 0);
 
-} // namespace ui_renderer_detail
+} // namespace canvas_renderer_detail
 
-struct UiRendererImpl::State {
+struct CanvasRendererImpl::State {
     struct AtlasImage {
         nkgpu_image image{};
         int width = 0;
@@ -431,7 +431,7 @@ struct UiRendererImpl::State {
     std::vector<ItemRecord> next_records;
     std::vector<uint8_t> placed_uniforms;
     std::vector<GeometryMesh> scratch_meshes;
-    std::vector<ui_renderer_detail::QuadInstance> scratch_glyph_quads;
+    std::vector<canvas_renderer_detail::QuadInstance> scratch_glyph_quads;
     std::vector<GeometryMesh> *preparing = nullptr;
     int prepare_width = 0, prepare_height = 0;
     AtlasTextureKey prepare_atlas{};
@@ -516,7 +516,7 @@ struct UiRendererImpl::State {
     std::unordered_map<uint32_t, PaintImage> images;
     std::unordered_map<uint32_t, CustomEffect> custom_effects;
     std::unordered_map<const TextEngine *, TextEngineStats> text_stats;
-    UiRendererStats stats{};
+    CanvasRendererStats stats{};
     std::string error;
     nk_surface surface = 0;
     nk_graphics_api graphics_api = 0;
@@ -567,38 +567,38 @@ struct UiRendererImpl::State {
 
 namespace renderer_hooks {
 
-extern bool (*ensure_effect)(UiRendererImpl::State &);
-extern bool (*ensure_blur)(UiRendererImpl::State &);
-extern bool (*ensure_drop_shadow)(UiRendererImpl::State &);
-extern bool (*ensure_mask)(UiRendererImpl::State &);
-extern bool (*ensure_surface_mesh)(UiRendererImpl::State &);
-extern bool (*apply_effect_region)(UiRendererImpl &, ResourceId, const EffectDescriptor &, float,
+extern bool (*ensure_effect)(CanvasRendererImpl::State &);
+extern bool (*ensure_blur)(CanvasRendererImpl::State &);
+extern bool (*ensure_drop_shadow)(CanvasRendererImpl::State &);
+extern bool (*ensure_mask)(CanvasRendererImpl::State &);
+extern bool (*ensure_surface_mesh)(CanvasRendererImpl::State &);
+extern bool (*apply_effect_region)(CanvasRendererImpl &, ResourceId, const EffectDescriptor &, float,
                                    float, float, float);
-extern bool (*apply_custom_effect_region)(UiRendererImpl &, ResourceId,
+extern bool (*apply_custom_effect_region)(CanvasRendererImpl &, ResourceId,
                                           const CustomEffectDescriptor &, float, float, float,
                                           float);
-extern bool (*apply_mask)(UiRendererImpl &, ResourceId, const MaskDescriptor &,
+extern bool (*apply_mask)(CanvasRendererImpl &, ResourceId, const MaskDescriptor &,
                           const PreparedTexture *);
-extern bool (*draw_surface_mesh)(UiRendererImpl &, const SurfaceMeshView &);
+extern bool (*draw_surface_mesh)(CanvasRendererImpl &, const SurfaceMeshView &);
 
 } // namespace renderer_hooks
 
 void register_display_list_renderer_hooks();
 void register_surface_mesh_renderer_hooks();
 
-namespace ui_renderer_detail {
+namespace canvas_renderer_detail {
 
-bool ensure_composite_pipeline(UiRendererImpl::State &state);
-bool ensure_clear_pipeline(UiRendererImpl::State &state);
-bool ensure_fill_stencil_pipeline(UiRendererImpl::State &state, bool even_odd);
-bool ensure_path_pipeline(UiRendererImpl::State &state);
-bool ensure_path_cover_pipeline(UiRendererImpl::State &state);
-bool ensure_path_fringe_pipeline(UiRendererImpl::State &state);
-bool ensure_effect_pipeline(UiRendererImpl::State &state);
-bool ensure_blur_pipeline(UiRendererImpl::State &state);
-bool ensure_drop_shadow_pipeline(UiRendererImpl::State &state);
-bool ensure_mask_pipeline(UiRendererImpl::State &state);
-bool ensure_surface_mesh_pipeline(UiRendererImpl::State &state);
+bool ensure_composite_pipeline(CanvasRendererImpl::State &state);
+bool ensure_clear_pipeline(CanvasRendererImpl::State &state);
+bool ensure_fill_stencil_pipeline(CanvasRendererImpl::State &state, bool even_odd);
+bool ensure_path_pipeline(CanvasRendererImpl::State &state);
+bool ensure_path_cover_pipeline(CanvasRendererImpl::State &state);
+bool ensure_path_fringe_pipeline(CanvasRendererImpl::State &state);
+bool ensure_effect_pipeline(CanvasRendererImpl::State &state);
+bool ensure_blur_pipeline(CanvasRendererImpl::State &state);
+bool ensure_drop_shadow_pipeline(CanvasRendererImpl::State &state);
+bool ensure_mask_pipeline(CanvasRendererImpl::State &state);
+bool ensure_surface_mesh_pipeline(CanvasRendererImpl::State &state);
 
 struct TextureVertex {
     float x;
@@ -636,12 +636,12 @@ inline std::array<int16_t, 4> quad_clip(const std::array<int32_t, 4> &pixels) {
     return clip;
 }
 
-inline bool fail(UiRendererImpl::State &state, const char *message) {
+inline bool fail(CanvasRendererImpl::State &state, const char *message) {
     state.error = message;
     return false;
 }
 
-inline bool gpu_result(UiRendererImpl::State &state, nkgpu_result result) {
+inline bool gpu_result(CanvasRendererImpl::State &state, nkgpu_result result) {
     if (result == NKGPU_OK)
         return true;
     state.error = nkgpu_last_error();
@@ -676,9 +676,9 @@ inline void append_record(std::vector<uint8_t> &bytes, uint32_t opcode,
         out = write_u32(out, word);
 }
 
-inline std::vector<uint8_t> &command_bytes(UiRendererImpl::State &state) { return state.record_commands; }
+inline std::vector<uint8_t> &command_bytes(CanvasRendererImpl::State &state) { return state.record_commands; }
 
-inline bool emit_pipeline(UiRendererImpl::State &state, nkgpu_pipeline pipeline) {
+inline bool emit_pipeline(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline) {
     if (state.emit_state.pipeline.id == pipeline.id) return true;
     state.emit_state.pipeline = pipeline;
     // Uniforms belong to the bound pipeline's shader program, so a pipeline switch invalidates them.
@@ -691,7 +691,7 @@ inline bool emit_pipeline(UiRendererImpl::State &state, nkgpu_pipeline pipeline)
     return gpu_result(state, nkgpu_apply_pipeline(state.renderer, pipeline));
 }
 
-inline bool emit_vertex_buffer(UiRendererImpl::State &state, uint32_t slot, nkgpu_buffer buffer,
+inline bool emit_vertex_buffer(CanvasRendererImpl::State &state, uint32_t slot, nkgpu_buffer buffer,
                         uint32_t offset) {
     if (slot == 0) {
         if (state.emit_state.vertex_buffer0_known &&
@@ -710,7 +710,7 @@ inline bool emit_vertex_buffer(UiRendererImpl::State &state, uint32_t slot, nkgp
     return gpu_result(state, nkgpu_apply_vertex_buffer(state.renderer, slot, buffer, offset));
 }
 
-inline bool emit_index_buffer(UiRendererImpl::State &state, nkgpu_buffer buffer, uint32_t offset) {
+inline bool emit_index_buffer(CanvasRendererImpl::State &state, nkgpu_buffer buffer, uint32_t offset) {
     if (state.recording || state.encoding_pass) {
         append_record(command_bytes(state), NKGPU_COMMAND_APPLY_INDEX_BUFFER, {buffer.id, offset});
         return true;
@@ -718,7 +718,7 @@ inline bool emit_index_buffer(UiRendererImpl::State &state, nkgpu_buffer buffer,
     return gpu_result(state, nkgpu_apply_index_buffer(state.renderer, buffer, offset));
 }
 
-inline bool emit_image(UiRendererImpl::State &state, uint32_t slot, nkgpu_image image) {
+inline bool emit_image(CanvasRendererImpl::State &state, uint32_t slot, nkgpu_image image) {
     if (slot < 2) {
         if (state.emit_state.images[slot].id == image.id && !state.emit_state.graphics_images[slot].id)
             return true;
@@ -732,7 +732,7 @@ inline bool emit_image(UiRendererImpl::State &state, uint32_t slot, nkgpu_image 
     return gpu_result(state, nkgpu_apply_image(state.renderer, slot, image));
 }
 
-inline bool emit_graphics_image(UiRendererImpl::State &state, uint32_t slot, nk_graphics_image image) {
+inline bool emit_graphics_image(CanvasRendererImpl::State &state, uint32_t slot, nk_graphics_image image) {
     if (slot < 2) {
         if (state.emit_state.graphics_images[slot].id == image.id && !state.emit_state.images[slot].id)
             return true;
@@ -746,7 +746,7 @@ inline bool emit_graphics_image(UiRendererImpl::State &state, uint32_t slot, nk_
     return gpu_result(state, nkgpu_apply_graphics_image(state.renderer, slot, image));
 }
 
-inline bool emit_sampler(UiRendererImpl::State &state, uint32_t slot, nkgpu_sampler sampler) {
+inline bool emit_sampler(CanvasRendererImpl::State &state, uint32_t slot, nkgpu_sampler sampler) {
     if (slot < 2) {
         if (state.emit_state.samplers[slot].id == sampler.id) return true;
         state.emit_state.samplers[slot] = sampler;
@@ -758,7 +758,7 @@ inline bool emit_sampler(UiRendererImpl::State &state, uint32_t slot, nkgpu_samp
     return gpu_result(state, nkgpu_apply_sampler(state.renderer, slot, sampler));
 }
 
-inline bool emit_uniforms(UiRendererImpl::State &state, uint32_t slot, const uint8_t *data,
+inline bool emit_uniforms(CanvasRendererImpl::State &state, uint32_t slot, const uint8_t *data,
                    uint32_t size) {
     if (slot == 0 && size <= state.emit_state.vertex_uniforms.size()) {
         if (state.emit_state.vertex_uniform_size == size &&
@@ -788,7 +788,7 @@ inline bool emit_uniforms(UiRendererImpl::State &state, uint32_t slot, const uin
     return gpu_result(state, nkgpu_apply_uniform_data(state.renderer, slot, data, size));
 }
 
-inline bool emit_scissor(UiRendererImpl::State &state, uint32_t enabled, int32_t x, int32_t y,
+inline bool emit_scissor(CanvasRendererImpl::State &state, uint32_t enabled, int32_t x, int32_t y,
                   int32_t width, int32_t height) {
     const std::array<int32_t, 5> scissor{static_cast<int32_t>(enabled), x, y, width, height};
     if (state.emit_state.scissor_known && state.emit_state.scissor == scissor) return true;
@@ -803,7 +803,7 @@ inline bool emit_scissor(UiRendererImpl::State &state, uint32_t enabled, int32_t
     return gpu_result(state, nkgpu_apply_scissor(state.renderer, enabled, x, y, width, height));
 }
 
-inline bool emit_draw(UiRendererImpl::State &state, uint32_t base, uint32_t count, uint32_t instances) {
+inline bool emit_draw(CanvasRendererImpl::State &state, uint32_t base, uint32_t count, uint32_t instances) {
     if (render_cost_enabled()) ++render_cost_draw_count();
     if (state.recording || state.encoding_pass) {
         append_record(command_bytes(state), NKGPU_COMMAND_DRAW, {base, count, instances});
@@ -812,7 +812,7 @@ inline bool emit_draw(UiRendererImpl::State &state, uint32_t base, uint32_t coun
     return gpu_result(state, nkgpu_draw(state.renderer, base, count, instances));
 }
 
-inline bool emit_draw_ex(UiRendererImpl::State &state, uint32_t base, uint32_t count, uint32_t instances,
+inline bool emit_draw_ex(CanvasRendererImpl::State &state, uint32_t base, uint32_t count, uint32_t instances,
                          uint32_t base_vertex, uint32_t base_instance) {
     if (render_cost_enabled()) ++render_cost_draw_count();
     if (state.recording || state.encoding_pass) {
@@ -823,10 +823,10 @@ inline bool emit_draw_ex(UiRendererImpl::State &state, uint32_t base, uint32_t c
     return gpu_result(state, nkgpu_draw_ex(state.renderer, base, count, instances, base_vertex, base_instance));
 }
 
-inline bool reserve_stream(UiRendererImpl::State &state, nkgpu_buffer base, uint32_t bytes,
+inline bool reserve_stream(CanvasRendererImpl::State &state, nkgpu_buffer base, uint32_t bytes,
                     nkgpu_buffer &selected);
 
-inline bool reserve_stream(UiRendererImpl::State &state, nkgpu_buffer base, uint32_t bytes,
+inline bool reserve_stream(CanvasRendererImpl::State &state, nkgpu_buffer base, uint32_t bytes,
                     nkgpu_buffer &selected) {
     for (auto &pool : state.streams) {
         if (pool.pages.empty() || pool.pages.front().id != base.id)
@@ -881,7 +881,7 @@ inline constexpr std::array<uint32_t, 6> kQuadIndices{0, 1, 2, 0, 2, 3};
 
 /** Streams one mesh; `vertices` is any contiguous range, so fixed quads stay on the stack. */
 template <class Vertices>
-bool draw_mesh(UiRendererImpl::State &state, nkgpu_pipeline pipeline,
+bool draw_mesh(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline,
                const Vertices &vertices, std::span<const uint32_t> indices,
                const void *fragment_uniforms, size_t fragment_uniform_size, nkgpu_image image = {},
                nkgpu_sampler sampler = {}, nkgpu_buffer vertex_buffer = {},
@@ -982,7 +982,7 @@ bool draw_mesh(UiRendererImpl::State &state, nkgpu_pipeline pipeline,
  * Draws ui_quad primitives, one instance each, from one draw of the unit quad's six vertices; kept as an instanced
  * mesh while preparing. Only glyphs need an atlas binding.
  */
-inline bool draw_quads(UiRendererImpl::State &state, nkgpu_pipeline pipeline,
+inline bool draw_quads(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline,
                        std::span<const QuadInstance> quads, nkgpu_image image = {},
                        nkgpu_sampler sampler = {}) {
     if (quads.empty()) return true;
@@ -1026,31 +1026,31 @@ inline bool draw_quads(UiRendererImpl::State &state, nkgpu_pipeline pipeline,
 // Shared between the renderer's units; each is defined in the unit named above it.
 
 // ui_renderer_passes.cpp
-size_t pooled_transient_target_count(const UiRendererImpl::State &state);
-uint64_t pooled_transient_target_bytes(const UiRendererImpl::State &state);
-void trim_surfaces(UiRendererImpl::State &state);
-void recycle_transient_targets(UiRendererImpl::State &state);
-uint64_t cached_effect_bytes(const UiRendererImpl::State &state);
-uint64_t cached_raster_bytes(const UiRendererImpl::State &state);
-void destroy_cached_effect(UiRendererImpl::State &state,
-                           UiRendererImpl::State::EffectCacheEntry &entry);
-std::unordered_map<uint64_t, UiRendererImpl::State::EffectCacheEntry>::iterator
+size_t pooled_transient_target_count(const CanvasRendererImpl::State &state);
+uint64_t pooled_transient_target_bytes(const CanvasRendererImpl::State &state);
+void trim_surfaces(CanvasRendererImpl::State &state);
+void recycle_transient_targets(CanvasRendererImpl::State &state);
+uint64_t cached_effect_bytes(const CanvasRendererImpl::State &state);
+uint64_t cached_raster_bytes(const CanvasRendererImpl::State &state);
+void destroy_cached_effect(CanvasRendererImpl::State &state,
+                           CanvasRendererImpl::State::EffectCacheEntry &entry);
+std::unordered_map<uint64_t, CanvasRendererImpl::State::EffectCacheEntry>::iterator
 erase_raster_cache_entry(
-    UiRendererImpl::State &state,
-    std::unordered_map<uint64_t, UiRendererImpl::State::EffectCacheEntry>::iterator it);
-UiRendererImpl::State::Target *resolve_target(UiRendererImpl::State &state, ResourceId id);
-void trim_depth_scratch(UiRendererImpl::State &state);
-uint64_t cache_resources(const UiRendererImpl::State &state);
+    CanvasRendererImpl::State &state,
+    std::unordered_map<uint64_t, CanvasRendererImpl::State::EffectCacheEntry>::iterator it);
+CanvasRendererImpl::State::Target *resolve_target(CanvasRendererImpl::State &state, ResourceId id);
+void trim_depth_scratch(CanvasRendererImpl::State &state);
+uint64_t cache_resources(const CanvasRendererImpl::State &state);
 
 // ui_renderer_draw.cpp
 bool scissor_rect(bool enabled, float x, float y, float width, float height, std::array<int32_t, 5> &out);
-bool upload_texture(UiRendererImpl::State &state, const PreparedTexture &source,
-                    UiRendererImpl::State::PaintImage &image);
-void trim_image_cache(UiRendererImpl::State &state);
+bool upload_texture(CanvasRendererImpl::State &state, const PreparedTexture &source,
+                    CanvasRendererImpl::State::PaintImage &image);
+void trim_image_cache(CanvasRendererImpl::State &state);
 
 // ui_renderer_glyphs.cpp
-void trim_atlas_cache(UiRendererImpl::State &state);
+void trim_atlas_cache(CanvasRendererImpl::State &state);
 
-} // namespace ui_renderer_detail
+} // namespace canvas_renderer_detail
 
 } // namespace nkcanvas

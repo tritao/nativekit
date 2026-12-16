@@ -1,5 +1,5 @@
 #include "prepare/nanovg_path.h"
-#include "prepare/nanovg_recorder.h"
+#include "nanovg_recorder.h"
 
 #include "nanovg.h"
 

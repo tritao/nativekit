@@ -11,7 +11,7 @@
 
 namespace nkcanvas {
 
-using namespace ui_renderer_detail;
+using namespace canvas_renderer_detail;
 
 namespace {
 
@@ -100,7 +100,7 @@ const PreparedTexture *find_texture(const PreparedPathData &path, PreparedImageT
     return found == textures.end() ? nullptr : &*found;
 }
 
-bool resolve_paint_image(UiRendererImpl::State &state, const PreparedPathData &path,
+bool resolve_paint_image(CanvasRendererImpl::State &state, const PreparedPathData &path,
                          PreparedImageToken token, nkgpu_image &image, nkgpu_sampler &sampler,
                          PreparedTextureType &type, PreparedImageFlags &flags) {
     if (!token) {
@@ -273,7 +273,7 @@ PathMesh make_paint_mesh(const PreparedPathData &path, const PreparedPathOperati
 
 } // namespace
 
-namespace ui_renderer_detail {
+namespace canvas_renderer_detail {
 
 /* A scissor rectangle in whole pixels: enabled, left, top, width, height; false when it is not a usable one. */
 bool scissor_rect(bool enabled, float x, float y, float width, float height, std::array<int32_t, 5> &out) {
@@ -298,8 +298,8 @@ bool scissor_rect(bool enabled, float x, float y, float width, float height, std
     return true;
 }
 
-bool upload_texture(UiRendererImpl::State &state, const PreparedTexture &source,
-                    UiRendererImpl::State::PaintImage &image) {
+bool upload_texture(CanvasRendererImpl::State &state, const PreparedTexture &source,
+                    CanvasRendererImpl::State::PaintImage &image) {
     image.last_used_frame = state.frame_serial;
     if (!image.image) {
         const uint32_t bytes_per_pixel = source.type == PreparedTextureType::Rgba ? 4 : 1;
@@ -353,11 +353,11 @@ bool upload_texture(UiRendererImpl::State &state, const PreparedTexture &source,
 
 // Uploaded source images are reconstructible from prepared display-list resources.
 // Bound this cache just like raster/effect caches, without evicting a current-frame image.
-void trim_image_cache(UiRendererImpl::State &state) {
+void trim_image_cache(CanvasRendererImpl::State &state) {
     constexpr uint64_t budget = 64u * 1024u * 1024u;
     constexpr size_t entry_limit = 128;
     constexpr uint64_t idle_frames = 120;
-    using Image = UiRendererImpl::State::PaintImage;
+    using Image = CanvasRendererImpl::State::PaintImage;
     auto release = [&](Image &image) {
         if (image.sampler.id) nkgpu_sampler_destroy(state.renderer, image.sampler);
         if (image.image.id) nkgpu_image_destroy(state.renderer, image.image);
@@ -405,7 +405,7 @@ void trim_image_cache(UiRendererImpl::State &state) {
         if (it->second.empty()) it = state.paint_images.erase(it); else ++it;
 }
 
-bool draw_surface_mesh_impl(UiRendererImpl &renderer, const SurfaceMeshView &mesh) {
+bool draw_surface_mesh_impl(CanvasRendererImpl &renderer, const SurfaceMeshView &mesh) {
     auto *state_ = &renderer.state();
     if (!state_->in_pass || mesh.vertices.empty() || mesh.indices.empty())
         return fail(*state_, "invalid surface mesh draw");
@@ -416,14 +416,14 @@ bool draw_surface_mesh_impl(UiRendererImpl &renderer, const SurfaceMeshView &mes
                      sizeof(mesh.model_view_projection));
 }
 
-} // namespace ui_renderer_detail
+} // namespace canvas_renderer_detail
 
-bool UiRendererImpl::drawSurfaceMesh(const SurfaceMeshView &mesh) {
+bool CanvasRendererImpl::drawSurfaceMesh(const SurfaceMeshView &mesh) {
     return renderer_hooks::draw_surface_mesh ? renderer_hooks::draw_surface_mesh(*this, mesh)
                                              : fail(*state_, "invalid surface mesh draw");
 }
 
-bool UiRendererImpl::setScissor(bool enabled, float x, float y, float width, float height) {
+bool CanvasRendererImpl::setScissor(bool enabled, float x, float y, float width, float height) {
     if (!state_->in_pass)
         return fail(*state_, "scissor outside UI pass");
     std::array<int32_t, 5> rect{};
@@ -431,13 +431,13 @@ bool UiRendererImpl::setScissor(bool enabled, float x, float y, float width, flo
     return emit_scissor(*state_, static_cast<uint32_t>(rect[0]), rect[1], rect[2], rect[3], rect[4]);
 }
 
-bool UiRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_index,
+bool CanvasRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_index,
                               float opacity) {
     static const float identity[6] = {1, 0, 0, 1, 0, 0};
     return drawPath(path, operation_index, identity, opacity);
 }
 
-bool UiRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_index,
+bool CanvasRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_index,
                               const float transform[6], float opacity) {
     if ((!state_->in_pass && !state_->preparing) || !transform || operation_index >= path.operations().size() ||
         !std::isfinite(opacity) || opacity < 0.0f || opacity > 1.0f)
@@ -568,7 +568,7 @@ bool UiRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_i
                      sizeof(paint), paint_image, paint_sampler, state_->solid_vertices);
 }
 
-bool UiRendererImpl::drawRectBorder(float x, float y, float width, float height,
+bool CanvasRendererImpl::drawRectBorder(float x, float y, float width, float height,
                                     const float transform[6], float opacity,
                                     const RectBorderDescriptor &border) {
     if ((!state_->in_pass && !state_->preparing) || !transform || !std::isfinite(opacity) || opacity < 0.0f ||
@@ -657,7 +657,7 @@ bool UiRendererImpl::drawRectBorder(float x, float y, float width, float height,
     return true;
 }
 
-bool UiRendererImpl::drawImage(const PreparedTexture &image, float x, float y, float width,
+bool CanvasRendererImpl::drawImage(const PreparedTexture &image, float x, float y, float width,
                                float height, const float transform[6], float opacity) {
     if (!state_->in_pass || !transform || !std::isfinite(opacity) || opacity < 0.0f ||
         opacity > 1.0f || image.width <= 0 || image.height <= 0 ||
@@ -680,7 +680,7 @@ bool UiRendererImpl::drawImage(const PreparedTexture &image, float x, float y, f
                      sizeof(tint), gpu_image.image, gpu_image.sampler, state_->composite_vertices);
 }
 
-bool UiRendererImpl::drawBoxShadow(float x, float y, float width, float height,
+bool CanvasRendererImpl::drawBoxShadow(float x, float y, float width, float height,
                                    const float transform[6], float opacity,
                                    const BoxShadowDescriptor &shadow) {
     if ((!state_->in_pass && !state_->preparing) || !transform || !std::isfinite(opacity) || opacity < 0.0f ||

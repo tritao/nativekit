@@ -67,7 +67,7 @@ std::shared_ptr<const SurfaceProducer> MeshSurfaceProducer::snapshot_for_frame()
     return std::make_shared<const MeshSurfaceProducer>(*this);
 }
 
-SurfaceRenderResult MeshSurfaceProducer::render(UiRenderer &renderer, ResourceId target,
+SurfaceRenderResult MeshSurfaceProducer::render(CanvasRenderer &renderer, ResourceId target,
                                                 const SurfaceDescriptor &description) const {
     if (description.width <= 0 || description.height <= 0)
         return SurfaceRenderResult::Failed;

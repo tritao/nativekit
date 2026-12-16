@@ -139,7 +139,7 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer, nk
             resources_lock.unlock();
             cpu_lock.unlock();
             if (out_step)
-                return register_ui_frame_step(std::move(submission), out_step);
+                return register_canvas_frame_step(std::move(submission), out_step);
             if (!submit_standalone_frame(std::move(submission))) {
                 return NKCANVAS_ERROR_RENDERING;
             }

@@ -1,4 +1,5 @@
 #include "nativekit_canvas.h"
+#include "nativekit_canvas_builder.h"
 
 #include <string.h>
 
@@ -43,42 +44,35 @@ int main(void) {
         nkcanvas_paint_create_linear_gradient(0.0f, 0.0f, 0.0f, 0.0f, gradient_stops, 3, &image) !=
             NKCANVAS_ERROR_INVALID_ARGUMENT)
         return 2;
-    nkcanvas_resource_command draw = {{NKCANVAS_COMMAND_DRAW_PATH, NKCANVAS_COMMAND_VERSION, sizeof(draw)},
-                                  path};
-    nkcanvas_stroke_path_command stroke = {
-        {NKCANVAS_COMMAND_STROKE_PATH, NKCANVAS_COMMAND_VERSION, sizeof(stroke)},
-        path,
-        4.0f,
-        NKCANVAS_PATH_LINE_CAP_ROUND,
-        NKCANVAS_PATH_LINE_JOIN_MITER,
-        10.0f};
-    nkcanvas_layer_command begin = {0};
-    begin.header =
-        (nkcanvas_command_header){NKCANVAS_COMMAND_BEGIN_LAYER, NKCANVAS_LAYER_COMMAND_VERSION, sizeof(begin)};
-    begin.opacity = 0.5f;
-    begin.composite_mode = NKCANVAS_COMPOSITE_SOURCE_OVER;
-    begin.x = 4.0f;
-    begin.y = 8.0f;
-    begin.width = 32.0f;
-    begin.height = 24.0f;
-    begin.flags = NKCANVAS_LAYER_ISOLATED | NKCANVAS_LAYER_HAS_BOUNDS;
-    nkcanvas_command_header end = {NKCANVAS_COMMAND_END_LAYER, NKCANVAS_COMMAND_VERSION, sizeof(end)};
-    uint8_t commands[sizeof(draw) + sizeof(stroke) + sizeof(begin) + sizeof(end)];
-    memcpy(commands, &draw, sizeof(draw));
-    memcpy(commands + sizeof(draw), &stroke, sizeof(stroke));
-    memcpy(commands + sizeof(draw) + sizeof(stroke), &begin, sizeof(begin));
-    memcpy(commands + sizeof(draw) + sizeof(stroke) + sizeof(begin), &end, sizeof(end));
-    if (nkcanvas_display_list_submit(list, commands, sizeof(commands)) != NKCANVAS_OK)
+    nkcanvas_builder builder;
+    nkcanvas_builder_init(&builder);
+    if (!nkcanvas_builder_draw_path(&builder, path) ||
+        !nkcanvas_builder_stroke_path(&builder, path, 4.0f, NKCANVAS_PATH_LINE_CAP_ROUND,
+                                      NKCANVAS_PATH_LINE_JOIN_MITER, 10.0f) ||
+        !nkcanvas_builder_begin_layer(&builder, 0.5f, NKCANVAS_COMPOSITE_SOURCE_OVER,
+                                      NKCANVAS_LAYER_ISOLATED | NKCANVAS_LAYER_HAS_BOUNDS,
+                                      4.0f, 8.0f, 32.0f, 24.0f, NULL, 0, NULL, 0, NULL) ||
+        !nkcanvas_builder_end_layer(&builder)) {
+        nkcanvas_builder_destroy(&builder);
         return 3;
+    }
+    if (nkcanvas_builder_submit(&builder, list) != NKCANVAS_OK) {
+        nkcanvas_builder_destroy(&builder);
+        return 3;
+    }
     nkcanvas_transaction_info info = {0};
     if (nkcanvas_display_list_get_info(list, &info) != NKCANVAS_OK || info.command_count != 4 ||
-        info.command_bytes != sizeof(commands))
+        info.command_bytes != builder.size) {
+        nkcanvas_builder_destroy(&builder);
         return 4;
-    commands[2] = 2;
-    if (nkcanvas_display_list_submit(list, commands, sizeof(commands)) !=
-            NKCANVAS_ERROR_INVALID_TRANSACTION ||
-        nkcanvas_display_list_get_info(list, &info) != NKCANVAS_OK || info.command_count != 4)
+    }
+    builder.data[2] = 2;
+    if (nkcanvas_builder_submit(&builder, list) != NKCANVAS_ERROR_INVALID_TRANSACTION ||
+        nkcanvas_display_list_get_info(list, &info) != NKCANVAS_OK || info.command_count != 4) {
+        nkcanvas_builder_destroy(&builder);
         return 5;
+    }
+    nkcanvas_builder_destroy(&builder);
     if (nkcanvas_display_list_destroy(list) != NKCANVAS_OK ||
         nkcanvas_display_list_reset(list) != NKCANVAS_ERROR_INVALID_HANDLE)
         return 6;

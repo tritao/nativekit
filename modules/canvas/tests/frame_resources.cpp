@@ -1,6 +1,6 @@
 #include "render/frame_resources.h"
 
-#include "prepare/nanovg_recorder.h"
+#include "nanovg_recorder.h"
 #include "nanovg.h"
 
 using namespace nkcanvas;
@@ -15,7 +15,7 @@ class TestProducer final : public SurfaceProducer {
         return true;
     }
     uint32_t generation() const override { return 7; }
-    SurfaceRenderResult render(UiRenderer &, ResourceId, const SurfaceDescriptor &) const override {
+    SurfaceRenderResult render(CanvasRenderer &, ResourceId, const SurfaceDescriptor &) const override {
         return SurfaceRenderResult::Rendered;
     }
 };

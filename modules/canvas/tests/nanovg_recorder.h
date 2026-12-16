@@ -1,7 +1,7 @@
 #ifndef NATIVEKIT_CANVAS_NANOVG_RECORDER_H
 #define NATIVEKIT_CANVAS_NANOVG_RECORDER_H
 
-#include "prepared_path.h"
+#include "prepare/prepared_path.h"
 
 typedef struct NVGcontext NVGcontext;
 

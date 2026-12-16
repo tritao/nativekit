@@ -235,13 +235,13 @@ if(NK_BUILD_TESTS)
     add_test(NAME nativekit_canvas_image_pixels COMMAND nativekit_canvas_image_pixels_test)
 
     add_executable(nativekit_canvas_nanovg_recorder_test
-        tests/nanovg_recorder.cpp src/prepare/nanovg_recorder.cpp)
+        tests/nanovg_recorder.cpp tests/nanovg_recorder_fixture.cpp)
     target_include_directories(nativekit_canvas_nanovg_recorder_test PRIVATE src)
     target_link_libraries(nativekit_canvas_nanovg_recorder_test PRIVATE nkcanvas_nanovg_core)
     add_test(NAME nativekit_canvas_nanovg_recorder COMMAND nativekit_canvas_nanovg_recorder_test)
 
     add_executable(nativekit_canvas_nanovg_path_test
-        tests/nanovg_path.cpp src/prepare/nanovg_recorder.cpp src/prepare/nanovg_path.cpp)
+        tests/nanovg_path.cpp tests/nanovg_recorder_fixture.cpp src/prepare/nanovg_path.cpp)
     target_include_directories(nativekit_canvas_nanovg_path_test PRIVATE src)
     target_link_libraries(nativekit_canvas_nanovg_path_test PRIVATE nkcanvas_nanovg_core)
     add_test(NAME nativekit_canvas_nanovg_path COMMAND nativekit_canvas_nanovg_path_test)
@@ -275,7 +275,7 @@ if(NK_BUILD_TESTS)
 
     add_executable(nativekit_canvas_frame_resources_test
         tests/frame_resources.cpp src/display_list/display_list.cpp
-        src/prepare/nanovg_recorder.cpp src/prepare/nanovg_path.cpp src/render/frame_resources.cpp)
+        tests/nanovg_recorder_fixture.cpp src/prepare/nanovg_path.cpp src/render/frame_resources.cpp)
     target_include_directories(nativekit_canvas_frame_resources_test PRIVATE
         src "${NKCANVAS_NATIVEKIT_DIR}/include")
     target_link_libraries(nativekit_canvas_frame_resources_test PRIVATE
@@ -370,4 +370,7 @@ if(NOT EMSCRIPTEN)
     endif()
     nk_install_component(Canvas)
 endif()
-install(FILES include/nativekit_canvas.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES
+    include/nativekit_canvas.h
+    include/nativekit_canvas_builder.h
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
