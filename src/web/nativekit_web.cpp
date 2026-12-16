@@ -1317,13 +1317,13 @@ void on_touch(const nk::web::TouchEvent &event, void *user_data) {
                                            : NK_TOUCH_MOVE;
         const nk_touch_event payload{event.identifier,
                                      action,
-                                     NK_TOUCH_TOOL_FINGER,
+                                     event.tool,
                                      event.modifiers,
                                      event.x,
                                      event.y,
                                      event.pressure,
-                                     0.0f,
-                                     0.0f,
+                                     event.tilt_x,
+                                     event.tilt_y,
                                      0};
         nk::core::QueuedEvent queued;
         queued.kind = NK_EVENT_TOUCH;

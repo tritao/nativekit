@@ -6,6 +6,7 @@ dependencies and independently consumable CMake targets.
 | Module | CMake option | Target | Purpose |
 |---|---|---|---|
 | [`gpu`](gpu/) | `NK_BUILD_GPU` | `NativeKit::gpu` | Low-level GPU C API backed by Sokol |
+| [`canvas`](canvas/) | `NK_BUILD_CANVAS` | `NativeKit::canvas` | Retained 2D display lists, vector paths, text shaping/editing, and layer compositing |
 | [`audio`](audio/) | `NK_BUILD_AUDIO` | `NativeKit::audio` | miniaudio playback, mixer graph, and DSP |
 | [`credentials`](credentials/) | `NK_BUILD_CREDENTIALS` | `NativeKit::credentials` | OS-protected storage for small binary credentials |
 | [`filesystem`](filesystem/) | `NK_BUILD_FILESYSTEM` | `NativeKit::filesystem` | Root-scoped filesystem access |

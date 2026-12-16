@@ -1,0 +1,38 @@
+name: Canvas
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux-canvas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Install Canvas test dependencies
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libfontconfig1-dev libgl1-mesa-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+          ninja-build xvfb dbus-x11
+      - name: Configure
+        run: >-
+          cmake -S . -B build -GNinja -DCMAKE_BUILD_TYPE=Debug
+          -DNK_BUILD_SHARED=ON -DNK_BUILD_GPU=ON -DNK_BUILD_CANVAS=ON
+          -DNK_BUILD_TESTS=ON -DNK_BUILD_EXAMPLES=ON
+      - name: Build Canvas tests and example
+        run: >-
+          cmake --build build --target nativekit_canvas
+          nativekit_canvas_abi_test nativekit_canvas_display_list_test
+          nativekit_canvas_image_pixels_test nativekit_canvas_nanovg_recorder_test
+          nativekit_canvas_nanovg_path_test nativekit_canvas_text_engine_test
+          nativekit_canvas_system_fonts_test nativekit_canvas_compositor_test
+          nativekit_canvas_frame_resources_test nativekit_canvas_path_cache_retention_test
+          nativekit_canvas_public_renderer_smoke_test nativekit_canvas_stress
+          nativekit_canvas_c_api
+      - name: Run Canvas tests
+        run: >-
+          ctest --test-dir build --output-on-failure --timeout 120
+          -R '^nativekit_canvas_'

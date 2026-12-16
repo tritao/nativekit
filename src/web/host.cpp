@@ -182,6 +182,84 @@ EM_BOOL mouse_callback(int event_type, const EmscriptenMouseEvent *event, void *
     return event_type != EMSCRIPTEN_EVENT_MOUSEDOWN;
 }
 
+extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_dispatch_pointer_touch(
+    uint32_t route, uint32_t pointer_id, int action, int tool, uint32_t mods, double x, double y,
+    float pressure, float tilt_x, float tilt_y) {
+    auto found = host_states.find(route);
+    if (found == host_states.end())
+        return;
+    auto *state = found->second.get();
+    if (!state || !state->callbacks.touch)
+        return;
+    nk::web::TouchEvent touch{};
+    touch.type = action == 0   ? nk::web::TouchEventType::begin
+                 : action == 2 ? nk::web::TouchEventType::end
+                 : action == 3 ? nk::web::TouchEventType::cancel
+                               : nk::web::TouchEventType::move;
+    touch.identifier = pointer_id;
+    touch.tool = static_cast<nk_touch_tool>(tool);
+    touch.x = x;
+    touch.y = y;
+    touch.pressure = pressure;
+    touch.tilt_x = tilt_x;
+    touch.tilt_y = tilt_y;
+    touch.modifiers = mods;
+    state->callbacks.touch(touch, state->user_data);
+}
+
+// clang-format off
+EM_JS(int, nk_web_install_pointer_touch_handlers,
+      (const char *selector_ptr, uint32_t route, int finger, int stylus,
+       int shift, int control, int alt, int meta), {
+    if (typeof PointerEvent === 'undefined') return 0;
+    const selector = UTF8ToString(selector_ptr);
+    const canvas = document.querySelector(selector);
+    if (!canvas) return 0;
+    if (canvas._nkRemovePointerTouch) canvas._nkRemovePointerTouch();
+    const listeners = new AbortController();
+    const prevTouchAction = canvas.style.touchAction;
+    canvas.style.touchAction = 'none';
+    canvas._nkRemovePointerTouch = () => {
+        listeners.abort();
+        canvas.style.touchAction = prevTouchAction;
+        delete canvas._nkRemovePointerTouch;
+    };
+    const options = { capture: true, passive: false, signal: listeners.signal };
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+        canvas.ownerDocument.addEventListener(type, event => {
+            if (event.target !== canvas) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }, options);
+    }
+    for (const [type, action] of [['pointerdown', 0], ['pointermove', 1],
+                                  ['pointerup', 2], ['pointercancel', 3]]) {
+        canvas.addEventListener(type, event => {
+            if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
+            if (action === 0) {
+                event.preventDefault();
+                canvas.focus({ preventScroll: true });
+                try { canvas.setPointerCapture(event.pointerId); } catch (_) {}
+            }
+            const rect = canvas.getBoundingClientRect();
+            const mods = (event.shiftKey ? shift : 0) | (event.ctrlKey ? control : 0)
+                | (event.altKey ? alt : 0) | (event.metaKey ? meta : 0);
+            _nk_web_dispatch_pointer_touch(route, event.pointerId, action,
+                event.pointerType === 'pen' ? stylus : finger, mods,
+                event.clientX - rect.left, event.clientY - rect.top,
+                event.pressure, event.tiltX, event.tiltY);
+        }, options);
+    }
+    return 1;
+});
+
+EM_JS(void, nk_web_remove_pointer_touch_handlers, (const char *selector_ptr), {
+    const selector = UTF8ToString(selector_ptr);
+    const canvas = document.querySelector(selector);
+    if (canvas && canvas._nkRemovePointerTouch) canvas._nkRemovePointerTouch();
+});
+// clang-format on
+
 EM_BOOL touch_callback(int event_type, const EmscriptenTouchEvent *event, void *user_data) {
     auto *state = state_from_user_data(user_data);
     if (!state || !event || !state->callbacks.touch)
@@ -3082,10 +3160,14 @@ bool install_callbacks(const char *selector, uint32_t route, const HostCallbacks
     emscripten_set_mouseenter_callback(selector, state_ptr, EM_TRUE, mouse_callback);
     emscripten_set_mouseleave_callback(selector, state_ptr, EM_TRUE, mouse_callback);
     nk_web_install_wheel_handler(selector, static_cast<int>(route));
-    emscripten_set_touchstart_callback(selector, state_ptr, EM_TRUE, touch_callback);
-    emscripten_set_touchend_callback(selector, state_ptr, EM_TRUE, touch_callback);
-    emscripten_set_touchmove_callback(selector, state_ptr, EM_TRUE, touch_callback);
-    emscripten_set_touchcancel_callback(selector, state_ptr, EM_TRUE, touch_callback);
+    if (!nk_web_install_pointer_touch_handlers(selector, route, NK_TOUCH_TOOL_FINGER,
+                                               NK_TOUCH_TOOL_STYLUS, NK_MOD_SHIFT, NK_MOD_CONTROL,
+                                               NK_MOD_ALT, NK_MOD_SUPER)) {
+        emscripten_set_touchstart_callback(selector, state_ptr, EM_TRUE, touch_callback);
+        emscripten_set_touchend_callback(selector, state_ptr, EM_TRUE, touch_callback);
+        emscripten_set_touchmove_callback(selector, state_ptr, EM_TRUE, touch_callback);
+        emscripten_set_touchcancel_callback(selector, state_ptr, EM_TRUE, touch_callback);
+    }
     emscripten_set_keydown_callback(selector, state_ptr, EM_TRUE, key_callback);
     emscripten_set_keyup_callback(selector, state_ptr, EM_TRUE, key_callback);
     emscripten_set_keypress_callback(selector, state_ptr, EM_TRUE, key_callback);
@@ -3136,6 +3218,7 @@ void remove_callbacks(const char *selector, uint32_t route) noexcept {
     emscripten_set_mouseenter_callback(target, state, EM_TRUE, nullptr);
     emscripten_set_mouseleave_callback(target, state, EM_TRUE, nullptr);
     nk_web_remove_wheel_handler(target);
+    nk_web_remove_pointer_touch_handlers(target);
     emscripten_set_touchstart_callback(target, state, EM_TRUE, nullptr);
     emscripten_set_touchend_callback(target, state, EM_TRUE, nullptr);
     emscripten_set_touchmove_callback(target, state, EM_TRUE, nullptr);

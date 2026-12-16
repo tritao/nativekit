@@ -57,9 +57,12 @@ enum class TouchEventType : uint8_t { begin, move, end, cancel };
 struct TouchEvent {
     TouchEventType type = TouchEventType::move;
     uint32_t identifier = 0;
+    nk_touch_tool tool = NK_TOUCH_TOOL_FINGER;
     double x = 0.0;
     double y = 0.0;
     float pressure = 1.0f;
+    float tilt_x = 0.0f;
+    float tilt_y = 0.0f;
     uint32_t modifiers = 0;
 };
 

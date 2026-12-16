@@ -18,3 +18,21 @@
 [submodule "vendor/tinysoundfont"]
 	path = vendor/tinysoundfont
 	url = https://github.com/schellingb/TinySoundFont.git
+[submodule "vendor/budouxc"]
+	path = vendor/budouxc
+	url = https://github.com/memononen/budouxc.git
+[submodule "vendor/harfbuzz"]
+	path = vendor/harfbuzz
+	url = https://github.com/harfbuzz/harfbuzz.git
+[submodule "vendor/libunibreak"]
+	path = vendor/libunibreak
+	url = https://github.com/adah1972/libunibreak.git
+[submodule "vendor/nanovg"]
+	path = vendor/nanovg
+	url = https://github.com/tritao/nanovg.git
+[submodule "vendor/sheenbidi"]
+	path = vendor/sheenbidi
+	url = https://github.com/Tehreer/SheenBidi.git
+[submodule "vendor/skribidi"]
+	path = vendor/skribidi
+	url = https://github.com/tritao/Skribidi.git
