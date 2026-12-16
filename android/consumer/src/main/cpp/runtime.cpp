@@ -375,6 +375,9 @@ Java_io_nativekit_consumer_MainActivity_nativePrepareTextInput(JNIEnv *, jclass,
     state.cursor_width = 2.f;
     state.cursor_height = 20.f;
     const auto surface = static_cast<nk_handle>(surface_value);
+    // The view offers the IME a connection only while text input is active.
+    if (const auto active = nk_surface_set_text_input_active(surface, 1); active != NK_OK)
+        return active;
     const auto state_result = nk_surface_set_text_input_state(surface, &state);
     if (state_result != NK_OK)
         return state_result;
