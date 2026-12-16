@@ -1,4 +1,5 @@
 #include "mesh_surface_producer.h"
+#include "canvas_renderer_internal.h"
 
 #include <cmath>
 
@@ -33,6 +34,7 @@ Matrix perspective(const MeshSurfaceView &view, float aspect) {
 
 MeshSurfaceProducer::MeshSurfaceProducer(std::shared_ptr<const MeshSurfaceData> data)
     : data_(std::move(data)) {
+    register_surface_mesh_renderer_hooks();
     view_.model_view[0] = view_.model_view[5] = view_.model_view[10] = view_.model_view[15] = 1.0f;
 }
 

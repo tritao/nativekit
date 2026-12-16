@@ -405,9 +405,8 @@ void trim_image_cache(UiRendererImpl::State &state) {
         if (it->second.empty()) it = state.paint_images.erase(it); else ++it;
 }
 
-} // namespace ui_renderer_detail
-
-bool UiRendererImpl::drawSurfaceMesh(const SurfaceMeshView &mesh) {
+bool draw_surface_mesh_impl(UiRendererImpl &renderer, const SurfaceMeshView &mesh) {
+    auto *state_ = &renderer.state();
     if (!state_->in_pass || mesh.vertices.empty() || mesh.indices.empty())
         return fail(*state_, "invalid surface mesh draw");
     if (!ensure_surface_mesh_pipeline(*state_))
@@ -415,6 +414,13 @@ bool UiRendererImpl::drawSurfaceMesh(const SurfaceMeshView &mesh) {
     return draw_mesh(*state_, state_->surface_mesh_pipeline, mesh.vertices, mesh.indices, nullptr, 0, {}, {},
                      state_->surface_mesh_vertices, {}, mesh.model_view_projection.data(),
                      sizeof(mesh.model_view_projection));
+}
+
+} // namespace ui_renderer_detail
+
+bool UiRendererImpl::drawSurfaceMesh(const SurfaceMeshView &mesh) {
+    return renderer_hooks::draw_surface_mesh ? renderer_hooks::draw_surface_mesh(*this, mesh)
+                                             : fail(*state_, "invalid surface mesh draw");
 }
 
 bool UiRendererImpl::setScissor(bool enabled, float x, float y, float width, float height) {

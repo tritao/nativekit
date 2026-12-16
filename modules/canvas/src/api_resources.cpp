@@ -4,6 +4,7 @@
 
 #include "image_decode.h"
 #include "render/mesh_surface_producer.h"
+#include "render/canvas_renderer_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -221,6 +222,7 @@ bool collect_display_resources(const uint8_t *data, size_t size,
 extern "C" nkcanvas_result nkcanvas_display_list_create(nkcanvas_display_list *out_list) {
     if (!out_list)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    nkcanvas::register_display_list_renderer_hooks();
     std::lock_guard<std::mutex> lock(lists_mutex);
     {
         for (uint32_t index = 0; index < lists.size(); ++index) {
@@ -656,6 +658,7 @@ extern "C" nkcanvas_result nkcanvas_mesh_surface_create(const float *positions, 
         allocate_resource(nkcanvas::ResourceKind::RenderTarget, out_surface, &slot);
     if (allocated != NKCANVAS_OK)
         return allocated;
+    nkcanvas::register_surface_mesh_renderer_hooks();
     slot->surface = std::make_shared<nkcanvas::MeshSurfaceProducer>(std::move(data));
     return NKCANVAS_OK;
 }

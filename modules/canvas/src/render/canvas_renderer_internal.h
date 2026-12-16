@@ -98,6 +98,7 @@ class UiRendererImpl final : public UiRenderer {
     const char *lastError() const override;
 
     struct State;
+    State &state() { return *state_; }
 
   private:
     State *state_ = nullptr;
@@ -563,6 +564,27 @@ struct UiRendererImpl::State {
     nk_surface_frame_target frame_target{};
     bool has_frame_target = false;
 };
+
+namespace renderer_hooks {
+
+extern bool (*ensure_effect)(UiRendererImpl::State &);
+extern bool (*ensure_blur)(UiRendererImpl::State &);
+extern bool (*ensure_drop_shadow)(UiRendererImpl::State &);
+extern bool (*ensure_mask)(UiRendererImpl::State &);
+extern bool (*ensure_surface_mesh)(UiRendererImpl::State &);
+extern bool (*apply_effect_region)(UiRendererImpl &, ResourceId, const EffectDescriptor &, float,
+                                   float, float, float);
+extern bool (*apply_custom_effect_region)(UiRendererImpl &, ResourceId,
+                                          const CustomEffectDescriptor &, float, float, float,
+                                          float);
+extern bool (*apply_mask)(UiRendererImpl &, ResourceId, const MaskDescriptor &,
+                          const PreparedTexture *);
+extern bool (*draw_surface_mesh)(UiRendererImpl &, const SurfaceMeshView &);
+
+} // namespace renderer_hooks
+
+void register_display_list_renderer_hooks();
+void register_surface_mesh_renderer_hooks();
 
 namespace ui_renderer_detail {
 

@@ -15,40 +15,10 @@ using namespace ui_renderer_detail;
 
 namespace {
 
-enum class UiShaderKind {
-    Solid,
-    UiFill,
-    UiGlyph,
-    UiShadow,
-    Path,
-    Composite,
-    Effect,
-    Blur,
-    DropShadow,
-    Mask,
-    SurfaceMesh
-};
-
-bool create_shader(UiRendererImpl::State &state, UiShaderKind kind, nkgpu_shader &out_shader) {
-    using namespace shader_source;
-    const auto create = [&](const auto &table) {
-        return gpu_result(state, nkgpu_shader_create_from_table(
-                                     state.renderer, table, std::size(table), &out_shader));
-    };
-    switch (kind) {
-    case UiShaderKind::Solid: return create(solid_default_table);
-    case UiShaderKind::UiFill: return create(ui_fill_default_table);
-    case UiShaderKind::UiGlyph: return create(ui_glyph_default_table);
-    case UiShaderKind::UiShadow: return create(ui_shadow_default_table);
-    case UiShaderKind::Path: return create(path_default_table);
-    case UiShaderKind::Composite: return create(composite_default_table);
-    case UiShaderKind::Effect: return create(effect_default_table);
-    case UiShaderKind::Blur: return create(blur_default_table);
-    case UiShaderKind::DropShadow: return create(drop_shadow_default_table);
-    case UiShaderKind::Mask: return create(mask_default_table);
-    case UiShaderKind::SurfaceMesh: return create(surface_mesh_default_table);
-    }
-    return fail(state, "unknown UI shader program");
+template <typename Table>
+bool create_shader(UiRendererImpl::State &state, const Table &table, nkgpu_shader &out_shader) {
+    return gpu_result(state, nkgpu_shader_create_from_table(state.renderer, table,
+                                                            std::size(table), &out_shader));
 }
 
 struct VertexAttribute {
@@ -160,11 +130,12 @@ nkgpu_stencil_face_state stencil_face(nkgpu_compare_func compare, nkgpu_stencil_
 
 namespace ui_renderer_detail {
 
-static bool ensure_texture_pipeline(UiRendererImpl::State &state, UiShaderKind kind,
+template <typename Table>
+static bool ensure_texture_pipeline(UiRendererImpl::State &state, const Table &table,
                                     nkgpu_shader &shader, nkgpu_pipeline &pipeline) {
     if (pipeline.id)
         return true;
-    if (!shader.id && !create_shader(state, kind, shader))
+    if (!shader.id && !create_shader(state, table, shader))
         return false;
     const auto premultiplied = premultiplied_blend();
     PipelineOptions color_options{};
@@ -176,8 +147,8 @@ static bool ensure_texture_pipeline(UiRendererImpl::State &state, UiShaderKind k
 }
 
 bool ensure_composite_pipeline(UiRendererImpl::State &state) {
-    return ensure_texture_pipeline(state, UiShaderKind::Composite, state.composite_shader,
-                                   state.composite_pipeline);
+    return ensure_texture_pipeline(state, shader_source::composite_default_table,
+                                   state.composite_shader, state.composite_pipeline);
 }
 
 static nkgpu_stencil_state make_stencil_state(nkgpu_stencil_face_state front,
@@ -194,7 +165,8 @@ static nkgpu_stencil_state make_stencil_state(nkgpu_stencil_face_state front,
 bool ensure_clear_pipeline(UiRendererImpl::State &state) {
     if (state.clear_pipeline.id)
         return true;
-    if (!state.solid_shader.id && !create_shader(state, UiShaderKind::Solid, state.solid_shader))
+    if (!state.solid_shader.id &&
+        !create_shader(state, shader_source::solid_default_table, state.solid_shader))
         return false;
     return create_pipeline(state, state.solid_shader, sizeof(SolidVertex),
                            {{0, offsetof(SolidVertex, x), NKGPU_VERTEXFORMAT_FLOAT2}},
@@ -205,7 +177,8 @@ bool ensure_fill_stencil_pipeline(UiRendererImpl::State &state, bool even_odd) {
     auto &pipeline = even_odd ? state.fill_stencil_even_odd_pipeline : state.fill_stencil_pipeline;
     if (pipeline.id)
         return true;
-    if (!state.solid_shader.id && !create_shader(state, UiShaderKind::Solid, state.solid_shader))
+    if (!state.solid_shader.id &&
+        !create_shader(state, shader_source::solid_default_table, state.solid_shader))
         return false;
     const auto stencil =
         even_odd
@@ -232,7 +205,8 @@ static bool ensure_path_variant(UiRendererImpl::State &state, const PipelineOpti
                                 nkgpu_pipeline &pipeline) {
     if (pipeline.id)
         return true;
-    if (!state.path_shader.id && !create_shader(state, UiShaderKind::Path, state.path_shader))
+    if (!state.path_shader.id &&
+        !create_shader(state, shader_source::path_default_table, state.path_shader))
         return false;
     return create_pipeline(state, state.path_shader, sizeof(PathVertex),
                            {{0, offsetof(PathVertex, x), NKGPU_VERTEXFORMAT_FLOAT2},
@@ -275,31 +249,41 @@ bool ensure_path_fringe_pipeline(UiRendererImpl::State &state) {
     return ensure_path_variant(state, options, state.path_fringe_pipeline);
 }
 
-bool ensure_effect_pipeline(UiRendererImpl::State &state) {
-    return ensure_texture_pipeline(state, UiShaderKind::Effect, state.effect_shader,
+bool apply_effect_region_impl(UiRendererImpl &renderer, ResourceId source,
+                              const EffectDescriptor &effect, float x, float y, float region_width,
+                              float region_height);
+bool apply_custom_effect_region_impl(UiRendererImpl &renderer, ResourceId source,
+                                     const CustomEffectDescriptor &effect, float x, float y,
+                                     float region_width, float region_height);
+bool apply_mask_impl(UiRendererImpl &renderer, ResourceId source, const MaskDescriptor &mask,
+                     const PreparedTexture *image);
+bool draw_surface_mesh_impl(UiRendererImpl &renderer, const SurfaceMeshView &mesh);
+
+static bool ensure_effect_pipeline_impl(UiRendererImpl::State &state) {
+    return ensure_texture_pipeline(state, shader_source::effect_default_table, state.effect_shader,
                                    state.effect_pipeline);
 }
 
-bool ensure_blur_pipeline(UiRendererImpl::State &state) {
-    return ensure_texture_pipeline(state, UiShaderKind::Blur, state.blur_shader,
+static bool ensure_blur_pipeline_impl(UiRendererImpl::State &state) {
+    return ensure_texture_pipeline(state, shader_source::blur_default_table, state.blur_shader,
                                    state.blur_pipeline);
 }
 
-bool ensure_drop_shadow_pipeline(UiRendererImpl::State &state) {
-    return ensure_texture_pipeline(state, UiShaderKind::DropShadow, state.drop_shadow_shader,
-                                   state.drop_shadow_pipeline);
+static bool ensure_drop_shadow_pipeline_impl(UiRendererImpl::State &state) {
+    return ensure_texture_pipeline(state, shader_source::drop_shadow_default_table,
+                                   state.drop_shadow_shader, state.drop_shadow_pipeline);
 }
 
-bool ensure_mask_pipeline(UiRendererImpl::State &state) {
-    return ensure_texture_pipeline(state, UiShaderKind::Mask, state.mask_shader,
+static bool ensure_mask_pipeline_impl(UiRendererImpl::State &state) {
+    return ensure_texture_pipeline(state, shader_source::mask_default_table, state.mask_shader,
                                    state.mask_pipeline);
 }
 
-bool ensure_surface_mesh_pipeline(UiRendererImpl::State &state) {
+static bool ensure_surface_mesh_pipeline_impl(UiRendererImpl::State &state) {
     if (state.surface_mesh_pipeline.id)
         return true;
     if (!state.surface_mesh_shader.id &&
-        !create_shader(state, UiShaderKind::SurfaceMesh, state.surface_mesh_shader))
+        !create_shader(state, shader_source::surface_mesh_default_table, state.surface_mesh_shader))
         return false;
     PipelineOptions surface_options{};
     surface_options.depth_stencil = true;
@@ -312,7 +296,60 @@ bool ensure_surface_mesh_pipeline(UiRendererImpl::State &state) {
                            surface_options, state.surface_mesh_pipeline);
 }
 
+bool ensure_effect_pipeline(UiRendererImpl::State &state) {
+    return renderer_hooks::ensure_effect ? renderer_hooks::ensure_effect(state) : false;
+}
+
+bool ensure_blur_pipeline(UiRendererImpl::State &state) {
+    return renderer_hooks::ensure_blur ? renderer_hooks::ensure_blur(state) : false;
+}
+
+bool ensure_drop_shadow_pipeline(UiRendererImpl::State &state) {
+    return renderer_hooks::ensure_drop_shadow ? renderer_hooks::ensure_drop_shadow(state) : false;
+}
+
+bool ensure_mask_pipeline(UiRendererImpl::State &state) {
+    return renderer_hooks::ensure_mask ? renderer_hooks::ensure_mask(state) : false;
+}
+
+bool ensure_surface_mesh_pipeline(UiRendererImpl::State &state) {
+    return renderer_hooks::ensure_surface_mesh ? renderer_hooks::ensure_surface_mesh(state) : false;
+}
+
 } // namespace ui_renderer_detail
+
+namespace renderer_hooks {
+
+bool (*ensure_effect)(UiRendererImpl::State &) = nullptr;
+bool (*ensure_blur)(UiRendererImpl::State &) = nullptr;
+bool (*ensure_drop_shadow)(UiRendererImpl::State &) = nullptr;
+bool (*ensure_mask)(UiRendererImpl::State &) = nullptr;
+bool (*ensure_surface_mesh)(UiRendererImpl::State &) = nullptr;
+bool (*apply_effect_region)(UiRendererImpl &, ResourceId, const EffectDescriptor &, float, float,
+                            float, float) = nullptr;
+bool (*apply_custom_effect_region)(UiRendererImpl &, ResourceId, const CustomEffectDescriptor &,
+                                   float, float, float, float) = nullptr;
+bool (*apply_mask)(UiRendererImpl &, ResourceId, const MaskDescriptor &,
+                   const PreparedTexture *) = nullptr;
+bool (*draw_surface_mesh)(UiRendererImpl &, const SurfaceMeshView &) = nullptr;
+
+} // namespace renderer_hooks
+
+void register_display_list_renderer_hooks() {
+    renderer_hooks::ensure_effect = &ui_renderer_detail::ensure_effect_pipeline_impl;
+    renderer_hooks::ensure_blur = &ui_renderer_detail::ensure_blur_pipeline_impl;
+    renderer_hooks::ensure_drop_shadow = &ui_renderer_detail::ensure_drop_shadow_pipeline_impl;
+    renderer_hooks::ensure_mask = &ui_renderer_detail::ensure_mask_pipeline_impl;
+    renderer_hooks::apply_effect_region = &ui_renderer_detail::apply_effect_region_impl;
+    renderer_hooks::apply_custom_effect_region =
+        &ui_renderer_detail::apply_custom_effect_region_impl;
+    renderer_hooks::apply_mask = &ui_renderer_detail::apply_mask_impl;
+}
+
+void register_surface_mesh_renderer_hooks() {
+    renderer_hooks::ensure_surface_mesh = &ui_renderer_detail::ensure_surface_mesh_pipeline_impl;
+    renderer_hooks::draw_surface_mesh = &ui_renderer_detail::draw_surface_mesh_impl;
+}
 
 UiRendererImpl::UiRendererImpl(nk_surface surface) : UiRendererImpl(surface, nullptr) {}
 
@@ -352,9 +389,9 @@ bool UiRendererImpl::initialize() {
     if (state_->initialized)
         return fail(*state_, "UI renderer is already initialized");
 
-    if (!create_shader(*state_, UiShaderKind::UiFill, state_->ui_fill_shader) ||
-        !create_shader(*state_, UiShaderKind::UiGlyph, state_->ui_glyph_shader) ||
-        !create_shader(*state_, UiShaderKind::UiShadow, state_->ui_shadow_shader))
+    if (!create_shader(*state_, shader_source::ui_fill_default_table, state_->ui_fill_shader) ||
+        !create_shader(*state_, shader_source::ui_glyph_default_table, state_->ui_glyph_shader) ||
+        !create_shader(*state_, shader_source::ui_shadow_default_table, state_->ui_shadow_shader))
         return false;
 
     const auto premultiplied = premultiplied_blend();

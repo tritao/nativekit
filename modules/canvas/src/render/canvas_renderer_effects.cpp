@@ -104,6 +104,18 @@ bool UiRendererImpl::applyEffect(ResourceId source, const EffectDescriptor &effe
 
 bool UiRendererImpl::applyEffectRegion(ResourceId source, const EffectDescriptor &effect, float x,
                                        float y, float region_width, float region_height) {
+    return renderer_hooks::apply_effect_region
+               ? renderer_hooks::apply_effect_region(*this, source, effect, x, y, region_width,
+                                                     region_height)
+               : fail(*state_, "unsupported UI effect");
+}
+
+namespace ui_renderer_detail {
+
+bool apply_effect_region_impl(UiRendererImpl &renderer, ResourceId source,
+                              const EffectDescriptor &effect, float x, float y, float region_width,
+                              float region_height) {
+    auto *state_ = &renderer.state();
     if (!state_->in_pass ||
         (effect.kind != EffectKind::ColorMatrix && effect.kind != EffectKind::Blur &&
          effect.kind != EffectKind::DropShadow))
@@ -127,7 +139,7 @@ bool UiRendererImpl::applyEffectRegion(ResourceId source, const EffectDescriptor
                        x + region_width > static_cast<float>(found->width) + 0.01f ||
                        y + region_height > static_cast<float>(found->height) + 0.01f))
         return fail(*state_, "backdrop source rectangle is outside its target");
-    if (!setScissor(false, 0.0f, 0.0f, 0.0f, 0.0f))
+    if (!renderer.setScissor(false, 0.0f, 0.0f, 0.0f, 0.0f))
         return false;
 
     const float width = static_cast<float>(state_->width);
@@ -178,13 +190,10 @@ bool UiRendererImpl::applyEffectRegion(ResourceId source, const EffectDescriptor
                      found->image);
 }
 
-bool UiRendererImpl::applyCustomEffect(ResourceId source, const CustomEffectDescriptor &effect) {
-    return applyCustomEffectRegion(source, effect, 0.0f, 0.0f, 0.0f, 0.0f);
-}
-
-bool UiRendererImpl::applyCustomEffectRegion(ResourceId source,
-                                             const CustomEffectDescriptor &effect, float x, float y,
-                                             float region_width, float region_height) {
+bool apply_custom_effect_region_impl(UiRendererImpl &renderer, ResourceId source,
+                                     const CustomEffectDescriptor &effect, float x, float y,
+                                     float region_width, float region_height) {
+    auto *state_ = &renderer.state();
     if (!state_->in_pass || !effect.registration_id ||
         effect.parameter_count > kCustomEffectParameterComponents || effect.pass_count != 1 ||
         effect.sampling_inputs != 1)
@@ -214,7 +223,7 @@ bool UiRendererImpl::applyCustomEffectRegion(ResourceId source,
                        x + region_width > static_cast<float>(found->width) + 0.01f ||
                        y + region_height > static_cast<float>(found->height) + 0.01f))
         return fail(*state_, "custom effect source rectangle is outside its target");
-    if (!setScissor(false, 0.0f, 0.0f, 0.0f, 0.0f))
+    if (!renderer.setScissor(false, 0.0f, 0.0f, 0.0f, 0.0f))
         return false;
     const float width = static_cast<float>(state_->width);
     const float height = static_cast<float>(state_->height);
@@ -233,8 +242,9 @@ bool UiRendererImpl::applyCustomEffectRegion(ResourceId source,
                      state_->composite_vertices, found->image);
 }
 
-bool UiRendererImpl::applyMask(ResourceId source, const MaskDescriptor &mask,
-                               const PreparedTexture *image) {
+bool apply_mask_impl(UiRendererImpl &renderer, ResourceId source, const MaskDescriptor &mask,
+                     const PreparedTexture *image) {
+    auto *state_ = &renderer.state();
     if (!state_->in_pass || mask.kind < MaskKind::Rectangle || mask.kind > MaskKind::Image)
         return fail(*state_, "unsupported UI mask");
     for (const float value : mask.values)
@@ -251,7 +261,7 @@ bool UiRendererImpl::applyMask(ResourceId source, const MaskDescriptor &mask,
     const auto *found = resolve_target(*state_, source);
     if (!found || !found->image.id)
         return fail(*state_, "mask input target was not rendered");
-    if (!setScissor(false, 0.0f, 0.0f, 0.0f, 0.0f))
+    if (!renderer.setScissor(false, 0.0f, 0.0f, 0.0f, 0.0f))
         return false;
 
     const float width = static_cast<float>(state_->width);
@@ -284,6 +294,27 @@ bool UiRendererImpl::applyMask(ResourceId source, const MaskDescriptor &mask,
     return draw_mesh(*state_, state_->mask_pipeline, vertices, kQuadIndices, &uniforms, sizeof(uniforms),
                      {}, state_->surface_sampler, state_->composite_vertices, found->image, nullptr,
                      0, mask_gpu_image, mask_gpu_sampler);
+}
+
+} // namespace ui_renderer_detail
+
+bool UiRendererImpl::applyCustomEffect(ResourceId source, const CustomEffectDescriptor &effect) {
+    return applyCustomEffectRegion(source, effect, 0.0f, 0.0f, 0.0f, 0.0f);
+}
+
+bool UiRendererImpl::applyCustomEffectRegion(ResourceId source,
+                                             const CustomEffectDescriptor &effect, float x, float y,
+                                             float region_width, float region_height) {
+    return renderer_hooks::apply_custom_effect_region
+               ? renderer_hooks::apply_custom_effect_region(*this, source, effect, x, y,
+                                                            region_width, region_height)
+               : fail(*state_, "invalid custom UI effect");
+}
+
+bool UiRendererImpl::applyMask(ResourceId source, const MaskDescriptor &mask,
+                               const PreparedTexture *image) {
+    return renderer_hooks::apply_mask ? renderer_hooks::apply_mask(*this, source, mask, image)
+                                      : fail(*state_, "unsupported UI mask");
 }
 
 bool UiRendererImpl::compositeImage(ResourceId target_id, float x, float y, float width,
