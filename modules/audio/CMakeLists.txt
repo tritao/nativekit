@@ -1,6 +1,5 @@
-set(NK_AUDIO_VENDOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor")
-if(NOT EXISTS "${NK_AUDIO_VENDOR_DIR}/miniaudio/miniaudio.h" AND EXISTS "${NK_VENDOR_DIR}/miniaudio/miniaudio.h")
-    set(NK_AUDIO_VENDOR_DIR "${NK_VENDOR_DIR}")
+if(NOT DEFINED NK_AUDIO_VENDOR_DIR)
+    set(NK_AUDIO_VENDOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor")
 endif()
 
 if(NOT EXISTS "${NK_AUDIO_VENDOR_DIR}/miniaudio/miniaudio.h" OR

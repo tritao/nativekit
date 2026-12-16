@@ -4,13 +4,7 @@ endif()
 
 set(NKCANVAS_NATIVEKIT_DIR "${PROJECT_SOURCE_DIR}")
 if(NOT DEFINED NKCANVAS_VENDOR_DIR)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/skribidi/include/skribidi/skb_layout.h")
-        set(NKCANVAS_VENDOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor")
-    elseif(DEFINED NK_VENDOR_DIR AND EXISTS "${NK_VENDOR_DIR}/skribidi/include/skribidi/skb_layout.h")
-        set(NKCANVAS_VENDOR_DIR "${NK_VENDOR_DIR}")
-    else()
-        set(NKCANVAS_VENDOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor")
-    endif()
+    set(NKCANVAS_VENDOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor")
 endif()
 
 option(NKCANVAS_ENABLE_SECTION_GC
