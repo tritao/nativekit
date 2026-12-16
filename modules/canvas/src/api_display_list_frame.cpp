@@ -79,10 +79,10 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer, nk
     if (!nkcanvas::resolve_render_target_sampling(plan, frame_info->pixel_scale))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     add_effect_cache_pixel_scale(plan, frame_info->pixel_scale);
-    ++renderer_slot->stats.display_list_count;
-    renderer_slot->stats.display_list_bytes += list_slot->list->size();
+    ++renderer_slot->stats.compositor.display_list_count;
+    renderer_slot->stats.compositor.display_list_bytes += list_slot->list->size();
     for (const auto &pass : plan.passes)
-        renderer_slot->stats.render_plan_commands += pass.commands.size();
+        renderer_slot->stats.compositor.render_plan_commands += pass.commands.size();
     if (load_existing && !plan.passes.empty())
         plan.passes.front().load_existing = true;
 

@@ -71,18 +71,20 @@ void discard_stale_renderer(RendererSlot &slot, const nk_surface_frame_target &t
         ++slot.retired_gpu.device_losses;
     if (old.surface_recreations == 0 && (api_changed || device_changed || context_changed))
         ++slot.retired_gpu.surface_recreations;
-    slot.stats.glyph_uploads += old_stats.glyph_uploads;
-    slot.stats.atlas_rebuilds += old_stats.atlas_rebuilds;
-    slot.stats.atlas_partial_updates += old_stats.atlas_partial_updates;
-    slot.stats.atlas_dirty_upload_bytes += old_stats.atlas_dirty_upload_bytes;
-    slot.stats.atlas_scale_generation =
-        std::max<uint64_t>(slot.stats.atlas_scale_generation, old_stats.atlas_scale_generation);
-    slot.stats.transient_target_pool_hits += old_stats.transient_target_pool_hits;
-    slot.stats.transient_target_pool_misses += old_stats.transient_target_pool_misses;
-    slot.stats.effect_cache_hits += old_stats.effect_cache_hits;
-    slot.stats.effect_cache_misses += old_stats.effect_cache_misses;
-    slot.stats.raster_cache_hits += old_stats.raster_cache_hits;
-    slot.stats.raster_cache_misses += old_stats.raster_cache_misses;
+    slot.stats.text.glyph_uploads += old_stats.glyph_uploads;
+    slot.stats.text.atlas_rebuilds += old_stats.atlas_rebuilds;
+    slot.stats.text.atlas_partial_updates += old_stats.atlas_partial_updates;
+    slot.stats.text.atlas_dirty_upload_bytes += old_stats.atlas_dirty_upload_bytes;
+    slot.stats.text.atlas_scale_generation =
+        std::max<uint64_t>(slot.stats.text.atlas_scale_generation, old_stats.atlas_scale_generation);
+    slot.stats.compositor.transient_target_pool.hits += old_stats.transient_target_pool_hits;
+    slot.stats.compositor.transient_target_pool.misses += old_stats.transient_target_pool_misses;
+    slot.stats.compositor.effect_cache.hits += old_stats.effect_cache_hits;
+    slot.stats.compositor.effect_cache.misses += old_stats.effect_cache_misses;
+    slot.stats.compositor.raster_cache.hits += old_stats.raster_cache_hits;
+    slot.stats.compositor.raster_cache.misses += old_stats.raster_cache_misses;
+    slot.published_renderer_stats = {};
+    slot.has_published_renderer_stats = false;
     slot.renderer.reset();
     slot.registered_custom_effects = 0;
 }
@@ -134,17 +136,18 @@ struct RendererRelease {
 };
 
 void record_render_submission_stat(nkcanvas_renderer renderer,
-                                   uint64_t nkcanvas_renderer_stats::*counter) noexcept {
+                                   uint64_t nkcanvas_scheduler_stats::*counter) noexcept {
     std::lock_guard lock(renderers_mutex);
     if (auto *slot = resolve(renderer))
-        ++(slot->stats.*counter);
+        ++(slot->stats.scheduler.*counter);
 }
 
-void record_render_submission_value(nkcanvas_renderer renderer, uint64_t nkcanvas_renderer_stats::*counter,
+void record_render_submission_value(nkcanvas_renderer renderer,
+                                    uint64_t nkcanvas_scheduler_stats::*counter,
                                     uint64_t value) noexcept {
     std::lock_guard lock(renderers_mutex);
     if (auto *slot = resolve(renderer))
-        slot->stats.*counter += value;
+        slot->stats.scheduler.*counter += value;
 }
 
 void NK_CALL run_renderer_release(void *data) {
@@ -203,10 +206,10 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
     nkcanvas::RenderCostProbe render_cost("worker", {"bind", "backend", "atlas_upload", "execute", "cleanup", "completion"});
     const uint64_t execution_started_at_ns = nk_time_now_ns();
     record_render_submission_value(submission.renderer,
-                                   &nkcanvas_renderer_stats::render_submission_queue_latency_ns,
+                                   &nkcanvas_scheduler_stats::queue_latency_ns,
                                    elapsed_ns(submission.enqueued_at_ns, execution_started_at_ns));
     record_render_submission_stat(submission.renderer,
-                                  &nkcanvas_renderer_stats::render_submission_executions);
+                                  &nkcanvas_scheduler_stats::executions);
     bool success = false;
     /* The stage a failed submission stopped at; the plan's execution reports its own failures. */
     const char *failed_stage = "binding the frame target";
@@ -223,6 +226,8 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
     bool new_backend = false;
     nkgpu_frame_timing gpu_timing{};
     bool have_gpu_timing = false;
+    nkcanvas::UiRendererStats published_stats{};
+    bool have_published_stats = false;
     if (bound) {
         std::shared_lock<std::shared_mutex> renderer_execution_lock(renderer_execution_mutex,
                                                                     std::defer_lock);
@@ -296,22 +301,29 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
             }
         }
         render_cost.mark(3);
+        if (renderer_impl) {
+            published_stats = renderer_impl->stats();
+            have_published_stats = true;
+        }
         if (renderer_impl && success && renderer_impl->gpuRenderer().id) {
             gpu_timing.struct_size = sizeof(gpu_timing);
             have_gpu_timing =
                 nkgpu_get_frame_timing(renderer_impl->gpuRenderer(), &gpu_timing) == NKGPU_OK;
         }
-        /* Stats are protected by renderers_mutex.  Do not reacquire it while
-           the shared execution lock is held: nkcanvas_renderer_get_stats takes
-           those locks in the opposite order. */
         if (renderer_execution_lock.owns_lock())
             renderer_execution_lock.unlock();
     }
-    if (have_gpu_timing) {
+    if (have_gpu_timing || have_published_stats) {
         std::lock_guard lock(renderers_mutex);
         if (auto *slot = resolve(submission.renderer)) {
-            slot->gpu_last_frame_ns = gpu_timing.last_frame_nanoseconds;
-            slot->gpu_timed_frames = gpu_timing.timed_frames;
+            if (have_gpu_timing) {
+                slot->gpu_last_frame_ns = gpu_timing.last_frame_nanoseconds;
+                slot->gpu_timed_frames = gpu_timing.timed_frames;
+            }
+            if (have_published_stats) {
+                slot->published_renderer_stats = published_stats;
+                slot->has_published_renderer_stats = true;
+            }
         }
     }
 
@@ -327,7 +339,7 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
     render_cost.success = success;
     const uint64_t execution_finished_at_ns = nk_time_now_ns();
     record_render_submission_value(submission.renderer,
-                                   &nkcanvas_renderer_stats::render_submission_execution_ns,
+                                   &nkcanvas_scheduler_stats::execution_ns,
                                    elapsed_ns(execution_started_at_ns, execution_finished_at_ns));
     if (!success) {
         if (failed_stage)
@@ -335,7 +347,7 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
                          failed_stage, renderer_impl ? renderer_impl->lastError() : "none",
                          nkgpu_last_error());
         record_render_submission_stat(submission.renderer,
-                                      &nkcanvas_renderer_stats::render_submission_failures);
+                                      &nkcanvas_scheduler_stats::failures);
     }
     return success;
 }
@@ -343,7 +355,8 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
 void clear_path_cache(RendererSlot &renderer) {
     renderer.paths.clear();
     renderer.path_recency.clear();
-    renderer.stats.path_geometry_bytes_retained = 0;
+    renderer.stats.paths.cache.entries = 0;
+    renderer.stats.paths.cache.bytes = 0;
 }
 
 } // namespace
@@ -375,8 +388,8 @@ bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission) {
     const auto renderer = submission->renderer;
     const auto frame = submission->frame;
     submission->enqueued_at_ns = nk_time_now_ns();
-    record_render_submission_stat(renderer, &nkcanvas_renderer_stats::render_submissions);
-    record_render_submission_value(renderer, &nkcanvas_renderer_stats::render_submission_build_ns,
+    record_render_submission_stat(renderer, &nkcanvas_scheduler_stats::submissions);
+    record_render_submission_value(renderer, &nkcanvas_scheduler_stats::build_ns,
                                    submission->build_time_ns);
     auto execute = [](void *data, const nk::core::FrameTicket &) -> nk_result {
         auto &submission = *static_cast<RenderSubmission *>(data);
@@ -386,15 +399,15 @@ bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission) {
     auto complete = [](void *data, nk_result result) noexcept {
         const auto &submission = *static_cast<const RenderSubmission *>(data);
         if (result != NK_OK) {
-            record_render_submission_stat(submission.renderer, &nkcanvas_renderer_stats::render_submission_cancellations);
+            record_render_submission_stat(submission.renderer, &nkcanvas_scheduler_stats::cancellations);
             if (result != NK_ERROR_CANCELLED && !submission.render_failed) {
                 std::fprintf(stderr, "nativekit ui: presenting a rendered frame failed: %d\n",
                              static_cast<int>(result));
-                record_render_submission_stat(submission.renderer, &nkcanvas_renderer_stats::render_submission_failures);
+                record_render_submission_stat(submission.renderer, &nkcanvas_scheduler_stats::failures);
             }
         }
         record_render_submission_value(submission.renderer,
-            &nkcanvas_renderer_stats::render_submission_acquire_to_present_ns,
+            &nkcanvas_scheduler_stats::acquire_to_present_ns,
             elapsed_ns(submission.acquired_at_ns, nk_time_now_ns()));
     };
     nk_surface_frame_step step = NK_INVALID_HANDLE;
@@ -406,7 +419,7 @@ bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission) {
             (void)nk_surface_frame_step_destroy(step);
     }
     if (status != NK_OK)
-        record_render_submission_stat(renderer, &nkcanvas_renderer_stats::render_submission_failures);
+        record_render_submission_stat(renderer, &nkcanvas_scheduler_stats::failures);
     return status == NK_OK;
 }
 
@@ -603,77 +616,87 @@ extern "C" nkcanvas_result nkcanvas_renderer_get_stats(nkcanvas_renderer rendere
     if (!out_stats)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(renderers_mutex);
-    std::unique_lock<std::shared_mutex> execution_lock;
-    if (nk::core::render_executor_physical())
-        execution_lock = std::unique_lock<std::shared_mutex>(renderer_execution_mutex);
-    std::unique_lock<std::mutex> cpu_lock(renderer_cpu_mutex);
     auto *slot = resolve(renderer);
     if (!slot)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     *out_stats = slot->stats;
     out_stats->struct_size = sizeof(*out_stats);
+    out_stats->paths.cache.entries = slot->paths.size();
     const nkcanvas::UiGpuStats &retired = slot->retired_gpu;
-    out_stats->gpu_frames = retired.frames;
-    out_stats->gpu_passes = retired.passes;
-    out_stats->gpu_draw_calls = retired.draw_calls;
-    out_stats->upload_bytes = retired.upload_bytes;
-    out_stats->resource_creations = retired.resource_creations;
-    out_stats->resource_destructions = retired.resource_destructions;
-    out_stats->surface_recreations = retired.surface_recreations;
-    out_stats->device_losses = retired.device_losses;
-    out_stats->failed_allocations = retired.failed_allocations;
-    if (slot->renderer) {
-        const nkcanvas::UiRendererStats ui_stats = slot->renderer->stats();
+    out_stats->gpu.frames = retired.frames;
+    out_stats->gpu.passes = retired.passes;
+    out_stats->gpu.draw_calls = retired.draw_calls;
+    out_stats->gpu.upload_bytes = retired.upload_bytes;
+    out_stats->gpu.resource_creations = retired.resource_creations;
+    out_stats->gpu.resource_destructions = retired.resource_destructions;
+    out_stats->gpu.surface_recreations = retired.surface_recreations;
+    out_stats->gpu.device_losses = retired.device_losses;
+    out_stats->gpu.failed_allocations = retired.failed_allocations;
+    const bool threaded = nk::core::render_executor_physical();
+    nkcanvas::UiRendererStats ui_stats{};
+    bool have_ui_stats = false;
+    if (threaded) {
+        if (slot->has_published_renderer_stats) {
+            ui_stats = slot->published_renderer_stats;
+            have_ui_stats = true;
+        }
+    } else if (slot->renderer) {
+        ui_stats = slot->renderer->stats();
+        have_ui_stats = true;
+    }
+    if (have_ui_stats) {
         const nkcanvas::UiGpuStats &gpu = ui_stats.gpu;
-        out_stats->gpu_frames += gpu.frames;
-        out_stats->gpu_passes += gpu.passes;
-        out_stats->gpu_draw_calls += gpu.draw_calls;
-        out_stats->buffers_live = gpu.buffers_live;
-        out_stats->images_live = gpu.images_live;
-        out_stats->samplers_live = gpu.samplers_live;
-        out_stats->shaders_live = gpu.shaders_live;
-        out_stats->pipelines_live = gpu.pipelines_live;
-        out_stats->render_targets_live = gpu.render_targets_live;
-        out_stats->buffer_bytes = gpu.buffer_bytes;
-        out_stats->image_bytes = gpu.image_bytes;
-        out_stats->render_target_bytes = gpu.render_target_bytes;
-        out_stats->upload_bytes += gpu.upload_bytes;
-        out_stats->resource_creations += gpu.resource_creations;
-        out_stats->resource_destructions += gpu.resource_destructions;
-        out_stats->surface_recreations += gpu.surface_recreations;
-        out_stats->device_losses += gpu.device_losses;
-        out_stats->failed_allocations += gpu.failed_allocations;
-        out_stats->atlas_pages = ui_stats.atlas_pages;
-        out_stats->atlas_bytes = ui_stats.atlas_bytes;
-        out_stats->glyph_uploads = slot->stats.glyph_uploads + ui_stats.glyph_uploads;
-        out_stats->glyphs_rasterized = ui_stats.glyphs_rasterized;
-        out_stats->atlas_rebuilds = slot->stats.atlas_rebuilds + ui_stats.atlas_rebuilds;
-        out_stats->atlas_partial_updates =
-            slot->stats.atlas_partial_updates + ui_stats.atlas_partial_updates;
-        out_stats->atlas_dirty_upload_bytes =
-            slot->stats.atlas_dirty_upload_bytes + ui_stats.atlas_dirty_upload_bytes;
-        out_stats->atlas_scale_generation =
-            std::max<uint64_t>(slot->stats.atlas_scale_generation, ui_stats.atlas_scale_generation);
-        out_stats->transient_target_pool_hits =
-            slot->stats.transient_target_pool_hits + ui_stats.transient_target_pool_hits;
-        out_stats->transient_target_pool_misses =
-            slot->stats.transient_target_pool_misses + ui_stats.transient_target_pool_misses;
-        out_stats->transient_target_pool_count = ui_stats.transient_target_pool_count;
-        out_stats->transient_target_pool_bytes = ui_stats.transient_target_pool_bytes;
-        out_stats->effect_cache_hits = slot->stats.effect_cache_hits + ui_stats.effect_cache_hits;
-        out_stats->effect_cache_misses =
-            slot->stats.effect_cache_misses + ui_stats.effect_cache_misses;
-        out_stats->effect_cache_entries = ui_stats.effect_cache_entries;
-        out_stats->effect_cache_bytes = ui_stats.effect_cache_bytes;
-        out_stats->raster_cache_hits = slot->stats.raster_cache_hits + ui_stats.raster_cache_hits;
-        out_stats->raster_cache_misses =
-            slot->stats.raster_cache_misses + ui_stats.raster_cache_misses;
-        out_stats->raster_cache_entries = ui_stats.raster_cache_entries;
-        out_stats->surface_targets_live = ui_stats.surface_targets_live;
-        out_stats->raster_cache_bytes = ui_stats.raster_cache_bytes;
-        out_stats->cache_resources = ui_stats.cache_resources;
-        out_stats->text_layout_cache_hits = ui_stats.text_layout_cache_hits;
-        out_stats->text_layout_cache_misses = ui_stats.text_layout_cache_misses;
+        out_stats->gpu.frames += gpu.frames;
+        out_stats->gpu.passes += gpu.passes;
+        out_stats->gpu.draw_calls += gpu.draw_calls;
+        out_stats->gpu.buffers_live = gpu.buffers_live;
+        out_stats->gpu.images_live = gpu.images_live;
+        out_stats->gpu.samplers_live = gpu.samplers_live;
+        out_stats->gpu.shaders_live = gpu.shaders_live;
+        out_stats->gpu.pipelines_live = gpu.pipelines_live;
+        out_stats->gpu.render_targets_live = gpu.render_targets_live;
+        out_stats->gpu.buffer_bytes = gpu.buffer_bytes;
+        out_stats->gpu.image_bytes = gpu.image_bytes;
+        out_stats->gpu.render_target_bytes = gpu.render_target_bytes;
+        out_stats->gpu.upload_bytes += gpu.upload_bytes;
+        out_stats->gpu.resource_creations += gpu.resource_creations;
+        out_stats->gpu.resource_destructions += gpu.resource_destructions;
+        out_stats->gpu.surface_recreations += gpu.surface_recreations;
+        out_stats->gpu.device_losses += gpu.device_losses;
+        out_stats->gpu.failed_allocations += gpu.failed_allocations;
+        out_stats->gpu.surface_targets_live = ui_stats.surface_targets_live;
+        out_stats->gpu.cache_resources = ui_stats.cache_resources;
+        out_stats->text.atlas_pages = ui_stats.atlas_pages;
+        out_stats->text.atlas_bytes = ui_stats.atlas_bytes;
+        out_stats->text.glyph_uploads = slot->stats.text.glyph_uploads + ui_stats.glyph_uploads;
+        out_stats->text.glyphs_rasterized = ui_stats.glyphs_rasterized;
+        out_stats->text.atlas_rebuilds = slot->stats.text.atlas_rebuilds + ui_stats.atlas_rebuilds;
+        out_stats->text.atlas_partial_updates =
+            slot->stats.text.atlas_partial_updates + ui_stats.atlas_partial_updates;
+        out_stats->text.atlas_dirty_upload_bytes =
+            slot->stats.text.atlas_dirty_upload_bytes + ui_stats.atlas_dirty_upload_bytes;
+        out_stats->text.atlas_scale_generation =
+            std::max<uint64_t>(slot->stats.text.atlas_scale_generation, ui_stats.atlas_scale_generation);
+        out_stats->text.layout_cache_hits = ui_stats.text_layout_cache_hits;
+        out_stats->text.layout_cache_misses = ui_stats.text_layout_cache_misses;
+        out_stats->compositor.transient_target_pool.hits =
+            slot->stats.compositor.transient_target_pool.hits + ui_stats.transient_target_pool_hits;
+        out_stats->compositor.transient_target_pool.misses =
+            slot->stats.compositor.transient_target_pool.misses + ui_stats.transient_target_pool_misses;
+        out_stats->compositor.transient_target_pool.entries = ui_stats.transient_target_pool_count;
+        out_stats->compositor.transient_target_pool.bytes = ui_stats.transient_target_pool_bytes;
+        out_stats->compositor.effect_cache.hits =
+            slot->stats.compositor.effect_cache.hits + ui_stats.effect_cache_hits;
+        out_stats->compositor.effect_cache.misses =
+            slot->stats.compositor.effect_cache.misses + ui_stats.effect_cache_misses;
+        out_stats->compositor.effect_cache.entries = ui_stats.effect_cache_entries;
+        out_stats->compositor.effect_cache.bytes = ui_stats.effect_cache_bytes;
+        out_stats->compositor.raster_cache.hits =
+            slot->stats.compositor.raster_cache.hits + ui_stats.raster_cache_hits;
+        out_stats->compositor.raster_cache.misses =
+            slot->stats.compositor.raster_cache.misses + ui_stats.raster_cache_misses;
+        out_stats->compositor.raster_cache.entries = ui_stats.raster_cache_entries;
+        out_stats->compositor.raster_cache.bytes = ui_stats.raster_cache_bytes;
     }
     return NKCANVAS_OK;
 }

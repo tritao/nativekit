@@ -541,7 +541,7 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
                 else nkcanvas_display_list_destroy(image_list);
             }
             if (!result && (nkcanvas_renderer_get_stats(renderer, &pressure_stats) != NKCANVAS_OK ||
-                            pressure_stats.images_live > 130)) result = 32;
+                            pressure_stats.gpu.images_live > 130)) result = 32;
             // The retained list can rebuild an evicted upload even after its external source was destroyed.
             if (!result && nkcanvas_renderer_render_frame(renderer, retained_image_list, surface, &frame_info) != NKCANVAS_OK)
                 result = 32;
@@ -550,11 +550,11 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
             if (!result && restored_pixel[2] <= restored_pixel[0]) result = 32;
             nkcanvas_renderer_stats restored_stats{};
             if (!result && (nkcanvas_renderer_get_stats(renderer, &restored_stats) != NKCANVAS_OK ||
-                            restored_stats.resource_creations <= pressure_stats.resource_creations)) result = 32;
+                            restored_stats.gpu.resource_creations <= pressure_stats.gpu.resource_creations)) result = 32;
             for (int index = 0; index < 121 && !result; ++index)
                 if (nkcanvas_renderer_render_frame(renderer, retained_image_list, surface, &frame_info) != NKCANVAS_OK) result = 32;
             if (!result && (nkcanvas_renderer_get_stats(renderer, &restored_stats) != NKCANVAS_OK ||
-                            restored_stats.images_live > 3)) result = 32;
+                            restored_stats.gpu.images_live > 3)) result = 32;
             nkcanvas_display_list_destroy(retained_image_list);
             if (result) std::fprintf(stderr, "uploaded image cache lifetime regression\n");
             image_cache_tested = true;
@@ -765,17 +765,17 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
                 result = 23;
             } else {
                 resource_highwater[0] =
-                    std::max<uint64_t>(resource_highwater[0], snapshot.buffers_live);
+                    std::max<uint64_t>(resource_highwater[0], snapshot.gpu.buffers_live);
                 resource_highwater[1] =
-                    std::max<uint64_t>(resource_highwater[1], snapshot.images_live);
+                    std::max<uint64_t>(resource_highwater[1], snapshot.gpu.images_live);
                 resource_highwater[2] =
-                    std::max<uint64_t>(resource_highwater[2], snapshot.render_targets_live);
+                    std::max<uint64_t>(resource_highwater[2], snapshot.gpu.render_targets_live);
                 resource_highwater[3] =
-                    std::max<uint64_t>(resource_highwater[3], snapshot.buffer_bytes);
+                    std::max<uint64_t>(resource_highwater[3], snapshot.gpu.buffer_bytes);
                 resource_highwater[4] =
-                    std::max<uint64_t>(resource_highwater[4], snapshot.image_bytes);
+                    std::max<uint64_t>(resource_highwater[4], snapshot.gpu.image_bytes);
                 resource_highwater[5] =
-                    std::max<uint64_t>(resource_highwater[5], snapshot.render_target_bytes);
+                    std::max<uint64_t>(resource_highwater[5], snapshot.gpu.render_target_bytes);
             }
         }
         ++frames;
@@ -949,26 +949,26 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
     nkcanvas_renderer_stats stats{};
     if (!result &&
         (nkcanvas_renderer_get_stats(renderer, &stats) != NKCANVAS_OK ||
-         stats.struct_size != sizeof(stats) || stats.path_preparations < 8 ||
-         stats.path_preparations != stats.path_cache_misses || stats.path_cache_hits == 0 ||
-         stats.path_vertices_generated == 0 || stats.path_geometry_bytes_allocated == 0 ||
-         stats.path_geometry_bytes_retained == 0 || stats.path_tessellation_nanoseconds == 0 ||
-         stats.gpu_frames < frames || stats.device_losses == 0 || stats.atlas_pages == 0 ||
-         stats.atlas_pages > 32 || stats.atlas_bytes == 0 ||
-         stats.atlas_bytes > 64u * 1024u * 1024u || stats.atlas_scale_generation < 4 ||
-         stats.glyph_uploads == 0 || stats.glyphs_rasterized == 0 || stats.atlas_rebuilds == 0 ||
-         stats.atlas_dirty_upload_bytes == 0 || stats.display_list_count < frames ||
-         stats.display_list_bytes == 0 || stats.render_plan_commands == 0 ||
-         stats.effect_passes == 0 || stats.mask_passes == 0 || stats.backdrop_passes == 0 ||
-         stats.isolated_layers == 0 || stats.bounded_layers == 0 ||
-         stats.text_layout_cache_misses == 0 || stats.transient_target_pool_hits == 0 ||
-         stats.transient_target_pool_misses == 0 || stats.transient_target_pool_count > 4 ||
-         stats.transient_target_pool_bytes > 64u * 1024u * 1024u || stats.effect_cache_hits == 0 ||
-         stats.effect_cache_misses == 0 || stats.effect_cache_entries > 16 ||
-         stats.effect_cache_bytes > 64u * 1024u * 1024u ||
+         stats.struct_size != sizeof(stats) || stats.paths.preparations < 8 ||
+         stats.paths.preparations != stats.paths.cache.misses || stats.paths.cache.hits == 0 ||
+         stats.paths.vertices_generated == 0 || stats.paths.geometry_bytes_allocated == 0 ||
+         stats.paths.cache.bytes == 0 || stats.paths.tessellation_ns == 0 ||
+         stats.gpu.frames < frames || stats.gpu.device_losses == 0 || stats.text.atlas_pages == 0 ||
+         stats.text.atlas_pages > 32 || stats.text.atlas_bytes == 0 ||
+         stats.text.atlas_bytes > 64u * 1024u * 1024u || stats.text.atlas_scale_generation < 4 ||
+         stats.text.glyph_uploads == 0 || stats.text.glyphs_rasterized == 0 || stats.text.atlas_rebuilds == 0 ||
+         stats.text.atlas_dirty_upload_bytes == 0 || stats.compositor.display_list_count < frames ||
+         stats.compositor.display_list_bytes == 0 || stats.compositor.render_plan_commands == 0 ||
+         stats.compositor.effect_passes == 0 || stats.compositor.mask_passes == 0 || stats.compositor.backdrop_passes == 0 ||
+         stats.compositor.isolated_layers == 0 || stats.compositor.bounded_layers == 0 ||
+         stats.text.layout_cache_misses == 0 || stats.compositor.transient_target_pool.hits == 0 ||
+         stats.compositor.transient_target_pool.misses == 0 || stats.compositor.transient_target_pool.entries > 4 ||
+         stats.compositor.transient_target_pool.bytes > 64u * 1024u * 1024u || stats.compositor.effect_cache.hits == 0 ||
+         stats.compositor.effect_cache.misses == 0 || stats.compositor.effect_cache.entries > 16 ||
+         stats.compositor.effect_cache.bytes > 64u * 1024u * 1024u ||
          (stress_mode &&
-          (stats.gpu_frames < 120 || stats.buffers_live > 16 || stats.images_live > 64 ||
-           stats.render_targets_live > 24 || stats.buffer_bytes > 64u * 1024u * 1024u ||
+          (stats.gpu.frames < 120 || stats.gpu.buffers_live > 16 || stats.gpu.images_live > 64 ||
+           stats.gpu.render_targets_live > 24 || stats.gpu.buffer_bytes > 64u * 1024u * 1024u ||
            resource_highwater[0] > 16 || resource_highwater[1] > 64 || resource_highwater[2] > 48 ||
            resource_highwater[3] > 64u * 1024u * 1024u ||
            resource_highwater[4] > 64u * 1024u * 1024u ||
@@ -981,32 +981,32 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
                      "dirty=%llu lists=%llu bytes=%llu plans=%llu layouts=%llu "
                      "buffers=%llu images=%llu targets=%llu pool=%llu/%llu/%llu "
                      "effects=%llu/%llu/%llu/%llu highwater=%llu/%llu/%llu/%llu/%llu/%llu\n",
-                     static_cast<unsigned long long>(stats.path_preparations),
-                     static_cast<unsigned long long>(stats.path_cache_misses),
-                     static_cast<unsigned long long>(stats.path_cache_hits),
-                     static_cast<unsigned long long>(stats.gpu_frames),
-                     static_cast<unsigned long long>(stats.device_losses),
-                     static_cast<unsigned long long>(stats.atlas_pages),
-                     static_cast<unsigned long long>(stats.atlas_bytes),
-                     static_cast<unsigned long long>(stats.atlas_scale_generation),
-                     static_cast<unsigned long long>(stats.glyph_uploads),
-                     static_cast<unsigned long long>(stats.glyphs_rasterized),
-                     static_cast<unsigned long long>(stats.atlas_rebuilds),
-                     static_cast<unsigned long long>(stats.atlas_dirty_upload_bytes),
-                     static_cast<unsigned long long>(stats.display_list_count),
-                     static_cast<unsigned long long>(stats.display_list_bytes),
-                     static_cast<unsigned long long>(stats.render_plan_commands),
-                     static_cast<unsigned long long>(stats.text_layout_cache_misses),
-                     static_cast<unsigned long long>(stats.buffers_live),
-                     static_cast<unsigned long long>(stats.images_live),
-                     static_cast<unsigned long long>(stats.render_targets_live),
-                     static_cast<unsigned long long>(stats.transient_target_pool_hits),
-                     static_cast<unsigned long long>(stats.transient_target_pool_misses),
-                     static_cast<unsigned long long>(stats.transient_target_pool_count),
-                     static_cast<unsigned long long>(stats.effect_cache_hits),
-                     static_cast<unsigned long long>(stats.effect_cache_misses),
-                     static_cast<unsigned long long>(stats.effect_cache_entries),
-                     static_cast<unsigned long long>(stats.effect_cache_bytes),
+                     static_cast<unsigned long long>(stats.paths.preparations),
+                     static_cast<unsigned long long>(stats.paths.cache.misses),
+                     static_cast<unsigned long long>(stats.paths.cache.hits),
+                     static_cast<unsigned long long>(stats.gpu.frames),
+                     static_cast<unsigned long long>(stats.gpu.device_losses),
+                     static_cast<unsigned long long>(stats.text.atlas_pages),
+                     static_cast<unsigned long long>(stats.text.atlas_bytes),
+                     static_cast<unsigned long long>(stats.text.atlas_scale_generation),
+                     static_cast<unsigned long long>(stats.text.glyph_uploads),
+                     static_cast<unsigned long long>(stats.text.glyphs_rasterized),
+                     static_cast<unsigned long long>(stats.text.atlas_rebuilds),
+                     static_cast<unsigned long long>(stats.text.atlas_dirty_upload_bytes),
+                     static_cast<unsigned long long>(stats.compositor.display_list_count),
+                     static_cast<unsigned long long>(stats.compositor.display_list_bytes),
+                     static_cast<unsigned long long>(stats.compositor.render_plan_commands),
+                     static_cast<unsigned long long>(stats.text.layout_cache_misses),
+                     static_cast<unsigned long long>(stats.gpu.buffers_live),
+                     static_cast<unsigned long long>(stats.gpu.images_live),
+                     static_cast<unsigned long long>(stats.gpu.render_targets_live),
+                     static_cast<unsigned long long>(stats.compositor.transient_target_pool.hits),
+                     static_cast<unsigned long long>(stats.compositor.transient_target_pool.misses),
+                     static_cast<unsigned long long>(stats.compositor.transient_target_pool.entries),
+                     static_cast<unsigned long long>(stats.compositor.effect_cache.hits),
+                     static_cast<unsigned long long>(stats.compositor.effect_cache.misses),
+                     static_cast<unsigned long long>(stats.compositor.effect_cache.entries),
+                     static_cast<unsigned long long>(stats.compositor.effect_cache.bytes),
                      static_cast<unsigned long long>(resource_highwater[0]),
                      static_cast<unsigned long long>(resource_highwater[1]),
                      static_cast<unsigned long long>(resource_highwater[2]),

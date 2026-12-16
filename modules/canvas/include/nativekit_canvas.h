@@ -48,11 +48,11 @@ extern "C" {
 #endif
 
 /**
- * NativeKit's optional retained UI and rendering API.
+ * NativeKit's retained 2D vector, text, and compositing canvas API.
  *
  * Build a display list from validated command records, create resources such
  * as paths, paints, images, and text layouts, then render the list into a
- * NativeKit OpenGL surface. Resources may be released by the caller after
+ * NativeKit graphics surface. Resources may be released by the caller after
  * submission; a display list retains the resources it references until it is
  * reset or destroyed. All input arrays and strings are copied on success.
  *
@@ -64,13 +64,13 @@ extern "C" {
 /* Version, result codes, and handles                                        */
 /* ------------------------------------------------------------------------- */
 
-/** Version of the stable NativeKit UI C ABI. */
+/** Version of the stable NativeKit Canvas C ABI. */
 enum {
-    /** Current UI ABI version. */
-    NKCANVAS_API_VERSION = 8
+    /** Current Canvas ABI version. */
+    NKCANVAS_API_VERSION = 9
 };
 
-/** Result returned by a NativeKit UI operation. */
+/** Result returned by a NativeKit Canvas operation. */
 typedef int32_t nkcanvas_result;
 enum NK_ENUM(nkcanvas_result) {
     /** The operation completed successfully. */
@@ -109,9 +109,9 @@ NK_DECLARE_HANDLE(nkcanvas_renderer);
 typedef struct nkcanvas_frame_info {
     /** Set to sizeof(nkcanvas_frame_info) or a larger compatible structure size. */
     uint32_t struct_size NK_STRUCT_SIZE;
-    /** Width of the UI's logical coordinate space in logical pixels. */
+    /** Width of the logical coordinate space in logical pixels. */
     float logical_width;
-    /** Height of the UI's logical coordinate space in logical pixels. */
+    /** Height of the logical coordinate space in logical pixels. */
     float logical_height;
     /** Width of the target framebuffer in physical pixels. */
     int32_t framebuffer_width;
@@ -121,36 +121,110 @@ typedef struct nkcanvas_frame_info {
     float pixel_scale;
 } nkcanvas_frame_info;
 
-/** Preparation and geometry-cache counters for one renderer. */
-typedef struct nkcanvas_renderer_stats {
-    /** Set to sizeof(nkcanvas_renderer_stats) when returned by the API. */
-    uint32_t struct_size NK_STRUCT_SIZE;
-    /** Number of NanoVG fill/stroke preparations performed after cache misses. */
-    uint64_t path_preparations;
-    /** Number of retained path geometry cache hits. */
-    uint64_t path_cache_hits;
-    /** Number of retained path geometry cache misses. */
-    uint64_t path_cache_misses;
-    /** Number of vertices produced by direct path preparation. */
-    uint64_t path_vertices_generated;
+/** Hit/miss/occupancy counters shared by bounded renderer caches and pools. */
+typedef struct nkcanvas_cache_stats {
+    /** Lookups served from retained entries. */
+    uint64_t hits;
+    /** Lookups that required preparation or allocation. */
+    uint64_t misses;
+    /** Entries currently retained in the cache or pool. */
+    uint64_t entries;
+    /** Estimated bytes currently retained by cached or pooled entries. */
+    uint64_t bytes;
+} nkcanvas_cache_stats;
+
+/** Vector path tessellation and geometry-cache counters. */
+typedef struct nkcanvas_path_stats {
+    /** Retained path geometry cache occupancy and hit/miss counters. */
+    nkcanvas_cache_stats cache;
+    /** Fill/stroke tessellations performed after cache misses. */
+    uint64_t preparations;
+    /** Vertices produced by path tessellation. */
+    uint64_t vertices_generated;
     /** Vector capacity bytes allocated for newly prepared path geometry. */
-    uint64_t path_geometry_bytes_allocated;
-    /** Nanoseconds spent inside NanoVG path preparation. */
-    uint64_t path_tessellation_nanoseconds;
-    /** Vector capacity bytes currently retained by the path geometry cache. */
-    uint64_t path_geometry_bytes_retained;
+    uint64_t geometry_bytes_allocated;
+    /** Cumulative nanoseconds spent tessellating paths. */
+    uint64_t tessellation_ns;
+} nkcanvas_path_stats;
+
+/** Text layout and glyph-atlas counters. */
+typedef struct nkcanvas_text_stats {
+    /** Live glyph atlas pages. */
+    uint64_t atlas_pages;
+    /** Live glyph atlas bytes mirrored by the renderer. */
+    uint64_t atlas_bytes;
+    /** Atlas page uploads issued by the renderer. */
+    uint64_t glyph_uploads;
+    /** Monotonic text raster-scale generation observed by the renderer. */
+    uint64_t atlas_scale_generation;
+    /** Retained text-layout cache hits. */
+    uint64_t layout_cache_hits;
+    /** Retained text-layout cache misses. */
+    uint64_t layout_cache_misses;
+    /** Glyphs rasterized into the retained text atlas. */
+    uint64_t glyphs_rasterized;
+    /** Atlas page generations created or rebuilt on the GPU. */
+    uint64_t atlas_rebuilds;
+    /** Atlas dirty-subregion uploads issued instead of full page uploads. */
+    uint64_t atlas_partial_updates;
+    /** Bytes dirtied by glyph rasterization and submitted for atlas upload. */
+    uint64_t atlas_dirty_upload_bytes;
+} nkcanvas_text_stats;
+
+/** Display-list, render-plan, compositor pass, and target/effect cache counters. */
+typedef struct nkcanvas_compositor_stats {
     /** Render-plan commands submitted through this renderer. */
     uint64_t render_plan_commands;
     /** Display-list render calls submitted through this renderer. */
     uint64_t display_list_count;
     /** Cumulative display-list bytes processed by this renderer. */
     uint64_t display_list_bytes;
+    /** Effect passes compiled by the compositor. */
+    uint64_t effect_passes;
+    /** Mask passes compiled by the compositor. */
+    uint64_t mask_passes;
+    /** Backdrop effect passes compiled by the compositor. */
+    uint64_t backdrop_passes;
+    /** Isolated layers compiled by the compositor. */
+    uint64_t isolated_layers;
+    /** Bounded layers compiled by the compositor. */
+    uint64_t bounded_layers;
+    /** Transient render-target pool occupancy and hit/miss counters. */
+    nkcanvas_cache_stats transient_target_pool;
+    /** Persistent effect-result cache occupancy and hit/miss counters. */
+    nkcanvas_cache_stats effect_cache;
+    /** Persistent rasterized-plane cache occupancy and hit/miss counters. */
+    nkcanvas_cache_stats raster_cache;
+} nkcanvas_compositor_stats;
+
+/** Serialized render-thread submission and latency counters. */
+typedef struct nkcanvas_scheduler_stats {
+    /** Sealed render plans accepted by the render scheduler. */
+    uint64_t submissions;
+    /** Sealed render plans removed from the queue and executed on the render thread. */
+    uint64_t executions;
+    /** Render plans whose frame tickets were cancelled before presentation. */
+    uint64_t cancellations;
+    /** Render plans that failed execution or could not be dispatched. */
+    uint64_t failures;
+    /** Cumulative nanoseconds spent preparing sealed render plans. */
+    uint64_t build_ns;
+    /** Cumulative nanoseconds sealed plans waited in the scheduler queue. */
+    uint64_t queue_latency_ns;
+    /** Cumulative nanoseconds spent executing sealed plans on the render thread. */
+    uint64_t execution_ns;
+    /** Cumulative nanoseconds from frame acquisition until platform frame close. */
+    uint64_t acquire_to_present_ns;
+} nkcanvas_scheduler_stats;
+
+/** GPU frame, draw-call, live resource, and memory counters. */
+typedef struct nkcanvas_gpu_stats {
     /** Completed GPU window and offscreen frames. */
-    uint64_t gpu_frames;
+    uint64_t frames;
     /** GPU passes submitted by this renderer. */
-    uint64_t gpu_passes;
+    uint64_t passes;
     /** GPU draw calls submitted by this renderer. */
-    uint64_t gpu_draw_calls;
+    uint64_t draw_calls;
     /** Live GPU buffer count. */
     uint64_t buffers_live;
     /** Live GPU image count, excluding render-target images. */
@@ -181,86 +255,30 @@ typedef struct nkcanvas_renderer_stats {
     uint64_t device_losses;
     /** Failed GPU resource allocations. */
     uint64_t failed_allocations;
-    /** Live text atlas pages. */
-    uint64_t atlas_pages;
-    /** Live text atlas bytes mirrored by the renderer. */
-    uint64_t atlas_bytes;
-    /** Atlas page uploads issued by the UI renderer. */
-    uint64_t glyph_uploads;
-    /** Monotonic text raster-scale generation observed by the renderer. */
-    uint64_t atlas_scale_generation;
-    /** Retained text-layout cache hits. */
-    uint64_t text_layout_cache_hits;
-    /** Retained text-layout cache misses. */
-    uint64_t text_layout_cache_misses;
-    /** Glyphs rasterized into the retained text atlas. */
-    uint64_t glyphs_rasterized;
-    /** Atlas page generations created or rebuilt on the GPU. */
-    uint64_t atlas_rebuilds;
-    /** Atlas partial subregion updates; currently zero when full uploads are used. */
-    uint64_t atlas_partial_updates;
-    /** Bytes dirtied by glyph rasterization and submitted for atlas upload. */
-    uint64_t atlas_dirty_upload_bytes;
-    /** Effect passes compiled by the UI compositor. */
-    uint64_t effect_passes;
-    /** Mask passes compiled by the UI compositor. */
-    uint64_t mask_passes;
-    /** Backdrop effect passes compiled by the UI compositor. */
-    uint64_t backdrop_passes;
-    /** Isolated layers compiled by the UI compositor. */
-    uint64_t isolated_layers;
-    /** Bounded layers compiled by the UI compositor. */
-    uint64_t bounded_layers;
-    /** Transient render-target acquisitions served by the renderer pool. */
-    uint64_t transient_target_pool_hits;
-    /** Transient render-target acquisitions that required allocation. */
-    uint64_t transient_target_pool_misses;
-    /** Number of transient targets retained in the pool at the last query. */
-    uint64_t transient_target_pool_count;
-    /** Estimated bytes retained by pooled transient render targets. */
-    uint64_t transient_target_pool_bytes;
-    /** Effect results served by the persistent renderer cache. */
-    uint64_t effect_cache_hits;
-    /** Effect results that required a new render pass. */
-    uint64_t effect_cache_misses;
-    /** Number of effect results retained by the renderer cache. */
-    uint64_t effect_cache_entries;
-    /** Estimated bytes retained by cached effect results. */
-    uint64_t effect_cache_bytes;
-    /** Rasterized custom-paint results served by the persistent renderer cache. */
-    uint64_t raster_cache_hits;
-    /** Rasterized custom-paint results that required a new render pass. */
-    uint64_t raster_cache_misses;
-    /** Number of rasterized custom-paint results retained by the renderer cache. */
-    uint64_t raster_cache_entries;
-    /** Estimated bytes retained by cached rasterized custom-paint results. */
-    uint64_t raster_cache_bytes;
-    /** Sealed render plans accepted by the serialized render scheduler. */
-    uint64_t render_submissions;
-    /** Pending render plans replaced by a newer plan before execution. */
-    uint64_t render_submission_replacements;
-    /** Render plans whose frame tickets were cancelled before presentation. */
-    uint64_t render_submission_cancellations;
-    /** Render plans that failed execution or could not be dispatched. */
-    uint64_t render_submission_failures;
-    /** Render plans removed from the pending slot and attempted on RENDER. */
-    uint64_t render_submission_executions;
-    /** Cumulative time spent preparing sealed render plans, in nanoseconds. */
-    uint64_t render_submission_build_ns;
-    /** Cumulative time sealed plans waited in the pending scheduler slot, in nanoseconds. */
-    uint64_t render_submission_queue_latency_ns;
-    /** Cumulative time spent executing sealed plans on RENDER, in nanoseconds. */
-    uint64_t render_submission_execution_ns;
-    /** Cumulative time from frame acquisition until platform frame close, in nanoseconds. */
-    uint64_t render_submission_acquire_to_present_ns;
-    /** Targets kept for surface producers. Each is released once its surface resource is destroyed. */
+    /** Targets kept for surface producers; each is released when its surface resource is destroyed. */
     uint64_t surface_targets_live;
     /**
-     * GPU resources the renderer's bounded caches hold: cached and pooled targets, shared depth images, glyph atlas pages
-     * and uploaded images with their samplers. Each cache keeps itself within its own limits, so live resources beyond
-     * these are what a leak would grow.
+     * Live GPU resources held by the renderer's bounded caches (cached and pooled targets, shared
+     * depth images, glyph atlas pages, and uploaded images with samplers). Live resources beyond
+     * these indicate a leak.
      */
     uint64_t cache_resources;
+} nkcanvas_gpu_stats;
+
+/** Grouped counters and live gauges for one canvas renderer. */
+typedef struct nkcanvas_renderer_stats {
+    /** Set to sizeof(nkcanvas_renderer_stats) when returned by the API. */
+    uint32_t struct_size NK_STRUCT_SIZE;
+    /** Vector path tessellation and geometry-cache counters. */
+    nkcanvas_path_stats paths;
+    /** Text layout and glyph-atlas counters. */
+    nkcanvas_text_stats text;
+    /** Display-list, compositor pass, and target/effect cache counters. */
+    nkcanvas_compositor_stats compositor;
+    /** Render-thread submission and latency counters. */
+    nkcanvas_scheduler_stats scheduler;
+    /** GPU frame, draw-call, live resource, and memory counters. */
+    nkcanvas_gpu_stats gpu;
 } nkcanvas_renderer_stats;
 
 /** 16-bit opcode identifying one display-list command record. */
@@ -307,7 +325,7 @@ enum { NKCANVAS_COMMAND_VERSION = 1 };
 /** Version emitted for the variable-length NKCANVAS_COMMAND_BEGIN_LAYER record. */
 enum { NKCANVAS_LAYER_COMMAND_VERSION = 2 };
 
-/** Alpha compositing mode supported by the current UI renderer. */
+/** Alpha compositing mode supported by the canvas renderer. */
 typedef uint32_t nkcanvas_composite_mode;
 enum NK_ENUM(nkcanvas_composite_mode) {
     /** Draw new content over the existing destination. */
@@ -421,7 +439,7 @@ typedef struct nkcanvas_command_header {
 typedef struct nkcanvas_transaction_info {
     /** Set to sizeof(nkcanvas_transaction_info) when returned by the API. */
     uint32_t struct_size NK_STRUCT_SIZE;
-    /** UI ABI version that produced this summary. */
+    /** Canvas ABI version that produced this summary. */
     uint32_t api_version;
     /** Number of command-stream bytes currently stored. */
     uint32_t command_bytes;
@@ -790,7 +808,7 @@ enum NK_ENUM(nkcanvas_image_filter) { NKCANVAS_IMAGE_FILTER_LINEAR = 1, NKCANVAS
 /* Display-list APIs                                                         */
 /* ------------------------------------------------------------------------- */
 
-/** Returns the UI ABI version implemented by this module. */
+/** Returns the Canvas ABI version implemented by this module. */
 NKCANVAS_API uint32_t nkcanvas_api_version(void);
 
 /**
@@ -1121,7 +1139,7 @@ NKCANVAS_API nkcanvas_result nkcanvas_mesh_surface_set_view(nkcanvas_resource su
 /** Creates a renderer and writes its handle to `out_renderer`. */
 NKCANVAS_API nkcanvas_result nkcanvas_renderer_create(nkcanvas_renderer *out_renderer NKCANVAS_OUT);
 
-/** Initializes the renderer for a surface without beginning a UI frame. */
+/** Initializes the renderer for a surface without beginning a frame. */
 NKCANVAS_API nkcanvas_result nkcanvas_renderer_prepare(nkcanvas_renderer renderer, nk_surface surface);
 
 /** Borrows the prepared renderer's opaque NativeKit GPU handle value. */
@@ -1154,7 +1172,7 @@ NKCANVAS_API nkcanvas_result nkcanvas_renderer_get_gpu_frame_time(nkcanvas_rende
                                                       uint64_t *out_nanoseconds NKCANVAS_OUT,
                                                       uint64_t *out_timed_frames NKCANVAS_OUT);
 
-/** Returns preparation and geometry-cache counters for a renderer. */
+/** Returns grouped counters and live gauges for a renderer without stalling the render thread. */
 NKCANVAS_API nkcanvas_result nkcanvas_renderer_get_stats(nkcanvas_renderer renderer,
                                              nkcanvas_renderer_stats *out_stats NKCANVAS_OUT);
 
@@ -1162,7 +1180,7 @@ NKCANVAS_API nkcanvas_result nkcanvas_renderer_get_stats(nkcanvas_renderer rende
  * Renders a display list using the surface's current framebuffer size.
  *
  * This convenience form uses a one-to-one logical-to-physical pixel scale.
- * It selects on-demand scheduling for the retained UI surface, makes `surface`
+ * It selects on-demand scheduling for the surface, makes `surface`
  * current, and executes the list, but does not present it; call
  * nk_surface_present() after NKCANVAS_OK. Request subsequent frames with
  * nk_surface_request_frame() when state, input, or animation changes.
@@ -1178,7 +1196,7 @@ NKCANVAS_API nkcanvas_result nkcanvas_renderer_render(nkcanvas_renderer renderer
  * surface is switched to on-demand scheduling, made current, and the list is
  * validated and executed. Rendering does not present the surface; call
  * nk_surface_present() after NKCANVAS_OK, then request later frames with
- * nk_surface_request_frame() when retained UI state changes.
+ * nk_surface_request_frame() when canvas state changes.
  */
 NKCANVAS_API nkcanvas_result nkcanvas_renderer_render_frame(nkcanvas_renderer renderer, nkcanvas_display_list list,
                                                 nk_surface surface,
@@ -1191,7 +1209,7 @@ NKCANVAS_API nkcanvas_result nkcanvas_frame_step_display_list(
     nk_surface_frame_step *out_step NKCANVAS_OUT);
 
 /**
- * Releases the caller's ownership of a UI resource.
+ * Releases the caller's ownership of a canvas resource.
  *
  * A submitted display list keeps a referenced resource alive until that list
  * is reset, replaced, or destroyed. After this call the handle cannot be used

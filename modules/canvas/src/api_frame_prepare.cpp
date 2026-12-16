@@ -239,15 +239,15 @@ void append_backdrop_window_composite(nkcanvas::RenderPlan &plan, nkcanvas::Reso
 }
 
 void accumulate_render_plan_stats(nkcanvas_renderer_stats &stats, const nkcanvas::RenderPlan &plan) {
-    stats.isolated_layers += plan.isolated_layers;
-    stats.bounded_layers += plan.bounded_layers;
+    stats.compositor.isolated_layers += plan.isolated_layers;
+    stats.compositor.bounded_layers += plan.bounded_layers;
     for (const auto &pass : plan.passes) {
         if (pass.kind == nkcanvas::RenderPassKind::Effect) {
-            ++stats.effect_passes;
+            ++stats.compositor.effect_passes;
             if (pass.backdrop)
-                ++stats.backdrop_passes;
+                ++stats.compositor.backdrop_passes;
         } else if (pass.kind == nkcanvas::RenderPassKind::Mask) {
-            ++stats.mask_passes;
+            ++stats.compositor.mask_passes;
         }
     }
 }
@@ -266,11 +266,11 @@ PreparedPathCacheEntry *prepare_cached_path(RendererSlot &renderer, nkcanvas_res
                                             float pixel_scale, const nkcanvas::RenderCommand &command) {
     const PathCacheKey key = path_cache_key(path_handle, transform, pixel_scale, command);
     if (const auto found = renderer.paths.find(key); found != renderer.paths.end()) {
-        ++renderer.stats.path_cache_hits;
+        ++renderer.stats.paths.cache.hits;
         renderer.path_recency.splice(renderer.path_recency.begin(), renderer.path_recency, found->second.recency);
         return &found->second;
     }
-    ++renderer.stats.path_cache_misses;
+    ++renderer.stats.paths.cache.misses;
     if (!path.path || !path.path->valid())
         return nullptr;
     nkcanvas::PathPreparationParams params;
@@ -284,19 +284,19 @@ PreparedPathCacheEntry *prepare_cached_path(RendererSlot &renderer, nkcanvas_res
         params.miter_limit = command.miter_limit;
     }
     nkcanvas::PreparedGeometry geometry;
-    ++renderer.stats.path_preparations;
+    ++renderer.stats.paths.preparations;
     const auto start = std::chrono::steady_clock::now();
     const bool prepared = stroke ? nkcanvas::prepare_stroke(*path.path, params, geometry)
                                  : nkcanvas::prepare_fill(*path.path, params, geometry);
-    renderer.stats.path_tessellation_nanoseconds +=
+    renderer.stats.paths.tessellation_ns +=
         static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                   std::chrono::steady_clock::now() - start)
                                   .count());
     if (!prepared)
         return nullptr;
     const uint64_t geometry_bytes = geometry_memory_bytes(geometry);
-    renderer.stats.path_vertices_generated += geometry.vertices.size();
-    renderer.stats.path_geometry_bytes_allocated += geometry_bytes;
+    renderer.stats.paths.vertices_generated += geometry.vertices.size();
+    renderer.stats.paths.geometry_bytes_allocated += geometry_bytes;
     {
         auto cached_geometry = std::make_shared<const nkcanvas::PreparedGeometry>(std::move(geometry));
         // Evict only the least recently used geometry. Clearing the entire
@@ -304,7 +304,7 @@ PreparedPathCacheEntry *prepare_cached_path(RendererSlot &renderer, nkcanvas_res
         constexpr size_t max_cached_paths = 256;
         if (renderer.paths.size() >= max_cached_paths) {
             const auto victim = renderer.paths.find(renderer.path_recency.back());
-            renderer.stats.path_geometry_bytes_retained -= geometry_memory_bytes(*victim->second.geometry);
+            renderer.stats.paths.cache.bytes -= geometry_memory_bytes(*victim->second.geometry);
             renderer.paths.erase(victim);
             renderer.path_recency.pop_back();
         }
@@ -314,7 +314,8 @@ PreparedPathCacheEntry *prepare_cached_path(RendererSlot &renderer, nkcanvas_res
         renderer.path_recency.push_front(key);
         found->second.recency = renderer.path_recency.begin();
         found->second.geometry = std::move(cached_geometry);
-        renderer.stats.path_geometry_bytes_retained += geometry_bytes;
+        renderer.stats.paths.cache.bytes += geometry_bytes;
+        renderer.stats.paths.cache.entries = renderer.paths.size();
         return &found->second;
     }
 }
@@ -865,7 +866,7 @@ nkcanvas_result prepare_plan_resources(
                         commands.insert(commands.begin() + command_index + 1,
                                         std::make_move_iterator(row_commands.begin() + 1),
                                         std::make_move_iterator(row_commands.end()));
-                        renderer_slot.stats.render_plan_commands += row_count - 1;
+                        renderer_slot.stats.compositor.render_plan_commands += row_count - 1;
                         command_index += row_count - 1;
                         continue;
                     }
@@ -992,7 +993,7 @@ nkcanvas_result prepare_plan_resources(
         plan.passes.push_back(std::move(row_pass));
     plan.dependencies.insert(plan.dependencies.end(), promoted_row_dependencies.begin(),
                              promoted_row_dependencies.end());
-    renderer_slot.stats.render_plan_commands += promoted_row_rasters.size();
+    renderer_slot.stats.compositor.render_plan_commands += promoted_row_rasters.size();
     if (!valid)
         return text_resource_failure(NKCANVAS_ERROR_INVALID_HANDLE);
 

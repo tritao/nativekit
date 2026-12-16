@@ -88,9 +88,9 @@ int main() {
                 nkcanvas_renderer_get_stats(renderer, &after) != NKCANVAS_OK ||
                 nk_surface_present(surface) != NK_OK) result = 40;
             if (!result && iteration > 0 &&
-                (after.path_cache_misses != before.path_cache_misses + 1 ||
-                 after.path_cache_hits != before.path_cache_hits + 1 ||
-                 (iteration >= 256 && after.path_geometry_bytes_retained != before.path_geometry_bytes_retained))) {
+                (after.paths.cache.misses != before.paths.cache.misses + 1 ||
+                 after.paths.cache.hits != before.paths.cache.hits + 1 ||
+                 (iteration >= 256 && after.paths.cache.bytes != before.paths.cache.bytes))) {
                 std::fprintf(stderr, "hot path evicted during transient churn at %d\n", iteration);
                 result = 40;
             }

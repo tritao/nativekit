@@ -171,6 +171,9 @@ struct RendererSlot {
     std::size_t registered_custom_effects = 0;
     nkcanvas::UiGpuStats retired_gpu{};
     nkcanvas_renderer_stats stats{};
+    /* Latest backend renderer snapshot published by the render thread so nkcanvas_renderer_get_stats never stalls it. */
+    nkcanvas::UiRendererStats published_renderer_stats{};
+    bool has_published_renderer_stats = false;
     /* Set by nkcanvas_renderer_set_gpu_frame_timing, and handed to each backend renderer the slot gets. */
     bool gpu_frame_timing = false;
     /* The newest GPU frame time, published by the render thread after each frame so a poll never waits for one. */
