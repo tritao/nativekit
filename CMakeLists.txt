@@ -307,8 +307,6 @@ elseif(WIN32)
             set(NK_WEBVIEW2_ARCH x64)
         endif()
         set(NK_WEBVIEW2_LOADER_DLL "${NK_WEBVIEW2_DIR}/${NK_WEBVIEW2_ARCH}/WebView2Loader.dll")
-        set(NK_WEBVIEW2_LICENSE "${NK_WEBVIEW2_DIR}/LICENSE.txt")
-        set(NK_WEBVIEW2_NOTICE "${NK_WEBVIEW2_DIR}/NOTICE.txt")
         add_custom_command(TARGET nativekit POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${NK_WEBVIEW2_LOADER_DLL}" "$<TARGET_FILE_DIR:nativekit>")
@@ -558,14 +556,8 @@ install(TARGETS nativekit EXPORT NativeKitTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit)
-install(FILES vendor/SDL_GameControllerDB/LICENSE
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit
-    RENAME SDL_GameControllerDB.txt)
 if(WIN32 AND NK_WEBVIEW2_LOADER_DLL)
     install(FILES "${NK_WEBVIEW2_LOADER_DLL}" DESTINATION ${CMAKE_INSTALL_BINDIR})
-    install(FILES "${NK_WEBVIEW2_LICENSE}" "${NK_WEBVIEW2_NOTICE}"
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit/WebView2)
 endif()
 configure_package_config_file(
     cmake/NativeKitConfig.cmake.in

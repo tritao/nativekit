@@ -310,21 +310,3 @@ if(NOT NK_LIBRARY_TYPE STREQUAL "SHARED" AND UNIX AND NOT APPLE AND NOT EMSCRIPT
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/NativeKit)
 endif()
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES "${NK_AUDIO_VENDOR_DIR}/miniaudio/LICENSE"
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit
-    RENAME miniaudio-LICENSE)
-install(FILES "${NK_AUDIO_VENDOR_DIR}/daisysp/LICENSE"
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit
-    RENAME DaisySP-LICENSE)
-
-# Compile only the selected header processors; avoid fetching unrelated FFT/Hilbert dependencies.
-install(FILES "${NK_AUDIO_VENDOR_DIR}/signalsmith-basics/LICENSE.txt"
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit RENAME Signalsmith-Basics-LICENSE)
-install(FILES "${NK_AUDIO_VENDOR_DIR}/signalsmith-dsp/LICENSE.txt"
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit RENAME Signalsmith-DSP-LICENSE)
-
-install(FILES "${NK_AUDIO_VENDOR_DIR}/Signalsmith-STFX-LICENSE.txt"
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit)
-
-install(FILES "${NK_AUDIO_VENDOR_DIR}/tinysoundfont/LICENSE"
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit RENAME TinySoundFont-LICENSE)

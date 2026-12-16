@@ -360,6 +360,13 @@ if(NOT EMSCRIPTEN)
             ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     endif()
     nk_install_component(Canvas)
+    if(NOT NK_LIBRARY_TYPE STREQUAL "SHARED" AND TARGET PkgConfig::FONTCONFIG)
+        # A static canvas module carries its Fontconfig link dependency to the consumer.
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/NativeKitCanvasDependencies.cmake"
+            "include(CMakeFindDependencyMacro)\nfind_dependency(PkgConfig)\npkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)\n")
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/NativeKitCanvasDependencies.cmake"
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/NativeKit)
+    endif()
 endif()
 install(FILES
     include/nativekit_canvas.h
