@@ -3043,7 +3043,8 @@ nk_result NK_CALL nk_surface_show(nk_handle handle, nk_bool visible) {
     if (window) {
         update_canvas_visibility(*window);
         if (nk::web_hooks::accessibility_visible)
-            nk::web_hooks::accessibility_visible(surface->handle, surface->visible && window->visible);
+            nk::web_hooks::accessibility_visible(surface->handle,
+                                                 surface->visible && window->visible);
     }
     return NK_OK;
 }
