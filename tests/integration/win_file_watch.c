@@ -284,7 +284,7 @@ static void check_scoping(const char *root) {
 
     CHECK(move_path(a, moved_a));
     CHECK(await(NK_FILE_CHANGE_MOVED, moved_a, a) != NULL);
-    CHECK(nk_file_watch_add_directory(watch, deep, 0) == NK_ERROR_INVALID_ARGUMENT);
+    CHECK(nk_file_watch_add_directory(watch, deep, 0) == NK_ERROR_NOT_FOUND);
     CHECK(nk_file_watch_destroy(watch) == NK_OK);
     settle(0.05);
     clear_records();
@@ -359,9 +359,9 @@ static void check_registration_errors(const char *root) {
     join(file, sizeof(file), root, "plain.txt");
     write_file(file, "not a directory");
     nk_file_watch watch = create_watch();
-    CHECK(nk_file_watch_add_directory(watch, missing, 0) == NK_ERROR_INVALID_ARGUMENT);
+    CHECK(nk_file_watch_add_directory(watch, missing, 0) == NK_ERROR_NOT_FOUND);
     CHECK(nk_file_watch_add_directory(watch, "relative/path", 0) == NK_ERROR_INVALID_ARGUMENT);
-    CHECK(nk_file_watch_add_directory(watch, file, 0) == NK_ERROR_INVALID_ARGUMENT);
+    CHECK(nk_file_watch_add_directory(watch, file, 0) == NK_ERROR_NOT_FOUND);
     CHECK(nk_file_watch_remove_directory(watch, root) == NK_ERROR_INVALID_ARGUMENT);
 
     CHECK(nk_file_watch_add_directory(watch, root, 1) == NK_OK);
@@ -411,21 +411,21 @@ static void check_lost_directories(const char *root) {
     const record *lost = await(NK_FILE_CHANGE_REMOVED, top, NULL);
     CHECK(lost != NULL);
     CHECK(lost->payload.flags & NK_FILE_EVENT_FLAG_RESCAN_REQUIRED);
-    CHECK(nk_file_watch_add_directory(watch, top, 1) == NK_ERROR_INVALID_ARGUMENT);
+    CHECK(nk_file_watch_add_directory(watch, top, 1) == NK_ERROR_NOT_FOUND);
 
     CHECK(move_path(idle, idle_moved));
     lost = await(NK_FILE_CHANGE_REMOVED, idle, NULL);
     CHECK(lost != NULL);
     CHECK(lost->payload.flags & NK_FILE_EVENT_FLAG_RESCAN_REQUIRED);
-    CHECK(nk_file_watch_add_directory(watch, idle, 1) == NK_ERROR_INVALID_ARGUMENT);
+    CHECK(nk_file_watch_add_directory(watch, idle, 1) == NK_ERROR_NOT_FOUND);
 
     remove_tree(below);
     CHECK(await(NK_FILE_CHANGE_REMOVED, below, NULL) != NULL);
-    CHECK(nk_file_watch_add_directory(watch, below, 0) == NK_ERROR_INVALID_ARGUMENT);
+    CHECK(nk_file_watch_add_directory(watch, below, 0) == NK_ERROR_NOT_FOUND);
 
     CHECK(move_path(middle, middle_moved));
     CHECK(await(NK_FILE_CHANGE_MOVED, middle_moved, middle) != NULL);
-    CHECK(nk_file_watch_add_directory(watch, nested, 0) == NK_ERROR_INVALID_ARGUMENT);
+    CHECK(nk_file_watch_add_directory(watch, nested, 0) == NK_ERROR_NOT_FOUND);
 
     CHECK(nk_file_watch_add_directory(watch, kept, 0) == NK_OK);
     join(still, sizeof(still), kept, "still-watched.txt");
