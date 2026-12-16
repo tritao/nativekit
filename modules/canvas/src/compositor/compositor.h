@@ -1,6 +1,7 @@
 #ifndef NATIVEKIT_CANVAS_COMPOSITOR_H
 #define NATIVEKIT_CANVAS_COMPOSITOR_H
 
+#include "canvas_internal_api.h"
 #include "compositor/render_plan.h"
 
 #include <cstdint>
@@ -12,7 +13,7 @@ struct CompositorError {
     const char *message = nullptr;
 };
 
-class Compositor {
+class NKCANVAS_INTERNAL_API Compositor {
   public:
     bool compile(const DisplayList &display_list, ResourceId main_target, RenderPlan &plan,
                  CompositorError *error = nullptr);

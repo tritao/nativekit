@@ -1,6 +1,7 @@
 #ifndef NATIVEKIT_UI_NANOVG_PATH_H
 #define NATIVEKIT_UI_NANOVG_PATH_H
 
+#include "canvas_internal_api.h"
 #include "prepared_path.h"
 
 #include <array>
@@ -57,7 +58,7 @@ struct PreparedGeometry {
 };
 
 /** One NativeKit-owned prepared path operation and its geometry. */
-class PreparedPath {
+class NKCANVAS_INTERNAL_API PreparedPath {
   public:
     bool set(PreparedPathKind kind, const PreparedGeometry &geometry, const PreparedPaint &paint);
     /** Attach an axis-aligned rounded rectangle rendered analytically without path tessellation. */
@@ -78,7 +79,7 @@ class PreparedPath {
 };
 
 /** Reusable path commands, independent of an NVGcontext or frame. */
-class NanoVGPath {
+class NKCANVAS_INTERNAL_API NanoVGPath {
   public:
     NanoVGPath();
     ~NanoVGPath();
@@ -112,11 +113,11 @@ class NanoVGPath {
 };
 
 /** Prepare fill geometry without beginning a frame or invoking a renderer. */
-bool prepare_fill(const NanoVGPath &path, const PathPreparationParams &params,
+NKCANVAS_INTERNAL_API bool prepare_fill(const NanoVGPath &path, const PathPreparationParams &params,
                   PreparedGeometry &output);
 
 /** Prepare stroke geometry without beginning a frame or invoking a renderer. */
-bool prepare_stroke(const NanoVGPath &path, const PathPreparationParams &params,
+NKCANVAS_INTERNAL_API bool prepare_stroke(const NanoVGPath &path, const PathPreparationParams &params,
                     PreparedGeometry &output);
 
 } // namespace nkcanvas

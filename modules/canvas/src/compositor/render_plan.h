@@ -1,6 +1,7 @@
 #ifndef NATIVEKIT_CANVAS_RENDER_PLAN_H
 #define NATIVEKIT_CANVAS_RENDER_PLAN_H
 
+#include "canvas_internal_api.h"
 #include "display_list/display_list.h"
 
 #include <array>
@@ -284,21 +285,21 @@ struct RenderPlanEmbedError {
  * keeps rasterization local and makes the final composite responsible for the
  * parent transform.
  */
-bool append_embedded_render_plan(const RenderPlan &source, const RenderPlanEmbedOptions &options,
+NKCANVAS_INTERNAL_API bool append_embedded_render_plan(const RenderPlan &source, const RenderPlanEmbedOptions &options,
                                  RenderPlan &destination, RenderPlanEmbedError *error = nullptr);
 
 /** Resolves bounded target sampling without stretching allocation padding. */
-bool resolve_render_target_sampling(RenderPlan &plan, float pixel_scale);
+NKCANVAS_INTERNAL_API bool resolve_render_target_sampling(RenderPlan &plan, float pixel_scale);
 
 /** Scales effect, mask, and backdrop-region parameters for a device pixel ratio. */
-bool scale_render_plan_parameters(RenderPass &pass, float pixel_scale);
+NKCANVAS_INTERNAL_API bool scale_render_plan_parameters(RenderPass &pass, float pixel_scale);
 
 /**
  * Computes a stable execution order for a render plan without changing its
  * semantic command order inside any pass. External producers are intentionally
  * excluded because they are acquired by the render-plan executor.
  */
-bool schedule_render_plan(const RenderPlan &plan, std::vector<uint32_t> &order,
+NKCANVAS_INTERNAL_API bool schedule_render_plan(const RenderPlan &plan, std::vector<uint32_t> &order,
                           RenderPlanScheduleError *error = nullptr);
 
 } // namespace nkcanvas

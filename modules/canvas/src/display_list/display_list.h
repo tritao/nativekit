@@ -1,6 +1,8 @@
 #ifndef NATIVEKIT_CANVAS_DISPLAY_LIST_H
 #define NATIVEKIT_CANVAS_DISPLAY_LIST_H
 
+#include "canvas_internal_api.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -29,8 +31,8 @@ constexpr uint16_t kFirstCompositorRenderTargetSlot = 0x8000u;
 constexpr uint16_t kLastRasterContentRenderTargetSlot =
     kFirstCompositorRenderTargetSlot - 1;
 
-ResourceId make_resource_id(ResourceKind kind, uint16_t generation, uint16_t slot);
-bool is_resource_id(ResourceId id, ResourceKind kind);
+NKCANVAS_INTERNAL_API ResourceId make_resource_id(ResourceKind kind, uint16_t generation, uint16_t slot);
+NKCANVAS_INTERNAL_API bool is_resource_id(ResourceId id, ResourceKind kind);
 
 enum class CommandOpcode : uint16_t {
     SetTransform = 1,
@@ -274,7 +276,7 @@ struct ValidationError {
     const char *message = nullptr;
 };
 
-class DisplayList {
+class NKCANVAS_INTERNAL_API DisplayList {
   public:
     explicit DisplayList(size_t initial_capacity = 256);
 

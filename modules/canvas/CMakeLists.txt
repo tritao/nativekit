@@ -99,21 +99,15 @@ add_library(nativekit_canvas ${NK_LIBRARY_TYPE}
     ${NKCANVAS_RENDERER_SOURCES})
 add_library(NativeKit::canvas ALIAS nativekit_canvas)
 target_compile_features(nativekit_canvas PRIVATE cxx_std_20)
-set(_nkcanvas_visibility hidden)
-set(_nkcanvas_inlines_hidden YES)
-if(NKCANVAS_EXPORT_INTERNALS)
-    set(_nkcanvas_visibility default)
-    set(_nkcanvas_inlines_hidden NO)
-endif()
 set_target_properties(nativekit_canvas PROPERTIES
     EXPORT_NAME canvas
     POSITION_INDEPENDENT_CODE ON
-    CXX_VISIBILITY_PRESET ${_nkcanvas_visibility}
-    VISIBILITY_INLINES_HIDDEN ${_nkcanvas_inlines_hidden}
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN YES
     VERSION ${PROJECT_VERSION}
     SOVERSION 0)
-if(NKCANVAS_EXPORT_INTERNALS AND WIN32)
-    set_target_properties(nativekit_canvas PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+if(NKCANVAS_EXPORT_INTERNALS)
+    target_compile_definitions(nativekit_canvas PUBLIC NKCANVAS_EXPORT_INTERNALS=1)
 endif()
 if(EMSCRIPTEN AND NKCANVAS_ENABLE_WEB_SIZE_OPTIMIZATION)
     target_compile_options(nativekit_canvas PRIVATE $<$<CONFIG:Release>:-Oz>)

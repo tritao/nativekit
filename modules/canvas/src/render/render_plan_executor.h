@@ -1,6 +1,7 @@
 #ifndef NATIVEKIT_CANVAS_RENDER_PLAN_EXECUTOR_H
 #define NATIVEKIT_CANVAS_RENDER_PLAN_EXECUTOR_H
 
+#include "canvas_internal_api.h"
 #include "nativekit_graphics.h"
 #include "compositor/render_plan.h"
 #include "render/frame_resources.h"
@@ -20,12 +21,12 @@ struct RenderExecutionError {
     const char *message = nullptr;
 };
 
-bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
+NKCANVAS_INTERNAL_API bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
                          const FrameResources &resources, const WindowTarget &window,
                          RenderExecutionError *error = nullptr);
 
 /** Executes a sealed plan; the plan and its resources stay alive for the call. */
-bool execute_render_plan(CanvasRenderer &renderer, const SealedRenderPlan &sealed,
+NKCANVAS_INTERNAL_API bool execute_render_plan(CanvasRenderer &renderer, const SealedRenderPlan &sealed,
                          const WindowTarget &window, RenderExecutionError *error = nullptr);
 
 } // namespace nkcanvas

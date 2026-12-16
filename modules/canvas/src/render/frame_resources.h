@@ -1,6 +1,7 @@
 #ifndef NATIVEKIT_CANVAS_FRAME_RESOURCES_H
 #define NATIVEKIT_CANVAS_FRAME_RESOURCES_H
 
+#include "canvas_internal_api.h"
 #include "display_list/display_list.h"
 #include "nativekit_graphics.h"
 #include "prepare/nanovg_path.h"
@@ -141,7 +142,7 @@ template <class Value> class FrameBindings {
  * frame, session, or producer that built it is alive. Data that has to outlive
  * its builder belongs in an OwnedFrameResources, which sealing requires.
  */
-class FrameResources {
+class NKCANVAS_INTERNAL_API FrameResources {
   public:
     bool bind_path(ResourceId id, const PreparedPathData &path, uint32_t operation_index,
                    uint64_t content_generation = 0);
@@ -187,7 +188,7 @@ class FrameResources {
  * list that produced it is gone. Prepared data is shared as immutable objects,
  * and graphics images are retained until the set is destroyed.
  */
-class OwnedFrameResources final : public FrameResources {
+class NKCANVAS_INTERNAL_API OwnedFrameResources final : public FrameResources {
   public:
     bool bind_path(ResourceId id, std::shared_ptr<const PreparedPath> path,
                    uint32_t operation_index, uint64_t content_generation = 0);

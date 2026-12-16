@@ -10,6 +10,7 @@
 #include <vector>
 #include <utility>
 
+#include "canvas_internal_api.h"
 #include "prepare/text_types.h"
 #include "atlas_texture_id.h"
 
@@ -208,7 +209,7 @@ struct TextEngineStats {
     uint32_t scale_generation = 0;
 };
 
-class FontCollection {
+class NKCANVAS_INTERNAL_API FontCollection {
   public:
     FontCollection();
     ~FontCollection();
@@ -238,7 +239,7 @@ enum class TextLayoutMutability : uint8_t {
     Immutable,
 };
 
-class TextEngine {
+class NKCANVAS_INTERNAL_API TextEngine {
   public:
     TextEngine();
     explicit TextEngine(std::shared_ptr<FontCollection> fonts,

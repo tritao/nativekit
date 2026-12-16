@@ -1,6 +1,7 @@
 #ifndef NATIVEKIT_UI_SEALED_RENDER_PLAN_H
 #define NATIVEKIT_UI_SEALED_RENDER_PLAN_H
 
+#include "canvas_internal_api.h"
 #include "compositor/render_plan.h"
 #include "render/frame_resources.h"
 
@@ -24,7 +25,7 @@ struct RenderPlanSealError {
  * binding or a callback. A sealed plan is reference counted, so frame N can be
  * rendered while frame N+1 is built.
  */
-class SealedRenderPlan {
+class NKCANVAS_INTERNAL_API SealedRenderPlan {
   public:
     /**
      * Seals one compiled plan and the resources it renders with.
