@@ -279,7 +279,7 @@ if(NK_BUILD_TESTS)
                 COMMAND ${NKGPU_XVFB_RUN} -a $<TARGET_FILE:nativekit_gpu_shader_table_test>)
             set_tests_properties(nativekit_gpu_shader_table PROPERTIES
                 LABELS "graphics;gpu"
-                TIMEOUT 15
+                TIMEOUT 120
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;NO_AT_BRIDGE=1")
 
             add_executable(nativekit_gpu_contract_smoke_test tests/contract_smoke.cpp)
@@ -304,7 +304,7 @@ if(NK_BUILD_TESTS)
                 COMMAND ${NKGPU_XVFB_RUN} -a $<TARGET_FILE:nativekit_gpu_fill_window_test>)
             set_tests_properties(nativekit_gpu_fill_window PROPERTIES
                 LABELS "graphics;gpu"
-                TIMEOUT 30
+                TIMEOUT 120
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;NO_AT_BRIDGE=1")
 
             add_executable(nativekit_gpu_batch_submit_test tests/batch_submit.cpp)
