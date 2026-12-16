@@ -12,6 +12,9 @@
 namespace nkcanvas {
 
 inline bool render_cost_enabled() {
+#if defined(__EMSCRIPTEN__) && defined(NDEBUG)
+    return false;
+#else
     static const bool enabled = [] {
         const auto on = [](const char *name) {
             const char *value = std::getenv(name);
@@ -20,6 +23,7 @@ inline bool render_cost_enabled() {
         return on("NKCANVAS_RENDER_COST") || on("HAXEON_UI_RENDER_COST");
     }();
     return enabled;
+#endif
 }
 
 #if defined(NKCANVAS_DISABLE_RENDER_VERIFICATION)
@@ -47,6 +51,9 @@ inline bool render_verification_enabled() {
  * visual tests use to compare the two by pixel.
  */
 inline bool render_batching_enabled() {
+#if defined(__EMSCRIPTEN__) && defined(NDEBUG)
+    return true;
+#else
     static const bool enabled = [] {
         const auto off = [](const char *name) {
             const char *value = std::getenv(name);
@@ -55,6 +62,7 @@ inline bool render_batching_enabled() {
         return !off("NKCANVAS_RENDER_BATCHING") && !off("NKUI_RENDER_BATCHING");
     }();
     return enabled;
+#endif
 }
 
 inline double render_cost_time() {
