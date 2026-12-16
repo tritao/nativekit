@@ -2384,7 +2384,15 @@ nk_result NK_CALL nk_joystick_list(nk_handle *output, uint32_t *inout_count) {
         (void)index;
         handles.push_back(device->handle);
     }
-    std::sort(handles.begin(), handles.end());
+    for (std::size_t i = 1; i < handles.size(); ++i) {
+        const nk_handle v = handles[i];
+        std::size_t j = i;
+        while (j > 0 && handles[j - 1] > v) {
+            handles[j] = handles[j - 1];
+            --j;
+        }
+        handles[j] = v;
+    }
     return copy_web_array(handles.data(), handles.size(), output, inout_count);
 }
 

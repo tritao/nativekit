@@ -1237,7 +1237,15 @@ std::shared_ptr<const PreparedGlyphs> TextEngine::publish_glyphs(
                 if (r.end > line.cp_start && r.end < line.cp_end) cuts.push_back(r.end);
             }
             cuts.push_back(line.cp_end);
-            std::sort(cuts.begin(), cuts.end());
+            for (std::size_t i = 1; i < cuts.size(); ++i) {
+                const int32_t v = cuts[i];
+                std::size_t j = i;
+                while (j > 0 && cuts[j - 1] > v) {
+                    cuts[j] = cuts[j - 1];
+                    --j;
+                }
+                cuts[j] = v;
+            }
             cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
             const std::size_t line_b0 = t.byte_at(line.cp_start);
             for (std::size_t ci = 0; ci + 1 < cuts.size(); ++ci) {
