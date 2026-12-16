@@ -324,7 +324,7 @@ install(FILES "${NK_AUDIO_VENDOR_DIR}/signalsmith-basics/LICENSE.txt"
 install(FILES "${NK_AUDIO_VENDOR_DIR}/signalsmith-dsp/LICENSE.txt"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit RENAME Signalsmith-DSP-LICENSE)
 
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/patches/Signalsmith-STFX-LICENSE.txt"
+install(FILES "${NK_AUDIO_VENDOR_DIR}/Signalsmith-STFX-LICENSE.txt"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/NativeKit)
 
 install(FILES "${NK_AUDIO_VENDOR_DIR}/tinysoundfont/LICENSE"
