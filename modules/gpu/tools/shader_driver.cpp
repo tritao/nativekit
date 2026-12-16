@@ -232,6 +232,54 @@ using Sources = std::map<std::string, std::string>;
 bool is_emscripten_target(const std::string &slang) {
     return slang == "glsl300es";
 }
+std::string minify_glsl(const std::string &source) {
+    std::string out;
+    out.reserve(source.size());
+    size_t pos = 0;
+    const auto is_punct = [](char c) {
+        return c == ';' || c == '{' || c == '}' || c == '(' || c == ')' || c == ',' || c == '=' ||
+               c == '+' || c == '-' || c == '*' || c == '/' || c == '<' || c == '>' || c == '&' ||
+               c == '|' || c == '!' || c == '?' || c == ':' || c == '[' || c == ']';
+    };
+    while (pos < source.size()) {
+        size_t end = source.find('\n', pos);
+        if (end == std::string::npos) end = source.size();
+        const std::string line = trim(source.substr(pos, end - pos));
+        pos = end < source.size() ? end + 1 : end;
+        if (line.empty()) continue;
+        if (line[0] == '#') {
+            if (!out.empty() && out.back() != '\n') out.push_back('\n');
+            out += line;
+            out.push_back('\n');
+            continue;
+        }
+        std::string compact;
+        compact.reserve(line.size());
+        bool pending_space = false;
+        for (size_t i = 0; i < line.size(); ++i) {
+            const char c = line[i];
+            if (c == ' ' || c == '\t' || c == '\r') {
+                pending_space = true;
+                continue;
+            }
+            const bool needs_space =
+                pending_space && !compact.empty() &&
+                ((!is_punct(compact.back()) && !is_punct(c)) ||
+                 (compact.back() == '-' && c == '-') || (compact.back() == '+' && c == '+') ||
+                 (compact.back() == '/' && (c == '/' || c == '*')));
+            if (needs_space) compact.push_back(' ');
+            pending_space = false;
+            compact.push_back(c);
+        }
+        if (!compact.empty()) {
+            if (!out.empty() && out.back() != '\n' && !is_punct(out.back()) && !is_punct(compact.front()))
+                out.push_back(' ');
+            out += compact;
+        }
+    }
+    if (!out.empty() && out.back() != '\n') out.push_back('\n');
+    return out;
+}
 bool is_emscripten_symbol(const std::string &symbol) {
     for (const std::string stage : {"vertex", "fragment", "compute"}) {
         const auto suffix = "_glsl300es_" + stage;
@@ -443,7 +491,11 @@ void build(const Json &manifest, const fs::path &directory, const fs::path &comp
                         data.source = manifest.get("prefix", "shader_").string() + name + suffix + "_" + slang + "_" + stage;
                         if (!validator.empty() && slang.rfind("glsl", 0) == 0)
                             run({validator.u8string(), "-S", stage == "vertex" ? "vert" : stage == "fragment" ? "frag" : "comp", data.path.u8string()});
-                        if (!supplemental || slang != canonical) sources[data.source] = text_file(data.path);
+                        if (!supplemental || slang != canonical) {
+                            auto text = text_file(data.path);
+                            if (is_emscripten_target(slang)) text = minify_glsl(text);
+                            sources[data.source] = std::move(text);
+                        }
                     }
                     if (!program.targets.emplace(slang, std::move(target)).second)
                         throw std::runtime_error("duplicate shader " + name + "/" + variant + "/" + slang);
