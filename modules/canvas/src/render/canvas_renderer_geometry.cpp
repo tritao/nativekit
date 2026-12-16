@@ -250,22 +250,30 @@ bool CanvasRendererImpl::prepareCommands(const RenderPlan &plan, const FrameReso
             if (!ensure_mask_pipeline(*state_))
                 return false;
         }
-        for (const auto &command : pass.commands) {
+        bool pipelines_ok = true;
+        visit_commands(pass, [&](const RenderCommand &command, const std::array<float, 2> &) {
             if (command.kind == RenderCommandKind::Image ||
                 command.kind == RenderCommandKind::CompositeTarget) {
-                if (!ensure_composite_pipeline(*state_))
+                if (!ensure_composite_pipeline(*state_)) {
+                    pipelines_ok = false;
                     return false;
-            } else if ((command.kind == RenderCommandKind::Path ||
-                        command.kind == RenderCommandKind::StrokePath) &&
-                       !keeps_mesh(command)) {
+                }
+            } else if (command.kind == RenderCommandKind::Path ||
+                       command.kind == RenderCommandKind::StrokePath ||
+                       command.kind == RenderCommandKind::RectBorder) {
                 if (!ensure_fill_stencil_pipeline(*state_, false) ||
                     !ensure_fill_stencil_pipeline(*state_, true) ||
                     !ensure_path_pipeline(*state_) ||
                     !ensure_path_cover_pipeline(*state_) ||
-                    !ensure_path_fringe_pipeline(*state_))
+                    !ensure_path_fringe_pipeline(*state_)) {
+                    pipelines_ok = false;
                     return false;
+                }
             }
-        }
+            return true;
+        });
+        if (!pipelines_ok)
+            return false;
     }
     state_->prepared_passes.resize(plan.passes.size());
     for (auto &pass : state_->prepared_passes) pass.prepared = false;
