@@ -1,3 +1,4 @@
+#include "compositor.h"
 #include "render_plan.h"
 
 #include <algorithm>
@@ -609,5 +610,7 @@ bool schedule_render_plan(const RenderPlan &plan, std::vector<uint32_t> &order,
         *error = {};
     return true;
 }
+
+CompileDisplayListHook compile_display_list_hook = nullptr;
 
 } // namespace nkcanvas

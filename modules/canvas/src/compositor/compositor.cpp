@@ -765,4 +765,14 @@ bool Compositor::compile(const DisplayList &display_list, ResourceId main_target
     return true;
 }
 
+static bool compile_display_list_impl(const DisplayList &display_list, ResourceId main_target,
+                                      RenderPlan &plan, CompositorError *error) {
+    Compositor compositor;
+    return compositor.compile(display_list, main_target, plan, error);
+}
+
+void register_compositor_compile_hook() {
+    compile_display_list_hook = &compile_display_list_impl;
+}
+
 } // namespace nkcanvas

@@ -223,6 +223,7 @@ extern "C" nkcanvas_result nkcanvas_display_list_create(nkcanvas_display_list *o
     if (!out_list)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     nkcanvas::register_display_list_renderer_hooks();
+    nkcanvas::register_compositor_compile_hook();
     std::lock_guard<std::mutex> lock(lists_mutex);
     {
         for (uint32_t index = 0; index < lists.size(); ++index) {

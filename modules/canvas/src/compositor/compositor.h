@@ -23,6 +23,11 @@ class NKCANVAS_INTERNAL_API Compositor {
     uint16_t next_target_slot_ = 0x8000;
 };
 
+using CompileDisplayListHook = bool (*)(const DisplayList &, ResourceId, RenderPlan &,
+                                        CompositorError *);
+extern CompileDisplayListHook compile_display_list_hook;
+void register_compositor_compile_hook();
+
 } // namespace nkcanvas
 
 #endif
