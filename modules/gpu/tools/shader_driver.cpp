@@ -9,6 +9,13 @@
 #include <random>
 #include <set>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <process.h>
 #include <io.h>
 #else
@@ -34,8 +41,14 @@ std::string environment(const char *key) {
     return value ? value : "";
 }
 std::string host() {
-#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
-    return "win32";
+#if defined(_WIN32)
+    /* The one Windows build of sokol-shdc is x64, which x64 and ARM64 Windows both run whatever
+     * this tool was built for, so the machine decides, not this process. */
+    USHORT process = 0, machine = 0;
+    if (IsWow64Process2(GetCurrentProcess(), &process, &machine) &&
+        (machine == IMAGE_FILE_MACHINE_AMD64 || machine == IMAGE_FILE_MACHINE_ARM64))
+        return "win32";
+    throw std::runtime_error("no pinned sokol-shdc for this host");
 #elif defined(__APPLE__) && defined(__aarch64__)
     return "osx_arm64";
 #elif defined(__APPLE__) && defined(__x86_64__)
