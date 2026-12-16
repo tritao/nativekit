@@ -150,7 +150,8 @@ EM_BOOL key_callback(int event_type, const EmscriptenKeyboardEvent *event, void 
     // Printable keys on the canvas still need a keypress while a queued click
     // or Tab is handing focus to the platform editor.
     if (event_type == EMSCRIPTEN_EVENT_KEYDOWN && !event->ctrlKey && !event->metaKey &&
-        event->key[0] && (event->key[1] == '\0' || (static_cast<unsigned char>(event->key[0]) & 0x80)))
+        event->key[0] &&
+        (event->key[1] == '\0' || (static_cast<unsigned char>(event->key[0]) & 0x80)))
         return EM_FALSE;
     return EM_TRUE;
 }
@@ -2412,6 +2413,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_host_wheel(uint32_t route, double x,
     state->callbacks.pointer(pointer, state->user_data);
 }
 
+// clang-format off
 EM_JS(void, nk_web_install_wheel_handler, (const char *selector_ptr, int route), {
     if (typeof document === "undefined")
         return;
@@ -2458,6 +2460,7 @@ EM_JS(void, nk_web_remove_wheel_handler, (const char *selector_ptr), {
     if (canvas && canvas._nkWheelCleanup)
         canvas._nkWheelCleanup();
 });
+// clang-format on
 
 extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_host_canvas_resize(uint32_t route) {
     auto *state = state_for_route(route);
@@ -2588,22 +2591,26 @@ nk_web_host_resource_complete(uint32_t request, nk_result result, const void *da
 }
 
 #if !defined(__EMSCRIPTEN_PTHREADS__)
+// clang-format off
 EM_JS(void, nk_web_wake_app, (), {
     Module['haxeonWakeSupported'] = true;
     if (typeof Module['haxeonWake'] === 'function')
         Module['haxeonWake']();
 });
+// clang-format on
 #endif
 
 namespace nk::web {
 
 void wake_app() noexcept {
 #if defined(__EMSCRIPTEN_PTHREADS__)
+    // clang-format off
     MAIN_THREAD_ASYNC_EM_ASM({
         Module['haxeonWakeSupported'] = true;
         if (typeof Module['haxeonWake'] === 'function')
             Module['haxeonWake']();
     }, 0);
+    // clang-format on
 #else
     nk_web_wake_app();
 #endif
@@ -2747,7 +2754,8 @@ void set_accessibility_tree(const char *selector, uint32_t route, nk_handle surf
                             bool reset, const std::vector<AccessibilityNodeView> &nodes,
                             const std::vector<AccessibilityOrder> &order,
                             const std::vector<nk_accessibility_node_id> *removed,
-                            const WebAccessibilityActionSpec *actions, uint32_t action_count) noexcept {
+                            const WebAccessibilityActionSpec *actions,
+                            uint32_t action_count) noexcept {
     nk_web_set_accessibility_tree(selector, static_cast<int>(route), static_cast<double>(surface),
                                   width, height, visible, focus, reset, nodes.data(), nodes.size(),
                                   order.data(), order.size(), removed ? removed->data() : nullptr,

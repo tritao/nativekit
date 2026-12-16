@@ -103,7 +103,8 @@ void close_java_socket(JNIEnv *env, jobject socket) noexcept {
         env->DeleteLocalRef(type);
 }
 
-/** Holds the in-flight Java Socket / SSLSocket global refs so close() can interrupt connect()/handshake(). */
+/** Holds the in-flight Java Socket / SSLSocket global refs so close() can interrupt
+ * connect()/handshake(). */
 class AndroidTlsDialCancel final : public TlsDialCancel {
   public:
     ~AndroidTlsDialCancel() override {

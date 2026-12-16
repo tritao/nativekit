@@ -130,8 +130,8 @@ bool fill_random_bytes(uint8_t *out, std::size_t size) noexcept {
 #if defined(_WIN32)
     return BCryptGenRandom(nullptr, out, static_cast<ULONG>(size),
                            BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
-#elif defined(__APPLE__) || defined(__ANDROID__) || defined(__FreeBSD__) || \
-      defined(__OpenBSD__) || defined(__NetBSD__)
+#elif defined(__APPLE__) || defined(__ANDROID__) || defined(__FreeBSD__) ||                        \
+    defined(__OpenBSD__) || defined(__NetBSD__)
     arc4random_buf(out, size);
     return true;
 #else
@@ -515,9 +515,9 @@ nk_result connect_local_pipe(const TransportOptions &options, pipe_type &out_pip
             }
             return NK_TRANSPORT_ERROR_CONNECTION;
         }
-        HANDLE pipe = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
-                                  nullptr);
+        HANDLE pipe =
+            CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
         if (pipe == INVALID_HANDLE_VALUE) {
             const DWORD error = GetLastError();
             if (error == ERROR_PIPE_BUSY || error == ERROR_FILE_NOT_FOUND)
@@ -678,9 +678,9 @@ int wait_socket(socket_type socket, bool readable, bool writable, uint32_t timeo
     timeval timeout{};
     timeout.tv_sec = static_cast<long>(timeout_ms / 1000u);
     timeout.tv_usec = static_cast<long>((timeout_ms % 1000u) * 1000u);
-    const int result = ::select(0, readable || wakeup != invalid_socket ? &read_set : nullptr,
-                                writable ? &write_set : nullptr,
-                                poll_socket ? &error_set : nullptr, &timeout);
+    const int result =
+        ::select(0, readable || wakeup != invalid_socket ? &read_set : nullptr,
+                 writable ? &write_set : nullptr, poll_socket ? &error_set : nullptr, &timeout);
     if (result <= 0)
         return result;
     int ready = 0;
@@ -1051,8 +1051,7 @@ nk_result connect_socket(const TransportOptions &options, socket_type &out_socke
         }
         const auto error = socket_error();
         if (socket_would_block(error)) {
-            const auto deadline =
-                clock_type::now() + std::chrono::milliseconds(options.timeout_ms);
+            const auto deadline = clock_type::now() + std::chrono::milliseconds(options.timeout_ms);
             int ready = 0;
             bool canceled = false;
             for (;;) {
@@ -1068,10 +1067,9 @@ nk_result connect_socket(const TransportOptions &options, socket_type &out_socke
                 const auto remaining =
                     std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
                 const uint32_t wait_ms =
-                    remaining <= 0
-                        ? 1u
-                        : static_cast<uint32_t>(std::min<int64_t>(
-                              remaining, std::numeric_limits<uint32_t>::max()));
+                    remaining <= 0 ? 1u
+                                   : static_cast<uint32_t>(std::min<int64_t>(
+                                         remaining, std::numeric_limits<uint32_t>::max()));
                 ready = wait_socket(socket, false, true, wait_ms, wakeup.reader());
                 if (ready < 0) {
                     if (socket_interrupted(socket_error()))
@@ -1495,7 +1493,8 @@ class TransportResource final : public nk::core::Resource,
         }
     }
 
-    /** Signals shutdown and detaches the worker so nk_transport_close() never blocks the UI thread. */
+    /** Signals shutdown and detaches the worker so nk_transport_close() never blocks the UI thread.
+     */
     void close_async() noexcept {
         signal_stop(true);
         std::lock_guard lock(worker_mutex);
@@ -1573,8 +1572,8 @@ class TransportResource final : public nk::core::Resource,
 #endif
 #if defined(NK_SECURE_WEBSOCKET_MESSAGES)
     void run_secure_websocket() noexcept;
-    void send_secure_messages(nk::transport::SecureWebSocket &socket,
-                              std::atomic<bool> &failed, std::atomic<bool> &timed_out) noexcept;
+    void send_secure_messages(nk::transport::SecureWebSocket &socket, std::atomic<bool> &failed,
+                              std::atomic<bool> &timed_out) noexcept;
 #endif
 
     bool read_http_headers(std::string &headers) noexcept {

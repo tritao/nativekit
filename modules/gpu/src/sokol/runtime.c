@@ -1542,8 +1542,9 @@ int nk_sokol_update_buffer_range(sg_buffer buffer, size_t offset, const sg_range
     const GLuint gl_buf = buf->gl.buf[buf->cmn.active_slot];
     if (!gl_buf)
         return 0;
-    /* GL orders the write after every draw already issued from this buffer, so the active slot can be written in
-       place: no rotation, and the other slots are never read until a whole-buffer update rotates onto them. */
+    /* GL orders the write after every draw already issued from this buffer, so the active slot can
+       be written in place: no rotation, and the other slots are never read until a whole-buffer
+       update rotates onto them. */
     const GLenum target = _sg_gl_buffer_target(&buf->cmn.usage);
     _sg_gl_cache_store_buffer_binding(target);
     _sg_gl_cache_bind_buffer(target, gl_buf);
@@ -1551,8 +1552,8 @@ int nk_sokol_update_buffer_range(sg_buffer buffer, size_t offset, const sg_range
     _sg_gl_cache_restore_buffer_binding(target);
     return 1;
 #else
-    /* D3D11 dynamic buffers are written by discarding the whole map, and Metal rotates slots that in-flight frames
-       may still read; both take whole-buffer updates. */
+    /* D3D11 dynamic buffers are written by discarding the whole map, and Metal rotates slots that
+       in-flight frames may still read; both take whole-buffer updates. */
     (void)buffer;
     (void)offset;
     (void)data;
@@ -1565,9 +1566,9 @@ int nk_sokol_update_image_region(sg_image image, uint32_t x, uint32_t y, uint32_
 #if defined(_SOKOL_ANY_GL)
     _sg_image_t *img = _sg_lookup_image(image.id);
     if (!img || img->slot.state != SG_RESOURCESTATE_VALID || !pixels || !width || !height ||
-        img->cmn.type != SG_IMAGETYPE_2D || img->cmn.num_mipmaps != 1 ||
-        img->cmn.num_slices != 1 || img->cmn.sample_count != 1 || img->cmn.width <= 0 ||
-        img->cmn.height <= 0 || x > (uint32_t)img->cmn.width || y > (uint32_t)img->cmn.height ||
+        img->cmn.type != SG_IMAGETYPE_2D || img->cmn.num_mipmaps != 1 || img->cmn.num_slices != 1 ||
+        img->cmn.sample_count != 1 || img->cmn.width <= 0 || img->cmn.height <= 0 ||
+        x > (uint32_t)img->cmn.width || y > (uint32_t)img->cmn.height ||
         width > (uint32_t)img->cmn.width - x || height > (uint32_t)img->cmn.height - y)
         return 0;
     if (img->cmn.active_slot < 0 || img->cmn.active_slot >= img->cmn.num_slots ||
@@ -1633,7 +1634,8 @@ int nk_sokol_update_image_region(sg_image image, uint32_t x, uint32_t y, uint32_
         return 0;
 
     /* GL/WebGL2 orders glTexSubImage2D after previously submitted draws using this texture, so
-       updating the active texture in place avoids reallocating storage on every dirty glyph rect. */
+       updating the active texture in place avoids reallocating storage on every dirty glyph rect.
+     */
     GLint prev_unpack_alignment = 1;
     GLint prev_unpack_buffer = 0;
     glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_unpack_alignment);
@@ -1644,8 +1646,7 @@ int nk_sokol_update_image_region(sg_image image, uint32_t x, uint32_t y, uint32_
     _sg_gl_cache_store_texture_sampler_binding(0);
     _sg_gl_cache_bind_texture_sampler(0, img->gl.target, gl_tex, 0);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH,
-                  row_length_pixels == width ? 0 : (GLint)row_length_pixels);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length_pixels == width ? 0 : (GLint)row_length_pixels);
     glTexSubImage2D(GL_TEXTURE_2D, 0, (GLint)x, (GLint)y, (GLsizei)width, (GLsizei)height,
                     gl_format, gl_type, pixels);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);

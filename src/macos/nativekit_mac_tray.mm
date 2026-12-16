@@ -91,8 +91,8 @@ NSMenuItem *native_item(nk_menu_item handle, NKTrayMenuTarget *target) {
     native.target = target;
     native.tag = static_cast<NSInteger>(item->handle);
     native.enabled = (item->flags & NK_MENU_ITEM_DISABLED) == 0;
-    native.state = (item->flags & NK_MENU_ITEM_CHECKED) ? NSControlStateValueOn
-                                                        : NSControlStateValueOff;
+    native.state =
+        (item->flags & NK_MENU_ITEM_CHECKED) ? NSControlStateValueOn : NSControlStateValueOff;
     if (item->kind == NK_MENU_ITEM_SUBMENU) {
         NSMenu *submenu = [[NSMenu alloc] initWithTitle:title];
         submenu.autoenablesItems = NO;
@@ -237,13 +237,13 @@ nk_result NK_CALL nk_tray_show_menu(nk_tray handle, nk_menu menu) {
         NSStatusBarButton *button = tray->item.button;
         // Open it from the next pump, not inside this call, so the call returns at once.
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (open_menu == shown && button.window)
-                [shown popUpMenuPositioningItem:nil
-                                     atLocation:NSMakePoint(0, NSHeight(button.bounds) + 4)
-                                         inView:button];
-            if (open_menu == shown)
-                close_open_menu();
-            nk::core::wake_events();
+          if (open_menu == shown && button.window)
+              [shown popUpMenuPositioningItem:nil
+                                   atLocation:NSMakePoint(0, NSHeight(button.bounds) + 4)
+                                       inView:button];
+          if (open_menu == shown)
+              close_open_menu();
+          nk::core::wake_events();
         });
     }
     return NK_OK;

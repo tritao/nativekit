@@ -332,15 +332,15 @@ nk_result NK_CALL nk_gamepad_get_mapping_source(nk_handle joystick,
 }
 
 nk_result NK_CALL nk_gamepad_get_builtin_database_revision(char *buffer, uint32_t *inout_size) {
-    return nk::core::result_boundary(
-        "unexpected error while reading gamepad database revision", [&]() -> nk_result {
-            nk::core::clear_error();
+    return nk::core::result_boundary("unexpected error while reading gamepad database revision",
+                                     [&]() -> nk_result {
+                                         nk::core::clear_error();
 #if defined(__EMSCRIPTEN__)
-            return copy_string("", buffer, inout_size);
+                                         return copy_string("", buffer, inout_size);
 #else
             return copy_string(nk_builtin_gamepad_database_revision, buffer, inout_size);
 #endif
-        });
+                                     });
 }
 
 nk_result NK_CALL nk_gamepad_get_name(nk_handle joystick, char *buffer, uint32_t *inout_size) {

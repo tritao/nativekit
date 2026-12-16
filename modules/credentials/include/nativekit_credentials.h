@@ -55,10 +55,9 @@ NKC_API nk_result NK_CALL nk_credentials_get(const char *service NK_UTF8,
  * Secret Service may ask to unlock a collection and has no way to forbid it,
  * so on Linux and other targets this returns NK_ERROR_UNSUPPORTED.
  */
-NKC_API nk_result NK_CALL nk_credentials_get_without_ui(const char *service NK_UTF8,
-                                                        const char *account NK_UTF8,
-                                                        uint8_t *NK_NULLABLE secret NK_OUT_BUFFER(inout_size),
-                                                        uint32_t *inout_size NK_INOUT);
+NKC_API nk_result NK_CALL nk_credentials_get_without_ui(
+    const char *service NK_UTF8, const char *account NK_UTF8,
+    uint8_t *NK_NULLABLE secret NK_OUT_BUFFER(inout_size), uint32_t *inout_size NK_INOUT);
 
 /** Delete a stored secret. A missing item returns NK_ERROR_NOT_FOUND. */
 NKC_API nk_result NK_CALL nk_credentials_delete(const char *service NK_UTF8,

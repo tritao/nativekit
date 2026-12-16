@@ -47,9 +47,9 @@ int nk_sokol_runtime_is_compatible(const sg_desc *desc, nk_graphics_device devic
 void nk_sokol_runtime_release(void);
 int nk_sokol_query_max_samples(void);
 
-/* Writes `data` at `offset` into a dynamic-update buffer's current contents, leaving the rest as it is. Returns 0,
- * having written nothing, when the backend can only replace the whole buffer; the caller then uses
- * sg_update_buffer with complete contents. */
+/* Writes `data` at `offset` into a dynamic-update buffer's current contents, leaving the rest as it
+ * is. Returns 0, having written nothing, when the backend can only replace the whole buffer; the
+ * caller then uses sg_update_buffer with complete contents. */
 int nk_sokol_update_buffer_range(sg_buffer buffer, size_t offset, const sg_range *data);
 
 /* Updates a 2D subregion of an existing single-mip, single-layer, non-MSAA image in place.

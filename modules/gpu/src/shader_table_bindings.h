@@ -6,7 +6,7 @@
 
 // The builder validates the logical slots before the table supplies the registers.
 static inline void shader_table_apply_bindings(sg_shader_desc *desc,
-                                                const nkgpu_shader_table_entry *entry) {
+                                               const nkgpu_shader_table_entry *entry) {
     for (uint32_t i = 0; i < entry->block_count; ++i) {
         const nkgpu_shader_table_block *block = &entry->blocks[i];
         sg_shader_uniform_block *uniform = &desc->uniform_blocks[block->slot];

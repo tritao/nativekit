@@ -335,7 +335,6 @@ NK_API nk_result NK_CALL nk_surface_get_presentation_feedback(
     nk_surface surface, int64_t frame_id, int64_t *out_frame_id NK_OUT,
     double *out_presentation_seconds NK_OUT);
 
-
 /* ------------------------------------------------------------------------- */
 /* Frame transactions                                                        */
 /* ------------------------------------------------------------------------- */
@@ -397,9 +396,9 @@ NK_API nk_result NK_CALL nk_surface_cancel_frame(nk_surface_frame frame);
  * Success consumes the frame and every step. On failure, ownership stays with
  * the caller. Handle NK_EVENT_SURFACE_FRAME_COMPLETE for the render or present result.
  */
-NK_API nk_result NK_CALL nk_surface_frame_submit(
-    nk_surface_frame frame,
-    const uint32_t *steps NK_IN_ARRAY(count), uint32_t count);
+NK_API nk_result NK_CALL nk_surface_frame_submit(nk_surface_frame frame,
+                                                 const uint32_t *steps NK_IN_ARRAY(count),
+                                                 uint32_t count);
 
 /** Releases an unsubmitted step on the platform executor. */
 NK_API nk_result NK_CALL nk_surface_frame_step_destroy(nk_surface_frame_step step);

@@ -266,9 +266,9 @@ class API_AVAILABLE(macos(10.15), ios(13.0)) URLSessionWebSocket final : public 
           state->condition.notify_all();
         }];
         std::unique_lock lock(state_->mutex);
-        const bool settled = state_->condition.wait_for(
-            lock, std::chrono::milliseconds(timeout_ms),
-            [&] { return *done || state_->cancelled || state_->ended; });
+        const bool settled =
+            state_->condition.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                                       [&] { return *done || state_->cancelled || state_->ended; });
         if (state_->cancelled)
             return NK_TRANSPORT_ERROR_CANCELED;
         if (!settled)

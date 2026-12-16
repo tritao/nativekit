@@ -41,10 +41,10 @@ struct WinJoystick final : nk::core::Resource {
 };
 
 std::array<std::shared_ptr<WinJoystick>, XUSER_MAX_COUNT> devices;
-/* XInputGetState on an empty slot enumerates the system's devices (SetupAPI, a DeviceIoControl per interface): about
- * 1 ms per slot. pump() runs on every event-loop iteration, so with no controller attached that was 4 ms each time,
- * about 5% of the editor's main thread. An empty slot is looked at again after this long instead; a connected one is
- * read on every pump. */
+/* XInputGetState on an empty slot enumerates the system's devices (SetupAPI, a DeviceIoControl per
+ * interface): about 1 ms per slot. pump() runs on every event-loop iteration, so with no controller
+ * attached that was 4 ms each time, about 5% of the editor's main thread. An empty slot is looked
+ * at again after this long instead; a connected one is read on every pump. */
 constexpr std::uint64_t empty_slot_recheck_ns = 2000000000ULL;
 std::array<std::uint64_t, XUSER_MAX_COUNT> empty_slot_next_check{};
 std::unordered_map<nk_handle, std::uint64_t> rumble_deadlines;

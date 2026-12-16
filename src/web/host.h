@@ -253,7 +253,8 @@ void set_accessibility_tree(const char *selector, uint32_t route, nk_handle surf
                             bool reset, const std::vector<AccessibilityNodeView> &nodes,
                             const std::vector<AccessibilityOrder> &order,
                             const std::vector<nk_accessibility_node_id> *removed,
-                            const WebAccessibilityActionSpec *actions, uint32_t action_count) noexcept;
+                            const WebAccessibilityActionSpec *actions,
+                            uint32_t action_count) noexcept;
 void clear_accessibility_tree(nk_handle surface) noexcept;
 void set_accessibility_visible(nk_handle surface, bool visible) noexcept;
 bool set_clipboard_text(const char *text) noexcept;

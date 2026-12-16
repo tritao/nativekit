@@ -380,7 +380,8 @@ struct WinWindowResource final : nk::core::Resource {
     HWND window = nullptr;
     HICON icon_small = nullptr;
     HICON icon_big = nullptr;
-    // Whether the window has its own taskbar identity (application ID and icon), cleared before it is destroyed.
+    // Whether the window has its own taskbar identity (application ID and icon), cleared before it
+    // is destroyed.
     bool taskbar_identity = false;
     nk_handle handle = NK_INVALID_HANDLE;
     nk_handle owner = NK_INVALID_HANDLE;
@@ -1565,9 +1566,7 @@ struct TrayMenuThread {
     std::atomic<UINT> chosen{0};
     HANDLE thread = nullptr;
 
-    ~TrayMenuThread() {
-        nk::backend::menu_backend_popup_free(popup);
-    }
+    ~TrayMenuThread() { nk::backend::menu_backend_popup_free(popup); }
 };
 uintptr_t next_tray_menu_id = 1;
 std::shared_ptr<TrayMenuThread> tray_menu;
@@ -1628,7 +1627,8 @@ DWORD WINAPI run_tray_menu(void *parameter) noexcept {
     return 0;
 }
 
-// UI thread: the menu thread finished; reports its choice only when `menu_id` matches the active menu.
+// UI thread: the menu thread finished; reports its choice only when `menu_id` matches the active
+// menu.
 void finish_tray_menu(UINT chosen, uintptr_t menu_id) noexcept {
     if (!tray_menu || tray_menu->id != menu_id || !tray_menu->done.load())
         return;
@@ -1658,8 +1658,7 @@ void cancel_tray_menu() noexcept {
         // detached worker thread is still running, then detach the handle and let the worker's
         // shared_ptr free it on exit.
         HMODULE pinned = nullptr;
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                               GET_MODULE_HANDLE_EX_FLAG_PIN,
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                            reinterpret_cast<LPCWSTR>(&run_tray_menu), &pinned);
         if (tray_menu->thread) {
             CloseHandle(tray_menu->thread);
@@ -2053,7 +2052,8 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
                                                   MulDiv(framebuffer_height, 96, dpi)};
                 if (framebuffer_width > 0 && framebuffer_height > 0) {
                     for (const auto handle : resource->surfaces)
-                        if (auto child = get_surface(handle); child && (child->flags & NK_SURFACE_FILL_WINDOW))
+                        if (auto child = get_surface(handle);
+                            child && (child->flags & NK_SURFACE_FILL_WINDOW))
                             (void)set_surface_native_bounds(*child);
                 }
                 nk::core::QueuedEvent event;
@@ -2199,7 +2199,8 @@ bool d3d11_device_failure(ID3D11Device *device, HRESULT result) {
 /* The process's devices while a surface uses one: index 1 has the debug layer. */
 std::weak_ptr<D3D11Device> process_d3d11_devices[2];
 
-/* The process's device for `surface`, created when no surface uses one or after the last was lost. */
+/* The process's device for `surface`, created when no surface uses one or after the last was lost.
+ */
 bool use_process_d3d11_device(WinSurfaceResource &surface) {
     const bool debug = (surface.flags & NK_SURFACE_DEBUG_CONTEXT) != 0;
     auto &slot = process_d3d11_devices[debug ? 1 : 0];
@@ -2218,9 +2219,9 @@ bool use_process_d3d11_device(WinSurfaceResource &surface) {
         if (FAILED(result) && !debug) {
             created->device.Reset();
             created->context.Reset();
-            result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0,
-                                       D3D11_SDK_VERSION, &created->device, &level,
-                                       &created->context);
+            result =
+                D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0,
+                                  D3D11_SDK_VERSION, &created->device, &level, &created->context);
         }
         if (FAILED(result)) {
             nk::core::set_error("could not create a Direct3D 11 device");
@@ -2295,7 +2296,8 @@ bool rebuild_surface_targets(WinSurfaceResource &surface, int32_t width, int32_t
         if (!create_d3d11_swapchain(surface, width, height))
             return false;
     } else if (surface.framebuffer_width != width || surface.framebuffer_height != height) {
-        /* A finished frame leaves no view bound: the renderer clears the context after each pass. */
+        /* A finished frame leaves no view bound: the renderer clears the context after each pass.
+         */
         surface.render_target.Reset();
         surface.depth_stencil_target.Reset();
         surface.depth_texture.Reset();
@@ -3578,13 +3580,15 @@ std::wstring environment_text(const wchar_t *name) {
     return text;
 }
 
-// The icon Explorer shows for an application's taskbar group, as "<file>,<icon>": NK_APPLICATION_RELAUNCH_ICON when the
-// launcher sets one; the icon resource NK_APPLICATION_ICON_RESOURCE_ID of this library when it is built with one; otherwise
-// the first icon of nativekit_application_icon.dll placed next to the executable or this library, so an application can
-// share the one NativeKit build instead of compiling its own with an icon. Empty when the application has none: its
-// windows then keep the default taskbar identity.
+// The icon Explorer shows for an application's taskbar group, as "<file>,<icon>":
+// NK_APPLICATION_RELAUNCH_ICON when the launcher sets one; the icon resource
+// NK_APPLICATION_ICON_RESOURCE_ID of this library when it is built with one; otherwise the first
+// icon of nativekit_application_icon.dll placed next to the executable or this library, so an
+// application can share the one NativeKit build instead of compiling its own with an icon. Empty
+// when the application has none: its windows then keep the default taskbar identity.
 std::wstring application_icon_resource() {
-    if (auto relaunch_icon = environment_text(L"NK_APPLICATION_RELAUNCH_ICON"); !relaunch_icon.empty())
+    if (auto relaunch_icon = environment_text(L"NK_APPLICATION_RELAUNCH_ICON");
+        !relaunch_icon.empty())
         return relaunch_icon;
 #if defined(NK_APPLICATION_ICON_RESOURCE_ID)
     HMODULE module = nullptr;
@@ -3592,14 +3596,16 @@ std::wstring application_icon_resource() {
                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(&nk_window_create), &module)) {
         std::wstring path(32768, L'\0');
-        const DWORD length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+        const DWORD length =
+            GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
         if (length && length < path.size()) {
             path.resize(length);
             return path + L",-" + std::to_wstring(NK_APPLICATION_ICON_RESOURCE_ID);
         }
     }
 #endif
-    // Looked up once, strictly next to the executable or NativeKit's own module (never CWD or PATH).
+    // Looked up once, strictly next to the executable or NativeKit's own module (never CWD or
+    // PATH).
     static const std::wstring icon_library = [] {
         const auto module_directory = [](HMODULE handle) -> std::wstring {
             std::wstring path(32768, L'\0');
@@ -5171,9 +5177,9 @@ nk_result NK_CALL nk_surface_create(nk_handle parent_handle, const nk_surface_op
     {
         if (const auto result = enter_ui(); result != NK_OK)
             return result;
-        constexpr nk_surface_flags supported_flags = NK_SURFACE_HIDDEN | NK_SURFACE_ALPHA |
-                                                     NK_SURFACE_DEPTH | NK_SURFACE_STENCIL |
-                                                     NK_SURFACE_DEBUG_CONTEXT | NK_SURFACE_FILL_WINDOW;
+        constexpr nk_surface_flags supported_flags =
+            NK_SURFACE_HIDDEN | NK_SURFACE_ALPHA | NK_SURFACE_DEPTH | NK_SURFACE_STENCIL |
+            NK_SURFACE_DEBUG_CONTEXT | NK_SURFACE_FILL_WINDOW;
         if (!options || options->struct_size < sizeof(*options) || !out_surface ||
             options->width <= 0 || options->height <= 0 || options->api != NK_GRAPHICS_D3D11 ||
             (options->flags & ~supported_flags) != 0)
@@ -5212,8 +5218,8 @@ nk_result NK_CALL nk_surface_create(nk_handle parent_handle, const nk_surface_op
 
         const UINT dpi = query_window_dpi(parent->window);
         RECT client{};
-        const bool fills = (options->flags & NK_SURFACE_FILL_WINDOW) &&
-                           GetClientRect(parent->window, &client);
+        const bool fills =
+            (options->flags & NK_SURFACE_FILL_WINDOW) && GetClientRect(parent->window, &client);
         if (fills)
             set_fill_window_size(*resource, client, dpi);
         const int x = fills ? 0 : MulDiv(resource->x, static_cast<int>(dpi), 96);

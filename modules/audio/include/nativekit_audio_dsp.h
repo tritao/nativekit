@@ -168,7 +168,8 @@ enum { NK_AUDIO_DSP_MAX_OSCILLATORS = 4 };
 /** Primary patch LFO plus two additional LFOs in extended voice options. */
 enum { NK_AUDIO_DSP_MAX_LFOS = 3 };
 
-/** Instrument-wide parameter identifiers; see nk_audio_dsp_oscillator_parameter for per-source ones. */
+/** Instrument-wide parameter identifiers; see nk_audio_dsp_oscillator_parameter for per-source
+ * ones. */
 typedef uint32_t nk_audio_dsp_parameter;
 enum NK_ENUM(nk_audio_dsp_parameter) {
     NK_AUDIO_DSP_PARAMETER_WAVEFORM = 0,
@@ -487,9 +488,11 @@ typedef struct nk_audio_dsp_event {
     float velocity;
     /** Instrument parameter for PARAMETER and PARAMETER_RAMP; ignored for other event kinds. */
     nk_audio_dsp_parameter parameter;
-    /** Source parameter for OSCILLATOR_PARAMETER and OSCILLATOR_PARAMETER_RAMP; ignored otherwise. */
+    /** Source parameter for OSCILLATOR_PARAMETER and OSCILLATOR_PARAMETER_RAMP; ignored otherwise.
+     */
     nk_audio_dsp_oscillator_parameter oscillator_parameter;
-    /** Zero-based oscillator source for the oscillator parameter events; zero for other event kinds. */
+    /** Zero-based oscillator source for the oscillator parameter events; zero for other event
+     * kinds. */
     uint32_t oscillator_index;
     /** New value, or the start value of a ramp, for the parameter events. */
     float value;

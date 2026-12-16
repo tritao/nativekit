@@ -724,10 +724,10 @@ void publish_web_accessibility(WebSurfaceResource &surface,
     }
     const auto *removed = !reset && change ? &change->removed : nullptr;
     const bool visible = surface.visible && window->visible;
-    nk::web::set_accessibility_tree(window->selector.c_str(), window->handle, surface.handle,
-                                    surface.width, surface.height, visible,
-                                    surface.accessibility_focus, reset, nodes, order, removed,
-                                    web_accessibility_action_specs, std::size(web_accessibility_action_specs));
+    nk::web::set_accessibility_tree(
+        window->selector.c_str(), window->handle, surface.handle, surface.width, surface.height,
+        visible, surface.accessibility_focus, reset, nodes, order, removed,
+        web_accessibility_action_specs, std::size(web_accessibility_action_specs));
     surface.accessibility_shown = true;
 }
 
@@ -1221,7 +1221,8 @@ void on_pointer(const nk::web::PointerEvent &event, void *user_data) {
             return;
         }
         if (event.type == nk::web::PointerEventType::wheel) {
-            if (!window->has_pointer || window->pointer_x != event.x || window->pointer_y != event.y) {
+            if (!window->has_pointer || window->pointer_x != event.x ||
+                window->pointer_y != event.y) {
                 window->pointer_x = event.x;
                 window->pointer_y = event.y;
                 window->has_pointer = true;
@@ -1313,10 +1314,12 @@ void queue_text_edit(WebSurfaceResource &surface, nk_text_edit_action action,
     payload.selection_end = selection_end;
     payload.composition_start = composition_start;
     payload.composition_end = composition_end;
-    payload.history_kind = paste ? NK_TEXT_EDIT_HISTORY_PASTE : nk::core::infer_text_edit_history_kind(
-        action, surface.text_input_state.selection_start, surface.text_input_state.selection_end,
-        replace_start, replace_end,
-        surface.text_input_state.composition_start != NK_TEXT_POSITION_NONE);
+    payload.history_kind =
+        paste ? NK_TEXT_EDIT_HISTORY_PASTE
+              : nk::core::infer_text_edit_history_kind(
+                    action, surface.text_input_state.selection_start,
+                    surface.text_input_state.selection_end, replace_start, replace_end,
+                    surface.text_input_state.composition_start != NK_TEXT_POSITION_NONE);
 
     nk::core::QueuedEvent queued;
     queued.kind = NK_EVENT_TEXT_EDIT;

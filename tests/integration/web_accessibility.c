@@ -62,10 +62,12 @@ int main(void) {
     int32_t width, height;
     assert(nk_window_get_size(second_window, &width, &height) == NK_OK);
     assert(nk_window_get_size(second_window, &width, &height) == NK_OK);
+    // clang-format off
     assert(EM_ASM_INT({
         delete window.nkMeasuredCanvas.getBoundingClientRect;
         return window.nkSizeReads === 1 ? 1 : 0;
     }) == 1);
+    // clang-format on
     assert(EM_ASM_INT({
                const owned = document.querySelectorAll("canvas[data-nativekit-owned='1']");
                return owned.length >= 1 && owned[0].style.opacity == "0.5" ? 1 : 0;
@@ -307,7 +309,8 @@ int main(void) {
     batch[0].position_in_set = 2;
     batch[1] = make_node(21, 20, NK_ACCESSIBILITY_TEXT, 0, "Old", "Hello");
     batch[1].states = 0;
-    batch[2] = make_node(22, 20, NK_ACCESSIBILITY_BUTTON, NK_ACCESSIBILITY_CAN_ACTIVATE, "Old", NULL);
+    batch[2] =
+        make_node(22, 20, NK_ACCESSIBILITY_BUTTON, NK_ACCESSIBILITY_CAN_ACTIVATE, "Old", NULL);
     update.nodes = batch;
     update.node_count = 3;
     update.removed_node_count = 0;
@@ -329,7 +332,8 @@ int main(void) {
     batch[0].states = 0;
     batch[1] = make_node(31, 30, NK_ACCESSIBILITY_TEXT, 0, "New", NULL);
     batch[1].states = 0;
-    batch[2] = make_node(32, 30, NK_ACCESSIBILITY_BUTTON, NK_ACCESSIBILITY_CAN_ACTIVATE, "New", NULL);
+    batch[2] =
+        make_node(32, 30, NK_ACCESSIBILITY_BUTTON, NK_ACCESSIBILITY_CAN_ACTIVATE, "New", NULL);
     assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
     // clang-format off
     assert(EM_ASM_INT({

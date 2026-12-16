@@ -149,11 +149,13 @@ struct DspVoice {
     }
 };
 
-/** What a parameter event, ramp or control call changes: an instrument parameter or one of a source's. */
+/** What a parameter event, ramp or control call changes: an instrument parameter or one of a
+ * source's. */
 struct ParameterTarget {
     bool oscillator = false;
     nk_audio_dsp_parameter parameter = NK_AUDIO_DSP_PARAMETER_WAVEFORM;
-    nk_audio_dsp_oscillator_parameter oscillator_parameter = NK_AUDIO_DSP_OSCILLATOR_PARAMETER_WAVEFORM;
+    nk_audio_dsp_oscillator_parameter oscillator_parameter =
+        NK_AUDIO_DSP_OSCILLATOR_PARAMETER_WAVEFORM;
     uint32_t oscillator_index = 0;
 };
 
@@ -1377,7 +1379,8 @@ nk_result apply_scheduled_event(DspEngineResource &engine, const ScheduledDspEve
     }
     case NK_AUDIO_DSP_EVENT_PARAMETER:
     case NK_AUDIO_DSP_EVENT_OSCILLATOR_PARAMETER:
-        return apply_parameter_value(engine, scheduled.instrument, event_target(event), event.value);
+        return apply_parameter_value(engine, scheduled.instrument, event_target(event),
+                                     event.value);
     default:
         return invalid_argument("audio DSP scheduled event kind is invalid");
     }
@@ -1393,9 +1396,9 @@ nk_result begin_attached_parameter_ramp(DspEngineResource &engine,
     const auto result = apply_parameter_value(engine, instrument, target, event.value);
     if (result != NK_OK)
         return result;
-    engine.output_ramps[engine.output_ramp_count++] = ActiveParameterRamp{
-        std::move(instrument), target, event.value, event.end_value, frame,
-        frame + event.duration_frames};
+    engine.output_ramps[engine.output_ramp_count++] =
+        ActiveParameterRamp{std::move(instrument), target, event.value,
+                            event.end_value,       frame,  frame + event.duration_frames};
     return NK_OK;
 }
 
@@ -2011,9 +2014,9 @@ void render_attached_block(DspEngineResource &engine, uint64_t start_frame,
             }
             const auto progress = static_cast<float>(absolute_frame - ramp.start_frame) /
                                   static_cast<float>(ramp.end_frame - ramp.start_frame);
-            (void)apply_parameter_value(
-                engine, ramp.instrument, ramp.target,
-                ramp.start_value + (ramp.end_value - ramp.start_value) * progress);
+            (void)apply_parameter_value(engine, ramp.instrument, ramp.target,
+                                        ramp.start_value +
+                                            (ramp.end_value - ramp.start_value) * progress);
             ++index;
         }
         const auto mixed = mix_voices(engine, absolute_frame);

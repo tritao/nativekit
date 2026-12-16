@@ -23,20 +23,18 @@ bool load(secret::Api &api) noexcept {
     if (!library)
         return false;
     /* libsecret links GLib and GIO, so the handle resolves their symbols too. */
-    const bool resolved = NKC_RESOLVE(secret_password_storev_binary_sync) &&
-                          NKC_RESOLVE(secret_password_lookupv_binary_sync) &&
-                          NKC_RESOLVE(secret_password_clearv_sync) &&
-                          NKC_RESOLVE(secret_service_search_sync) &&
-                          NKC_RESOLVE(secret_item_get_locked) &&
-                          NKC_RESOLVE(secret_item_load_secret_sync) &&
-                          NKC_RESOLVE(secret_item_get_secret) && NKC_RESOLVE(secret_value_new) &&
-                          NKC_RESOLVE(secret_value_get) && NKC_RESOLVE(secret_value_unref) &&
-                          NKC_RESOLVE(secret_error_get_quark) && NKC_RESOLVE(g_io_error_quark) &&
-                          NKC_RESOLVE(g_hash_table_new_full) && NKC_RESOLVE(g_hash_table_insert) &&
-                          NKC_RESOLVE(g_hash_table_unref) && NKC_RESOLVE(g_list_free_full) &&
-                          NKC_RESOLVE(g_object_unref) && NKC_RESOLVE(g_str_hash) &&
-                          NKC_RESOLVE(g_str_equal) && NKC_RESOLVE(g_strdup) &&
-                          NKC_RESOLVE(g_free) && NKC_RESOLVE(g_error_free);
+    const bool resolved =
+        NKC_RESOLVE(secret_password_storev_binary_sync) &&
+        NKC_RESOLVE(secret_password_lookupv_binary_sync) &&
+        NKC_RESOLVE(secret_password_clearv_sync) && NKC_RESOLVE(secret_service_search_sync) &&
+        NKC_RESOLVE(secret_item_get_locked) && NKC_RESOLVE(secret_item_load_secret_sync) &&
+        NKC_RESOLVE(secret_item_get_secret) && NKC_RESOLVE(secret_value_new) &&
+        NKC_RESOLVE(secret_value_get) && NKC_RESOLVE(secret_value_unref) &&
+        NKC_RESOLVE(secret_error_get_quark) && NKC_RESOLVE(g_io_error_quark) &&
+        NKC_RESOLVE(g_hash_table_new_full) && NKC_RESOLVE(g_hash_table_insert) &&
+        NKC_RESOLVE(g_hash_table_unref) && NKC_RESOLVE(g_list_free_full) &&
+        NKC_RESOLVE(g_object_unref) && NKC_RESOLVE(g_str_hash) && NKC_RESOLVE(g_str_equal) &&
+        NKC_RESOLVE(g_strdup) && NKC_RESOLVE(g_free) && NKC_RESOLVE(g_error_free);
     /* GLib types registered by libsecret cannot be unloaded, so the library stays loaded. */
     return resolved;
 }

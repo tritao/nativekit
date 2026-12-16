@@ -39,7 +39,8 @@ std::chrono::milliseconds current_pump_interval() noexcept {
 }
 #endif
 /* Below this a wait holds 1 ms timer resolution (see FineTimerScope); a longer one is not short
- * enough for a tick's lateness to matter, and holding it raises every thread's wakeups system-wide. */
+ * enough for a tick's lateness to matter, and holding it raises every thread's wakeups system-wide.
+ */
 constexpr auto fine_timer_below = std::chrono::milliseconds(50);
 
 /* At the default timer resolution (15.6 ms) a short timed wait on Windows wakes up to a whole tick
@@ -71,8 +72,7 @@ nk_result wait_until(const Clock::time_point *deadline) {
          * read. Waiting would strand it until the timeout: a render completion that lands there
          * holds the next frame for a full wait. */
         if (nk::core::events_pending() || nk::core::frame_completions_pending() ||
-            nk::core::app_tasks_pending() ||
-            nk::core::wake_sequence() != sequence)
+            nk::core::app_tasks_pending() || nk::core::wake_sequence() != sequence)
             return NK_OK;
         auto duration = current_pump_interval();
         if (deadline) {

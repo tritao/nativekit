@@ -293,8 +293,8 @@ void fill_entry(const struct stat &info, nk_filesystem_entry &entry) {
                              static_cast<int64_t>(modified.tv_nsec);
     entry.file_id_high = static_cast<uint64_t>(info.st_dev);
     entry.file_id_low = static_cast<uint64_t>(info.st_ino);
-    entry.changed_unix_ns = static_cast<int64_t>(changed.tv_sec) * 1000000000LL +
-                            static_cast<int64_t>(changed.tv_nsec);
+    entry.changed_unix_ns =
+        static_cast<int64_t>(changed.tv_sec) * 1000000000LL + static_cast<int64_t>(changed.tv_nsec);
 }
 
 int open_beneath(int root_fd, const char *path, uint64_t flags) {
@@ -370,12 +370,13 @@ nk_result NK_CALL nk_filesystem_root_open(const char *absolute_path,
     if (fd < 0)
         return fail(map_errno(errno, true), errno_message(errno));
 #if defined(__APPLE__)
-    // Older kernels may ignore an unknown open flag. Require a rejected escape
-    // before exposing a root handle, rather than silently losing confinement.
+        // Older kernels may ignore an unknown open flag. Require a rejected escape
+        // before exposing a root handle, rather than silently losing confinement.
 #ifdef O_RESOLVE_BENEATH
     const int escaped = openat(fd, "..", O_EVTONLY | O_DIRECTORY | O_CLOEXEC | O_RESOLVE_BENEATH);
     const int probe_error = errno;
-    if (escaped >= 0) close(escaped);
+    if (escaped >= 0)
+        close(escaped);
     if (escaped >= 0 || probe_error != ENOTCAPABLE) {
         close(fd);
         return fail(NK_ERROR_UNSUPPORTED, "this macOS kernel lacks root-relative confinement");
@@ -433,12 +434,15 @@ nk_result NK_CALL nk_filesystem_stat(nk_filesystem_handle handle, const char *re
         const char *slash = std::strrchr(relative_path, '/');
         int parent = root->fd;
         if (slash) {
-            const std::string parent_path(relative_path, static_cast<size_t>(slash - relative_path));
-            parent = open_beneath(root->fd, parent_path.c_str(), O_EVTONLY | O_DIRECTORY | O_CLOEXEC);
+            const std::string parent_path(relative_path,
+                                          static_cast<size_t>(slash - relative_path));
+            parent =
+                open_beneath(root->fd, parent_path.c_str(), O_EVTONLY | O_DIRECTORY | O_CLOEXEC);
             if (parent < 0)
                 return fail(map_errno(errno), errno_message(errno));
         }
-        const int status = fstatat(parent, slash ? slash + 1 : relative_path, &info, AT_SYMLINK_NOFOLLOW);
+        const int status =
+            fstatat(parent, slash ? slash + 1 : relative_path, &info, AT_SYMLINK_NOFOLLOW);
         const int saved_errno = errno;
         if (parent != root->fd)
             close(parent);

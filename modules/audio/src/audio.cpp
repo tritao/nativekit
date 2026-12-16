@@ -629,8 +629,9 @@ ma_result AudioStreamingSource::schedule_decode() noexcept {
     return resource_result(submit_result);
 }
 
-// Releases one job. The count changes under the mutex stop() waits with, so its wait cannot miss the change, and nothing
-// touches the source afterwards: once the count reaches zero, stop() may return and the source be destroyed.
+// Releases one job. The count changes under the mutex stop() waits with, so its wait cannot miss
+// the change, and nothing touches the source afterwards: once the count reaches zero, stop() may
+// return and the source be destroyed.
 void AudioStreamingSource::release_job() noexcept {
     std::lock_guard lock(worker_mutex);
     pending_jobs.fetch_sub(1, std::memory_order_acq_rel);
@@ -723,8 +724,9 @@ void AudioStreamingSource::job_finished() noexcept {
     job_scheduled.store(false, std::memory_order_release);
     // The next decode is scheduled while this job still counts, so stop() waits for both.
     if (!stop_requested.load(std::memory_order_acquire) && !ended.load(std::memory_order_acquire)) {
-        const bool seek_requested = seek_pending.load(std::memory_order_acquire) ||
-                                    requested_seek.load(std::memory_order_acquire) != no_stream_seek;
+        const bool seek_requested =
+            seek_pending.load(std::memory_order_acquire) ||
+            requested_seek.load(std::memory_order_acquire) != no_stream_seek;
         if (seek_requested || ma_pcm_rb_available_write(&pcm) != 0) {
             const auto result = schedule_decode();
             if (result != MA_SUCCESS && result != MA_INVALID_OPERATION)
@@ -815,9 +817,12 @@ nk_result map_decoder_result(ma_result result, const char *message) {
         return NK_OK;
     nk::core::set_error(message);
     switch (result) {
-    case MA_DOES_NOT_EXIST: return NK_ERROR_NOT_FOUND;
-    case MA_ACCESS_DENIED: return NK_ERROR_PERMISSION_DENIED;
-    case MA_OUT_OF_MEMORY: return NK_ERROR_OUT_OF_MEMORY;
+    case MA_DOES_NOT_EXIST:
+        return NK_ERROR_NOT_FOUND;
+    case MA_ACCESS_DENIED:
+        return NK_ERROR_PERMISSION_DENIED;
+    case MA_OUT_OF_MEMORY:
+        return NK_ERROR_OUT_OF_MEMORY;
     case MA_INVALID_ARGS:
     case MA_INVALID_FILE:
     case MA_INVALID_DATA:
@@ -827,8 +832,10 @@ nk_result map_decoder_result(ma_result result, const char *message) {
     case MA_AT_END:
     case MA_CRC_MISMATCH:
     case MA_BAD_SEEK:
-    case MA_IS_DIRECTORY: return NK_ERROR_INVALID_DATA;
-    default: return NK_ERROR_UNKNOWN;
+    case MA_IS_DIRECTORY:
+        return NK_ERROR_INVALID_DATA;
+    default:
+        return NK_ERROR_UNKNOWN;
     }
 }
 
@@ -1703,8 +1710,8 @@ std::shared_ptr<AudioVoiceResource> create_voice_from_clip(std::shared_ptr<Audio
     ma_result result = MA_SUCCESS;
     if (voice->clip->pcm_data) {
         const auto &pcm = *voice->clip;
-        result = ma_audio_buffer_ref_init(pcm.pcm_format, pcm.pcm_channels,
-                                          pcm.pcm_data->data(), pcm.pcm_frames, &voice->pcm_buffer);
+        result = ma_audio_buffer_ref_init(pcm.pcm_format, pcm.pcm_channels, pcm.pcm_data->data(),
+                                          pcm.pcm_frames, &voice->pcm_buffer);
         if (result != MA_SUCCESS) {
             out_result = map_miniaudio_result(result, "could not initialize PCM clip voice");
             return {};
@@ -4041,41 +4048,51 @@ nk_result NK_CALL nk_audio_clip_create_from_memory(const void *data, uint64_t da
 
 nk_result NK_CALL nk_audio_clip_create_from_pcm(const void *data, uint64_t data_size,
                                                 uint32_t sample_rate, uint32_t channels,
-                                                nk_audio_pcm_format format, nk_audio_clip *out_clip) {
-    return nk::core::result_boundary("unexpected error while creating a PCM audio clip", [&]() -> nk_result {
-        if (const auto result = enter_audio_ui(); result != NK_OK)
-            return result;
-        if (!out_clip)
-            return invalid_argument("PCM clip output is missing");
-        *out_clip = NK_INVALID_HANDLE;
-        ma_format sample_format = ma_format_unknown;
-        switch (format) {
-        case NK_AUDIO_PCM_U8: sample_format = ma_format_u8; break;
-        case NK_AUDIO_PCM_S16_LE: sample_format = ma_format_s16; break;
-        case NK_AUDIO_PCM_F32_LE: sample_format = ma_format_f32; break;
-        default: return invalid_argument("unknown PCM sample format");
-        }
-        if (!data || data_size == 0 || sample_rate == 0 || (channels != 1 && channels != 2) ||
-            data_size > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max()))
-            return invalid_argument("PCM clip data, sample rate, or channel count is invalid");
-        const auto frame_size = ma_get_bytes_per_frame(sample_format, channels);
-        if (data_size % frame_size != 0)
-            return invalid_argument("PCM clip contains an incomplete frame");
-        nk_result engine_result = NK_OK;
-        auto engine = ensure_engine(engine_result);
-        if (!engine)
-            return engine_result;
-        auto samples = std::make_shared<std::vector<std::byte>>(static_cast<std::size_t>(data_size));
-        std::memcpy(samples->data(), data, samples->size());
-        auto clip = std::make_shared<AudioClipResource>();
-        clip->engine = std::move(engine);
-        clip->pcm_data = std::move(samples);
-        clip->pcm_frames = data_size / frame_size;
-        clip->pcm_channels = channels;
-        clip->pcm_sample_rate = sample_rate;
-        clip->pcm_format = sample_format;
-        return insert_clip(std::move(clip), out_clip);
-    });
+                                                nk_audio_pcm_format format,
+                                                nk_audio_clip *out_clip) {
+    return nk::core::result_boundary(
+        "unexpected error while creating a PCM audio clip", [&]() -> nk_result {
+            if (const auto result = enter_audio_ui(); result != NK_OK)
+                return result;
+            if (!out_clip)
+                return invalid_argument("PCM clip output is missing");
+            *out_clip = NK_INVALID_HANDLE;
+            ma_format sample_format = ma_format_unknown;
+            switch (format) {
+            case NK_AUDIO_PCM_U8:
+                sample_format = ma_format_u8;
+                break;
+            case NK_AUDIO_PCM_S16_LE:
+                sample_format = ma_format_s16;
+                break;
+            case NK_AUDIO_PCM_F32_LE:
+                sample_format = ma_format_f32;
+                break;
+            default:
+                return invalid_argument("unknown PCM sample format");
+            }
+            if (!data || data_size == 0 || sample_rate == 0 || (channels != 1 && channels != 2) ||
+                data_size > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max()))
+                return invalid_argument("PCM clip data, sample rate, or channel count is invalid");
+            const auto frame_size = ma_get_bytes_per_frame(sample_format, channels);
+            if (data_size % frame_size != 0)
+                return invalid_argument("PCM clip contains an incomplete frame");
+            nk_result engine_result = NK_OK;
+            auto engine = ensure_engine(engine_result);
+            if (!engine)
+                return engine_result;
+            auto samples =
+                std::make_shared<std::vector<std::byte>>(static_cast<std::size_t>(data_size));
+            std::memcpy(samples->data(), data, samples->size());
+            auto clip = std::make_shared<AudioClipResource>();
+            clip->engine = std::move(engine);
+            clip->pcm_data = std::move(samples);
+            clip->pcm_frames = data_size / frame_size;
+            clip->pcm_channels = channels;
+            clip->pcm_sample_rate = sample_rate;
+            clip->pcm_format = sample_format;
+            return insert_clip(std::move(clip), out_clip);
+        });
 }
 
 nk_result NK_CALL nk_audio_clip_destroy(nk_audio_clip clip) {

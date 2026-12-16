@@ -72,9 +72,8 @@ void execute_steps(FrameSubmission &submission) noexcept {
     if (submission.result != NK_OK)
         return;
     for (const auto &step : submission.steps) {
-        submission.result = result_boundary("surface frame step failed", [&] {
-            return step.execute(step.payload.get(), ticket);
-        });
+        submission.result = result_boundary(
+            "surface frame step failed", [&] { return step.execute(step.payload.get(), ticket); });
         if (submission.result != NK_OK) {
             FrameTicket current{};
             if (lookup_frame_ticket(ticket.frame, &current) && current.surface_lost)
@@ -101,7 +100,6 @@ void destroy_frame_submission(void *data) noexcept {
         enqueue_completion(std::move(*task));
     }
 }
-
 
 constexpr uint32_t surface_frame_target_min_size =
     static_cast<uint32_t>(offsetof(nk_surface_frame_target, frame) + sizeof(nk_surface_frame));
@@ -516,7 +514,7 @@ nk_result NK_CALL nk_surface_cancel_frame(nk_surface_frame frame) {
 }
 
 nk_result NK_CALL nk_surface_frame_submit(nk_surface_frame frame,
-                                           const nk_surface_frame_step *steps, uint32_t count) {
+                                          const nk_surface_frame_step *steps, uint32_t count) {
     using namespace nk::core;
     return result_boundary("could not submit surface frame", [&]() -> nk_result {
         if (const auto affinity = require_executor(NK_EXECUTOR_PLATFORM); affinity != NK_OK)
@@ -549,8 +547,9 @@ nk_result NK_CALL nk_surface_frame_submit(nk_surface_frame frame,
         }
         if (threaded) {
             *task = std::move(submission);
-            const auto queued = dispatch_to_render(run_frame_submission, task.get(),
-                                                    destroy_frame_submission, sizeof(FrameSubmission));
+            const auto queued =
+                dispatch_to_render(run_frame_submission, task.get(), destroy_frame_submission,
+                                   sizeof(FrameSubmission));
             if (queued != NK_OK) {
                 std::lock_guard lock(frame_mutex);
                 ticket_by_frame.at(frame).queue_owned = false;

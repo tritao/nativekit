@@ -81,13 +81,15 @@ typedef struct nkgpu_shader_table_entry {
     uint32_t uniform_count;
     const nkgpu_shader_table_texture *textures NK_BORROWED_ARRAY(texture_count);
     uint32_t texture_count;
-    const nkgpu_shader_table_storage_buffer *storage_buffers NK_BORROWED_ARRAY(storage_buffer_count);
+    const nkgpu_shader_table_storage_buffer *
+        storage_buffers NK_BORROWED_ARRAY(storage_buffer_count);
     uint32_t storage_buffer_count;
 } nkgpu_shader_table_entry;
 
 /** Creates the program variant for the renderer's backend. Source and metadata are copied. */
-NKGPU_API nkgpu_result nkgpu_shader_create_from_table(nkgpu_renderer renderer,
-    const nkgpu_shader_table_entry *entries NK_IN_ARRAY(count), uint32_t count, nkgpu_shader *out_shader NK_OUT);
+NKGPU_API nkgpu_result nkgpu_shader_create_from_table(
+    nkgpu_renderer renderer, const nkgpu_shader_table_entry *entries NK_IN_ARRAY(count),
+    uint32_t count, nkgpu_shader *out_shader NK_OUT);
 
 #ifdef __cplusplus
 }

@@ -1234,8 +1234,8 @@ NKGPU_API nkgpu_result nkgpu_shader_end(nkgpu_shader_builder builder,
  *
  * `stride` is the byte distance between vertices in vertex buffer slot zero,
  * or 0 for a pipeline without vertex buffers whose shader reads its inputs
- * from storage buffers or builtins. The shader must belong to `renderer`. Add vertex attributes and, when
- * needed, an index type before calling nkgpu_pipeline_end().
+ * from storage buffers or builtins. The shader must belong to `renderer`. Add vertex attributes
+ * and, when needed, an index type before calling nkgpu_pipeline_end().
  */
 NKGPU_API nkgpu_result nkgpu_pipeline_begin(nkgpu_renderer renderer, nkgpu_shader shader,
                                             uint32_t stride,
@@ -1747,7 +1747,7 @@ NKGPU_API nkgpu_result nkgpu_batch_seal(nkgpu_batch batch);
  * Destroying either while retained returns NKGPU_ERROR_WRONG_STATE.
  */
 NKGPU_API nkgpu_result nkgpu_frame_step_batch(nkgpu_renderer renderer, nkgpu_batch batch,
-                                             nk_surface_frame_step *out_step NKGPU_OUT);
+                                              nk_surface_frame_step *out_step NKGPU_OUT);
 
 /**
  * Binds the render-side context represented by an acquired frame target.

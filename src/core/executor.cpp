@@ -426,10 +426,11 @@ bool flush_render_executor(nk_task_fn fn, void *user_data) noexcept {
             return true;
         // Bypass queue capacity limits and charge 0 bytes so barrier synchronization
         // never fails with NK_ERROR_QUEUE_FULL when render_tasks is full.
-        render_tasks.push_back(AppTask{NK_EXECUTOR_RENDER, &run_render_barrier, &barrier,
-                                       &finish_render_barrier, 0});
+        render_tasks.push_back(
+            AppTask{NK_EXECUTOR_RENDER, &run_render_barrier, &barrier, &finish_render_barrier, 0});
 #if !NK_ENABLE_NO_EXCEPTIONS
-    } catch (...) {
+    }
+    catch (...) {
         return false;
     }
 #else

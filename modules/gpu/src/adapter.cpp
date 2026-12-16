@@ -21,7 +21,9 @@
 
 EM_JS(int, nkgpu_exclusive_webgl_canvas, (), {
     const canvas = GLctx && GLctx.canvas;
-    return canvas && canvas.hasAttribute && canvas.hasAttribute("data-nativekit-exclusive-webgl") ? 1 : 0;
+    return canvas && canvas.hasAttribute && canvas.hasAttribute("data-nativekit-exclusive-webgl")
+               ? 1
+               : 0;
 });
 #endif
 
@@ -444,8 +446,9 @@ static void close_frame_autorelease_pool() {
         static bool reported = false;
         if (!reported) {
             reported = true;
-            fprintf(stderr, "nativekit gpu: a frame's autorelease pool was closed on a different thread "
-                            "from the one that opened it; the pool is forgotten and its objects leak\n");
+            fprintf(stderr,
+                    "nativekit gpu: a frame's autorelease pool was closed on a different thread "
+                    "from the one that opened it; the pool is forgotten and its objects leak\n");
         }
 #if !defined(NDEBUG)
         assert(!"a frame's autorelease pool must close on the thread that opened it");
@@ -752,7 +755,8 @@ static nkgpu_result begin_frame_with_target(Handle handle, const nk_surface_fram
         return fail(NKGPU_ERROR_DEVICE_LOST, "renderer device is lost");
     if (slot->value.state != RendererState::Ready || active_renderer)
         return fail(NKGPU_ERROR_WRONG_STATE, "a renderer frame is already active");
-    if (target.width <= 0 || target.height <= 0 || !target_device_matches_renderer(slot->value, target))
+    if (target.width <= 0 || target.height <= 0 ||
+        !target_device_matches_renderer(slot->value, target))
         return fail(NKGPU_ERROR_INVALID_ARGUMENT, "frame target does not belong to the renderer");
     if (!target_context_matches_renderer(slot->value, target)) {
         ++slot->value.surface_recreations;
@@ -2999,7 +3003,8 @@ nkgpu_result nkgpu_shader_binding(nkgpu_shader_builder h, const nkgpu_shader_bin
 }
 
 nkgpu_result nkgpu_shader_create_from_table(nkgpu_renderer renderer,
-    const nkgpu_shader_table_entry *entries, uint32_t count, nkgpu_shader *out) {
+                                            const nkgpu_shader_table_entry *entries, uint32_t count,
+                                            nkgpu_shader *out) {
     if (!entries || !out || !count)
         return fail(NKGPU_ERROR_INVALID_ARGUMENT, "a shader table and output are required");
     const auto backend = nkgpu_query_backend(renderer);
@@ -3017,7 +3022,8 @@ nkgpu_result nkgpu_shader_create_from_table(nkgpu_renderer renderer,
     const nkgpu_shader_table_entry *preferred = nullptr, *fallback = nullptr;
     for (uint32_t i = 0; i < count; ++i) {
         const auto entry_target = entries[i].target;
-        if (entry_target < NKGPU_SHADER_TARGET_GLSL410 || entry_target > NKGPU_SHADER_TARGET_GLSL310ES)
+        if (entry_target < NKGPU_SHADER_TARGET_GLSL410 ||
+            entry_target > NKGPU_SHADER_TARGET_GLSL310ES)
             return fail(NKGPU_ERROR_INVALID_ARGUMENT, "shader table has an invalid target");
         const uint32_t bit = 1u << entry_target;
         if (targets_seen & bit)
@@ -3030,7 +3036,8 @@ nkgpu_result nkgpu_shader_create_from_table(nkgpu_renderer renderer,
     }
     const auto *selected = preferred ? preferred : fallback;
     if (!selected)
-        return fail(NKGPU_ERROR_UNSUPPORTED, "shader table has no variant for the renderer backend");
+        return fail(NKGPU_ERROR_UNSUPPORTED,
+                    "shader table has no variant for the renderer backend");
     const auto &entry = *selected;
     if ((entry.attribute_count && !entry.attributes) || (entry.block_count && !entry.blocks) ||
         (entry.uniform_count && !entry.uniforms) || (entry.texture_count && !entry.textures) ||
@@ -3042,16 +3049,19 @@ nkgpu_result nkgpu_shader_create_from_table(nkgpu_renderer renderer,
         return fail(NKGPU_ERROR_INVALID_ARGUMENT,
                     "a shader table entry needs vertex and fragment sources or one compute source");
     nkgpu_shader_builder builder{};
-    auto result = compute
-        ? nkgpu_shader_begin_compute(renderer, selection.language, entry.compute, &builder)
-        : nkgpu_shader_begin(renderer, selection.language, entry.vertex, entry.fragment, &builder);
+    auto result =
+        compute ? nkgpu_shader_begin_compute(renderer, selection.language, entry.compute, &builder)
+                : nkgpu_shader_begin(renderer, selection.language, entry.vertex, entry.fragment,
+                                     &builder);
     if (result != NKGPU_OK)
         return result;
     if (compute && (entry.threads_x || entry.threads_y || entry.threads_z))
-        result = nkgpu_shader_compute_threads(builder, entry.threads_x, entry.threads_y, entry.threads_z);
+        result = nkgpu_shader_compute_threads(builder, entry.threads_x, entry.threads_y,
+                                              entry.threads_z);
     for (uint32_t j = 0; j < entry.attribute_count && result == NKGPU_OK; ++j) {
         const auto &a = entry.attributes[j];
-        result = nkgpu_shader_attribute(builder, a.slot, a.glsl_name, a.hlsl_semantic, a.semantic_index);
+        result =
+            nkgpu_shader_attribute(builder, a.slot, a.glsl_name, a.hlsl_semantic, a.semantic_index);
     }
     for (uint32_t j = 0; j < entry.block_count && result == NKGPU_OK; ++j) {
         const auto &b = entry.blocks[j];
@@ -3066,7 +3076,8 @@ nkgpu_result nkgpu_shader_create_from_table(nkgpu_renderer renderer,
     }
     for (uint32_t j = 0; j < entry.texture_count && result == NKGPU_OK; ++j) {
         const auto &t = entry.textures[j];
-        if (t.view_binding >= SG_MAX_VIEW_BINDSLOTS || t.sampler_binding >= SG_MAX_SAMPLER_BINDSLOTS)
+        if (t.view_binding >= SG_MAX_VIEW_BINDSLOTS ||
+            t.sampler_binding >= SG_MAX_SAMPLER_BINDSLOTS)
             result = fail(NKGPU_ERROR_INVALID_ARGUMENT, "invalid texture or sampler binding");
         else
             result = nkgpu_shader_texture_type(builder, t.view, t.sampler, t.stage, t.type, t.name);
@@ -4276,8 +4287,8 @@ nkgpu_result nkgpu_image_update(nkgpu_renderer r, nkgpu_image h, uint32_t x, uin
                                           row_pitch)) {
         /* The backend updated the subrect in place; patch the CPU shadow in place so any later
            full-image fallback or inspection stays consistent. */
-        const size_t full_size = static_cast<size_t>(image->value.width) * image->value.height *
-                                 bytes_per_pixel;
+        const size_t full_size =
+            static_cast<size_t>(image->value.width) * image->value.height * bytes_per_pixel;
         if (image->value.pixels.size() >= full_size) {
             for (uint32_t row = 0; row < height; ++row) {
                 const auto *source = pixels + static_cast<size_t>(row) * row_pitch;
@@ -5101,7 +5112,8 @@ uint32_t nkgpu_supports_base_instance(nkgpu_renderer r) {
         return 0;
     if (activate_renderer(r) != NKGPU_OK)
         return 0;
-    return selected_api && selected_api->draw_ex && selected_api->query_features().draw_base_instance
+    return selected_api && selected_api->draw_ex &&
+                   selected_api->query_features().draw_base_instance
                ? 1u
                : 0u;
 }
@@ -6017,7 +6029,7 @@ nkgpu_result nkgpu_batch_seal(nkgpu_batch batch) {
 }
 
 static nkgpu_result submit_batch(nkgpu_renderer renderer, nkgpu_batch batch,
-                                  const nk_surface_frame_target *frame_target, bool retained) {
+                                 const nk_surface_frame_target *frame_target, bool retained) {
     std::lock_guard batch_lock(batch_submission_mutex);
     auto *rs = renderer_pool.get(renderer);
     auto *bs = batch_pool.get(batch);
@@ -6130,7 +6142,8 @@ nkgpu_result nkgpu_bind_frame_target(const nk_surface_frame_target *frame_target
     if (nk::core::render_executor_physical() && !ticket_bound) {
         const nk_result bound = nk_graphics_bind_frame_target(frame_target);
         if (bound != NK_OK)
-            return fail(bound == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST : NKGPU_ERROR_UNKNOWN,
+            return fail(bound == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST
+                                                       : NKGPU_ERROR_UNKNOWN,
                         "frame-target binding: %s", nk_last_error());
     }
     return NKGPU_OK;
@@ -6142,7 +6155,8 @@ nkgpu_result nkgpu_batch_submit(nkgpu_renderer renderer, nkgpu_batch batch,
 }
 
 static void release_batch_if_unused(nkgpu_batch batch) {
-    if (auto *slot = batch_pool.get(batch); slot && slot->value.client_released && !slot->value.frame_steps) {
+    if (auto *slot = batch_pool.get(batch);
+        slot && slot->value.client_released && !slot->value.frame_steps) {
         release_batch_retention(slot->value, 0);
         release_batch_images(slot->value, 0);
         batch_pool.remove(*slot);
@@ -6186,7 +6200,8 @@ nkgpu_result nkgpu_frame_step_batch(nkgpu_renderer renderer, nkgpu_batch batch,
         std::lock_guard lock(batch_submission_mutex);
         const auto *owner = renderer_pool.get(renderer);
         auto *batch_slot = batch_pool.get(batch);
-        if (!owner || !batch_slot || batch_slot->value.client_released || batch_slot->value.owner != renderer)
+        if (!owner || !batch_slot || batch_slot->value.client_released ||
+            batch_slot->value.owner != renderer)
             return fail(NKGPU_ERROR_INVALID_HANDLE, "invalid frame step renderer or batch");
         if (!batch_slot->value.sealed)
             return fail(NKGPU_ERROR_WRONG_STATE, "frame step requires a sealed batch");
@@ -6206,7 +6221,8 @@ nkgpu_result nkgpu_frame_step_batch(nkgpu_renderer renderer, nkgpu_batch batch,
         return submitted == NKGPU_ERROR_DEVICE_LOST ? NK_ERROR_SURFACE_LOST : NK_ERROR_UNKNOWN;
     };
     const auto result = nk::core::register_frame_step({std::move(step), execute}, out_step);
-    return result == NK_OK ? NKGPU_OK : fail(NKGPU_ERROR_UNKNOWN, "could not register GPU frame step");
+    return result == NK_OK ? NKGPU_OK
+                           : fail(NKGPU_ERROR_UNKNOWN, "could not register GPU frame step");
 }
 
 nkgpu_result nkgpu_frame_abort(nkgpu_renderer r) {
@@ -6276,9 +6292,9 @@ static nkgpu_result end_frame(nkgpu_renderer r, bool present_surface) {
         } else {
             if (submitted == NK_ERROR_SURFACE_LOST)
                 nk::core::mark_frame_surface_lost(ticket.frame);
-            submit_result = fail(
-                submitted == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST : NKGPU_ERROR_UNKNOWN,
-                "render submit: %s", nk_last_error());
+            submit_result = fail(submitted == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST
+                                                                    : NKGPU_ERROR_UNKNOWN,
+                                 "render submit: %s", nk_last_error());
         }
     }
     rs->value.state = RendererState::Ready;
@@ -6314,9 +6330,9 @@ static nkgpu_result end_frame(nkgpu_renderer r, bool present_surface) {
     if (present_result != NK_OK) {
         if (present_result == NK_ERROR_SURFACE_LOST && !surface_loss_preserves_context(rs->value))
             mark_renderer_lost(r, rs->value);
-        return fail(
-            present_result == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST : NKGPU_ERROR_UNKNOWN,
-            "present: %s", nk_last_error());
+        return fail(present_result == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST
+                                                            : NKGPU_ERROR_UNKNOWN,
+                    "present: %s", nk_last_error());
     }
     ++rs->value.frames;
 #if defined(NKGPU_TESTING)

@@ -54,7 +54,8 @@ class TlsStream {
     virtual ~TlsStream() = default;
 };
 
-/** Optional cancellation hook published during open_tls_stream() so close() can abort an in-flight dial. */
+/** Optional cancellation hook published during open_tls_stream() so close() can abort an in-flight
+ * dial. */
 class TlsDialCancel {
   public:
     virtual ~TlsDialCancel() = default;
@@ -91,7 +92,8 @@ class SecureWebSocket {
     virtual nk_result receive(std::vector<uint8_t> &message, std::size_t max_size) noexcept = 0;
     /** Sends one complete text or binary message. */
     virtual nk_result send(const uint8_t *data, std::size_t size, bool text) noexcept = 0;
-    /** Sends a WebSocket Ping and waits up to timeout_ms for Pong, or returns NK_ERROR_UNSUPPORTED. */
+    /** Sends a WebSocket Ping and waits up to timeout_ms for Pong, or returns NK_ERROR_UNSUPPORTED.
+     */
     virtual nk_result ping(uint32_t timeout_ms) noexcept {
         (void)timeout_ms;
         return NK_ERROR_UNSUPPORTED;

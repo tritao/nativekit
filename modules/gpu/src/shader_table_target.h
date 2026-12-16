@@ -11,8 +11,9 @@ typedef struct shader_table_target {
 } shader_table_target;
 
 static inline shader_table_target shader_table_target_for_backend(nkgpu_backend backend,
-                                                                    int metal_ios) {
-    shader_table_target result = {(nkgpu_shader_target)0, (nkgpu_shader_target)0, (nkgpu_shader_language)0};
+                                                                  int metal_ios) {
+    shader_table_target result = {(nkgpu_shader_target)0, (nkgpu_shader_target)0,
+                                  (nkgpu_shader_language)0};
     switch (backend) {
     case NKGPU_BACKEND_GLCORE:
         result.target = NKGPU_SHADER_TARGET_GLSL430;
