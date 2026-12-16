@@ -105,10 +105,12 @@ class NKCANVAS_INTERNAL_API NanoVGPath {
     bool bounds(std::array<float, 4> &out) const;
 
   private:
-    friend bool prepare_fill(const NanoVGPath &path, const PathPreparationParams &params,
-                             PreparedGeometry &output);
-    friend bool prepare_stroke(const NanoVGPath &path, const PathPreparationParams &params,
-                               PreparedGeometry &output);
+    friend NKCANVAS_INTERNAL_API bool prepare_fill(const NanoVGPath &path,
+                                                   const PathPreparationParams &params,
+                                                   PreparedGeometry &output);
+    friend NKCANVAS_INTERNAL_API bool prepare_stroke(const NanoVGPath &path,
+                                                     const PathPreparationParams &params,
+                                                     PreparedGeometry &output);
     NVGpathBuilder *builder_ = nullptr;
 };
 
