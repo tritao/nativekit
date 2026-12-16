@@ -315,6 +315,7 @@ bool keep_awake_apply(bool enabled) noexcept;
 
 bool install_callbacks(const char *selector, uint32_t route, const HostCallbacks &callbacks,
                        void *user_data) noexcept;
+void set_drop_handlers(const char *selector, uint32_t route, bool enabled) noexcept;
 void remove_callbacks(const char *selector, uint32_t route) noexcept;
 void remove_callbacks() noexcept;
 

@@ -2447,6 +2447,7 @@ nk_result NK_CALL nk_window_set_drop_enabled(nk_handle handle, nk_bool enabled) 
     if (!window)
         return invalid_handle("invalid web window handle");
     window->drops_enabled = enabled != 0;
+    nk::web::set_drop_handlers(window->selector.c_str(), window->handle, window->drops_enabled);
     return NK_OK;
 }
 

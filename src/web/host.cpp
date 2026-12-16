@@ -24,6 +24,11 @@
 #define NK_WEB_CANVAS_SELECTOR "#canvas"
 #endif
 
+namespace nk::web_host_hooks {
+void (*remove_drop_handlers)(const char *) noexcept = nullptr;
+void (*remove_device_orientation)() noexcept = nullptr;
+} // namespace nk::web_host_hooks
+
 namespace {
 
 struct HostState {
@@ -2928,6 +2933,9 @@ bool request_device_orientation(nk_request_id request) noexcept {
             NK_ORIENTATION_LANDSCAPE_LEFT, NK_ORIENTATION_LANDSCAPE_RIGHT, NK_ORIENTATION_FACE_UP,
             NK_ORIENTATION_FACE_DOWN))
         return false;
+    nk::web_host_hooks::remove_device_orientation = []() noexcept {
+        nk_web_remove_device_orientation_callback();
+    };
     device_orientation_callback_installed = true;
     return true;
 }
@@ -3100,9 +3108,20 @@ bool install_callbacks(const char *selector, uint32_t route, const HostCallbacks
                 NK_ORIENTATION_PORTRAIT_UPSIDE_DOWN, NK_ORIENTATION_LANDSCAPE_LEFT,
                 NK_ORIENTATION_LANDSCAPE_RIGHT) != 0;
     }
-    nk_web_install_drop_handlers(selector, static_cast<int>(route));
     nk_web_install_lifecycle_handlers();
     return true;
+}
+
+void set_drop_handlers(const char *selector, uint32_t route, bool enabled) noexcept {
+    if (!selector || !*selector)
+        return;
+    nk::web_host_hooks::remove_drop_handlers = [](const char *target) noexcept {
+        nk_web_remove_drop_handlers(target);
+    };
+    if (enabled)
+        nk_web_install_drop_handlers(selector, static_cast<int>(route));
+    else
+        nk_web_remove_drop_handlers(selector);
 }
 
 void remove_callbacks(const char *selector, uint32_t route) noexcept {
@@ -3128,7 +3147,8 @@ void remove_callbacks(const char *selector, uint32_t route) noexcept {
     emscripten_set_webglcontextrestored_callback(target, state, EM_TRUE, nullptr);
     emscripten_set_pointerlockchange_callback(target, state, EM_TRUE, nullptr);
     nk_web_observe_canvas_size(target, 0);
-    nk_web_remove_drop_handlers(target);
+    if (nk::web_host_hooks::remove_drop_handlers)
+        nk::web_host_hooks::remove_drop_handlers(target);
     host_states_by_selector.erase(state->selector);
     host_states.erase(found);
     if (host_states.empty()) {
@@ -3149,7 +3169,8 @@ void remove_callbacks(const char *selector, uint32_t route) noexcept {
             orientation_callback_installed = false;
         }
         if (device_orientation_callback_installed) {
-            nk_web_remove_device_orientation_callback();
+            if (nk::web_host_hooks::remove_device_orientation)
+                nk::web_host_hooks::remove_device_orientation();
             device_orientation_callback_installed = false;
         }
     }
