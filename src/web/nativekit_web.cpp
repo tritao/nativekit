@@ -675,6 +675,9 @@ ClearWebAccessibilityFn accessibility_clear = nullptr;
 SetWebAccessibilityVisibleFn accessibility_visible = nullptr;
 void (*sensor_shutdown)() noexcept = nullptr;
 void (*haptics_shutdown)() noexcept = nullptr;
+void (*gamepad_poll)() noexcept = nullptr;
+void (*gamepad_shutdown)() noexcept = nullptr;
+void (*gamepad_event)(const nk::web::GamepadStateEvent &) = nullptr;
 } // namespace nk::web_hooks
 
 namespace {
@@ -1689,7 +1692,7 @@ void remove_web_gamepad(int32_t index) {
     web_gamepads.erase(found);
 }
 
-void on_gamepad(const nk::web::GamepadStateEvent &event, void *) {
+void handle_web_gamepad_event(const nk::web::GamepadStateEvent &event) {
     nk::core::callback_boundary([&] {
         if (event.index < 0)
             return;
@@ -1720,6 +1723,11 @@ void on_gamepad(const nk::web::GamepadStateEvent &event, void *) {
         }
         device->seen = true;
     });
+}
+
+void on_gamepad(const nk::web::GamepadStateEvent &event, void *) {
+    if (nk::web_hooks::gamepad_event)
+        nk::web_hooks::gamepad_event(event);
 }
 
 EM_BOOL frame_loop(double, void *user_data) {
@@ -1793,7 +1801,8 @@ void shutdown_web() noexcept {
     nk::web::stop_frame_loop();
     flush_web_resource_writes();
     nk::web::remove_callbacks();
-    nk::web_gamepad::shutdown();
+    if (nk::web_hooks::gamepad_shutdown)
+        nk::web_hooks::gamepad_shutdown();
     pending_resource_dialogs.clear();
     pending_notifications.clear();
     pending_device_orientation_requests.clear();
@@ -1809,6 +1818,9 @@ std::shared_ptr<WebGamepadResource> lookup_web_gamepad(nk_handle handle);
 namespace nk::web_gamepad {
 
 void poll() noexcept {
+    nk::web_hooks::gamepad_poll = &poll;
+    nk::web_hooks::gamepad_shutdown = &shutdown;
+    nk::web_hooks::gamepad_event = &handle_web_gamepad_event;
     for (const auto &[index, device] : web_gamepads) {
         (void)index;
         device->seen = false;
@@ -1961,7 +1973,8 @@ void pump_events() noexcept {
         if (auto window = get_window(handle))
             sync_canvas_size(*window);
     flush_web_resource_writes();
-    nk::web_gamepad::poll();
+    if (nk::web_hooks::gamepad_poll)
+        nk::web_hooks::gamepad_poll();
 }
 
 void shutdown() noexcept {

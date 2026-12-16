@@ -205,6 +205,10 @@ bool valid_system_string_kind(nk_system_string_kind kind) {
 
 } // namespace
 
+namespace nk::core::system_hooks {
+void (*keep_awake_release)() noexcept = nullptr;
+} // namespace nk::core::system_hooks
+
 namespace nk::core {
 
 void system_initialize(const nk_init_options *options) {
@@ -232,8 +236,8 @@ void system_shutdown() noexcept {
         application_name.clear();
         system_active = false;
     }
-    if (had_leases)
-        (void)system_backend::keep_awake_apply(false);
+    if (had_leases && nk::core::system_hooks::keep_awake_release)
+        nk::core::system_hooks::keep_awake_release();
 }
 
 std::string system_application_id() {
@@ -435,6 +439,9 @@ nk_result NK_CALL nk_system_keep_awake_acquire(const nk_keep_awake_options *opti
                 token = next_keep_awake++;
             const bool first = keep_awake_leases.empty();
             if (first) {
+                nk::core::system_hooks::keep_awake_release = []() noexcept {
+                    (void)nk::core::system_backend::keep_awake_apply(false);
+                };
                 const auto result = nk::core::system_backend::keep_awake_apply(true);
                 if (result != NK_OK)
                     return result;
