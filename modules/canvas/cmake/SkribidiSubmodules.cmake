@@ -83,6 +83,11 @@ if(NK_LIBRARY_TYPE STREQUAL "SHARED" AND NOT EMSCRIPTEN)
     set_target_properties(harfbuzz PROPERTIES
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN YES)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_options(harfbuzz PRIVATE -fno-semantic-interposition)
+    endif()
+endif()
+if((NK_LIBRARY_TYPE STREQUAL "SHARED" AND NOT EMSCRIPTEN) OR EMSCRIPTEN)
     target_compile_definitions(harfbuzz PRIVATE
         HB_NO_BUFFER_MESSAGE
         HB_NO_BUFFER_SERIALIZE
@@ -90,6 +95,25 @@ if(NK_LIBRARY_TYPE STREQUAL "SHARED" AND NOT EMSCRIPTEN)
         HB_NO_MATH
         HB_NO_META
         HB_NO_OT_SHAPE_FRACTIONS)
+    if(EMSCRIPTEN)
+        target_compile_definitions(harfbuzz PRIVATE
+            HB_NO_MT
+            HB_NO_VAR
+            HB_NO_VERTICAL
+            HB_NO_NAME
+            HB_NO_MMAP
+            HB_NO_GETENV
+            HB_NO_ATEXIT
+            HB_NO_ERRNO
+            HB_NO_SETLOCALE
+            HB_DISABLE_DEPRECATED
+            HB_NO_HINTING
+            HB_NO_LAYOUT_COLLECT_GLYPHS
+            HB_NO_LAYOUT_RARELY_USED
+            HB_NO_LAYOUT_UNUSED
+            HB_NO_UCD_UNASSIGNED
+            HB_OPTIMIZE_SIZE_MORE)
+    endif()
     # CoreText's glyph-name callbacks in the pinned HarfBuzz need OT glyph names on Apple.
     if(NOT APPLE)
         target_compile_definitions(harfbuzz PRIVATE HB_NO_OT_FONT_GLYPH_NAMES)
@@ -98,9 +122,6 @@ if(NK_LIBRARY_TYPE STREQUAL "SHARED" AND NOT EMSCRIPTEN)
         else()
             target_compile_definitions(harfbuzz PRIVATE HB_NO_AAT)
         endif()
-    endif()
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
-        target_compile_options(harfbuzz PRIVATE -fno-semantic-interposition)
     endif()
 endif()
 if(NKCANVAS_ENABLE_HARFBUZZ_SIZE_OPTIMIZATION AND
@@ -201,4 +222,7 @@ foreach(target IN LISTS NKCANVAS_SKRIBIDI_TARGETS)
     set_target_properties(${target} PROPERTIES
         POSITION_INDEPENDENT_CODE YES
         C_VISIBILITY_PRESET hidden)
+    if(EMSCRIPTEN)
+        target_compile_options(${target} PRIVATE $<$<CONFIG:Release>:-Oz>)
+    endif()
 endforeach()

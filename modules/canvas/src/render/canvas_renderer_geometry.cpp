@@ -64,6 +64,7 @@ uint64_t parameters_generation(const RenderCommand &command) {
 /* Whether what a pipeline paints follows its vertices' positions alone (not the position before placement, as a path's
    paint does), so a copy of a mesh's vertices moved by whole pixels draws the mesh moved. */
 bool movable_pipeline(const UiRendererImpl::State &state, nkgpu_pipeline pipeline) {
+    if (!pipeline.id) return false;
     for (const auto movable : {state.ui_fill_pipeline, state.ui_glyph_pipeline, state.ui_shadow_pipeline,
                                state.solid_pipeline, state.fill_stencil_pipeline,
                                state.fill_stencil_even_odd_pipeline, state.fill_cover_pipeline})
@@ -197,14 +198,22 @@ bool draw_batch(UiRendererImpl::State &state, const UiRendererImpl::State::Prepa
         vertex_data = placed.data();
     }
     const auto &fragment_uniforms = geometry.block(head.fragment_block);
-    if (!emit_pipeline(state, head.pipeline) || !emit_vertex_buffer(state, 0, vertex_buffer, vertex_offset) ||
+    const bool use_base_instance =
+        head.instanced && state.supports_base_instance && (vertex_offset % sizeof(QuadInstance) == 0);
+    const uint32_t bind_vertex_offset = use_base_instance ? 0u : vertex_offset;
+    const uint32_t base_instance =
+        use_base_instance ? static_cast<uint32_t>(vertex_offset / sizeof(QuadInstance)) : 0u;
+    if (!emit_pipeline(state, head.pipeline) || !emit_vertex_buffer(state, 0, vertex_buffer, bind_vertex_offset) ||
         (index_buffer.id && !emit_index_buffer(state, index_buffer, index_offset)) ||
         (head.image.id && !emit_image(state, 0, head.image)) ||
         (head.sampler.id && !emit_sampler(state, 0, head.sampler)) ||
         !emit_uniforms(state, 0, vertex_data, static_cast<uint32_t>(vertex_uniforms.size())) ||
         (!fragment_uniforms.empty() &&
          !emit_uniforms(state, 1, fragment_uniforms.data(), static_cast<uint32_t>(fragment_uniforms.size()))) ||
-        !(head.instanced ? emit_draw(state, 0, 6, batch.count) : emit_draw(state, 0, batch.count, 1)))
+        !(head.instanced
+              ? (base_instance ? emit_draw_ex(state, 0, 6, batch.count, 0, base_instance)
+                               : emit_draw(state, 0, 6, batch.count))
+              : emit_draw(state, 0, batch.count, 1)))
         return false;
     if (!state.encoding_pass) {
         ++state.stats.pipeline_changes;
@@ -224,6 +233,40 @@ bool UiRendererImpl::prepareCommands(const RenderPlan &plan, const FrameResource
     using KeptBatch = State::KeptBatch;
     using ItemRecord = State::ItemRecord;
     if (!state_->in_frame || state_->in_pass) return fail(*state_, "geometry preparation requires a frame between passes");
+    // Ensure any lazily-initialized pipelines needed by live commands in this plan are created
+    // between render passes (nkgpu forbids shader/pipeline creation inside an active pass).
+    for (const auto &pass : plan.passes) {
+        if (pass.kind == RenderPassKind::Effect) {
+            bool ok = true;
+            if (pass.effect.kind == EffectKind::Blur)
+                ok = ensure_blur_pipeline(*state_);
+            else if (pass.effect.kind == EffectKind::DropShadow)
+                ok = ensure_drop_shadow_pipeline(*state_);
+            else if (pass.effect.kind != EffectKind::Custom)
+                ok = ensure_effect_pipeline(*state_);
+            if (!ok)
+                return false;
+        } else if (pass.kind == RenderPassKind::Mask) {
+            if (!ensure_mask_pipeline(*state_))
+                return false;
+        }
+        for (const auto &command : pass.commands) {
+            if (command.kind == RenderCommandKind::Image ||
+                command.kind == RenderCommandKind::CompositeTarget) {
+                if (!ensure_composite_pipeline(*state_))
+                    return false;
+            } else if ((command.kind == RenderCommandKind::Path ||
+                        command.kind == RenderCommandKind::StrokePath) &&
+                       !keeps_mesh(command)) {
+                if (!ensure_fill_stencil_pipeline(*state_, false) ||
+                    !ensure_fill_stencil_pipeline(*state_, true) ||
+                    !ensure_path_pipeline(*state_) ||
+                    !ensure_path_cover_pipeline(*state_) ||
+                    !ensure_path_fringe_pipeline(*state_))
+                    return false;
+            }
+        }
+    }
     state_->prepared_passes.resize(plan.passes.size());
     for (auto &pass : state_->prepared_passes) pass.prepared = false;
     const auto available = state_->stream_config.memory_budget_bytes - state_->stream_bytes;
@@ -1280,6 +1323,18 @@ bool UiRendererImpl::prepareCommands(const RenderPlan &plan, const FrameResource
                 out.prefix.clear();
             }
         }
+        out.bands.clear();
+        for (uint32_t s = 0; s < static_cast<uint32_t>(out.steps.size()); ++s) {
+            const uint32_t b = out.steps[s].batch;
+            const uint32_t anchor = b == UINT32_MAX ? 0u : out.batches[b].anchor;
+            const bool single = b != UINT32_MAX && out.batches[b].single_anchor;
+            if (!out.bands.empty() && out.bands.back().anchor == anchor &&
+                out.bands.back().single_anchor == single) {
+                ++out.bands.back().step_count;
+            } else {
+                out.bands.push_back({s, 1u, anchor, single});
+            }
+        }
         out.anchors = pass.anchors;
         out.batching = batching;
         out.prepared = true;
@@ -1338,12 +1393,16 @@ bool UiRendererImpl::preparedPass(std::size_t pass) const {
 bool UiRendererImpl::drawPreparedPass(std::size_t pass, const PreparedCommandDraw &draw) {
     if (!preparedPass(pass)) return fail(*state_, "pass was not prepared");
     const auto &prepared = state_->prepared_passes[pass];
-    for (const auto &step : prepared.steps) {
-        if (step.batch == UINT32_MAX) {
-            if (!draw(*step.command, step.offset, step.command_index)) return false;
-            continue;
+    for (const auto &band : prepared.bands) {
+        const uint32_t end = band.first_step + band.step_count;
+        for (uint32_t s = band.first_step; s < end; ++s) {
+            const auto &step = prepared.steps[s];
+            if (step.batch == UINT32_MAX) {
+                if (!draw(*step.command, step.offset, step.command_index)) return false;
+                continue;
+            }
+            if (!draw_batch(*state_, prepared, prepared.batches[step.batch])) return false;
         }
-        if (!draw_batch(*state_, prepared, prepared.batches[step.batch])) return false;
     }
     return true;
 }

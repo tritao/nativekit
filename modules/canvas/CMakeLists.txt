@@ -25,11 +25,22 @@ option(NKCANVAS_ENABLE_RELEASE_RENDER_VERIFICATION
 option(NKCANVAS_ENABLE_BUDOUX
     "Enable Skribidi's language-specific BudouX word-break models"
     OFF)
+option(NKCANVAS_WEB_CANVAS_TEXT
+    "Use the browser Canvas 2D text backend instead of Skribidi/HarfBuzz on Emscripten"
+    ON)
 option(NKCANVAS_EXPORT_INTERNALS
     "Export internal C++ symbols from nativekit_canvas for downstream modules"
     OFF)
 
-include(cmake/SkribidiSubmodules.cmake)
+if(EMSCRIPTEN AND NKCANVAS_WEB_CANVAS_TEXT)
+    set(NKCANVAS_USE_WEB_CANVAS_TEXT TRUE)
+else()
+    set(NKCANVAS_USE_WEB_CANVAS_TEXT FALSE)
+endif()
+
+if(NOT NKCANVAS_USE_WEB_CANVAS_TEXT)
+    include(cmake/SkribidiSubmodules.cmake)
+endif()
 include(cmake/NanoVGSubmodules.cmake)
 
 # The text engine decodes bitmap color glyphs with it, so its own test programs link it too.
@@ -41,11 +52,17 @@ set_target_properties(nkcanvas_image_decode PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN YES)
 
-set(NKCANVAS_TEXT_ENGINE_SOURCES
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/text_engine.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/text_engine_fonts.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/text_engine_glyphs.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/text_engine_navigation.cpp")
+if(NKCANVAS_USE_WEB_CANVAS_TEXT)
+    set(NKCANVAS_TEXT_ENGINE_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/wasm/web_canvas_text_engine.cpp")
+else()
+    set(NKCANVAS_TEXT_ENGINE_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/text_engine.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/text_engine_fonts.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/text_engine_glyphs.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/text_engine_navigation.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/system_fonts.cpp")
+endif()
 set(NKCANVAS_RENDERER_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/render/canvas_renderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/render/canvas_renderer_draw.cpp"
@@ -81,7 +98,6 @@ add_library(nativekit_canvas ${NK_LIBRARY_TYPE}
     src/display_list/display_list.cpp
     src/prepare/nanovg_path.cpp
     ${NKCANVAS_TEXT_ENGINE_SOURCES}
-    src/prepare/system_fonts.cpp
     src/render/frame_resources.cpp
     src/render/mesh_surface_producer.cpp
     src/render/render_plan_executor.cpp
@@ -131,7 +147,12 @@ target_include_directories(nativekit_canvas
         "${NKCANVAS_NATIVEKIT_DIR}/modules/gpu/src")
 target_link_libraries(nativekit_canvas
     PUBLIC NativeKit::gpu
-    PRIVATE nkcanvas_skribidi nkcanvas_sheenbidi nkcanvas_nanovg_core nkcanvas_image_decode)
+    PRIVATE nkcanvas_nanovg_core nkcanvas_image_decode)
+if(NKCANVAS_USE_WEB_CANVAS_TEXT)
+    target_compile_definitions(nativekit_canvas PRIVATE NKCANVAS_WEB_CANVAS_TEXT=1)
+else()
+    target_link_libraries(nativekit_canvas PRIVATE nkcanvas_skribidi nkcanvas_sheenbidi)
+endif()
 nkcanvas_use_system_fonts(nativekit_canvas)
 target_compile_definitions(nativekit_canvas PRIVATE NKCANVAS_BUILDING_LIBRARY)
 if(NK_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -144,8 +165,10 @@ if(NKCANVAS_ENABLE_SECTION_GC AND
    CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang" AND
    CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     set(NKCANVAS_SIZE_TARGETS
-        nativekit_canvas harfbuzz nkcanvas_sheenbidi nkcanvas_libunibreak
-        nkcanvas_skribidi nkcanvas_nanovg_core nkcanvas_image_decode)
+        nativekit_canvas nkcanvas_nanovg_core nkcanvas_image_decode)
+    if(NOT NKCANVAS_USE_WEB_CANVAS_TEXT)
+        list(APPEND NKCANVAS_SIZE_TARGETS harfbuzz nkcanvas_sheenbidi nkcanvas_libunibreak nkcanvas_skribidi)
+    endif()
     if(TARGET nkcanvas_budouxc)
         list(APPEND NKCANVAS_SIZE_TARGETS nkcanvas_budouxc)
     endif()
@@ -159,23 +182,38 @@ if(NKCANVAS_ENABLE_SECTION_GC AND
 endif()
 
 if(EMSCRIPTEN)
-    if(NOT DEFINED NKCANVAS_DEFAULT_FONT)
-        set(NKCANVAS_DEFAULT_FONT "${NKCANVAS_VENDOR_DIR}/skribidi/example/data/IBMPlexSans-Regular.ttf")
-    endif()
-    if(NOT DEFINED NKCANVAS_DEFAULT_FONT_LICENSE)
-        set(NKCANVAS_DEFAULT_FONT_LICENSE "${NKCANVAS_VENDOR_DIR}/skribidi/LICENSE")
-    endif()
-    if(EXISTS "${NKCANVAS_DEFAULT_FONT}")
-        target_link_options(nativekit_canvas INTERFACE
-            "--embed-file=${NKCANVAS_DEFAULT_FONT}@/ui/fonts/IBMPlexSans-Regular.ttf")
-        set_property(TARGET nativekit_canvas APPEND PROPERTY INTERFACE_LINK_DEPENDS
-            "${NKCANVAS_DEFAULT_FONT}")
-    endif()
-    if(EXISTS "${NKCANVAS_DEFAULT_FONT_LICENSE}")
-        target_link_options(nativekit_canvas INTERFACE
-            "--embed-file=${NKCANVAS_DEFAULT_FONT_LICENSE}@/ui/fonts/IBM-Plex-OFL.txt")
-        set_property(TARGET nativekit_canvas APPEND PROPERTY INTERFACE_LINK_DEPENDS
-            "${NKCANVAS_DEFAULT_FONT_LICENSE}")
+    option(NKCANVAS_EMBED_DEFAULT_FONT
+        "Embed IBMPlexSans-Regular.ttf into the Emscripten web host"
+        ON)
+    target_compile_options(nativekit_canvas PRIVATE
+        $<$<CONFIG:Release>:-Oz>
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+    target_compile_options(nkcanvas_image_decode PRIVATE
+        $<$<CONFIG:Release>:-Oz>
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+    if(NKCANVAS_EMBED_DEFAULT_FONT)
+        if(NOT DEFINED NKCANVAS_DEFAULT_FONT)
+            set(NKCANVAS_DEFAULT_FONT "${NKCANVAS_VENDOR_DIR}/skribidi/example/data/IBMPlexSans-Regular.ttf")
+        endif()
+        if(NOT DEFINED NKCANVAS_DEFAULT_FONT_LICENSE)
+            set(NKCANVAS_DEFAULT_FONT_LICENSE "${NKCANVAS_VENDOR_DIR}/skribidi/LICENSE")
+        endif()
+        target_compile_definitions(nativekit_canvas PRIVATE NKCANVAS_EMBED_DEFAULT_FONT=1)
+        target_compile_definitions(nkcanvas_image_decode PRIVATE NKCANVAS_EMBED_DEFAULT_FONT=1)
+        if(EXISTS "${NKCANVAS_DEFAULT_FONT}")
+            target_link_options(nativekit_canvas INTERFACE
+                "--embed-file=${NKCANVAS_DEFAULT_FONT}@/ui/fonts/IBMPlexSans-Regular.ttf")
+            set_property(TARGET nativekit_canvas APPEND PROPERTY INTERFACE_LINK_DEPENDS
+                "${NKCANVAS_DEFAULT_FONT}")
+        endif()
+        if(EXISTS "${NKCANVAS_DEFAULT_FONT_LICENSE}")
+            target_link_options(nativekit_canvas INTERFACE
+                "--embed-file=${NKCANVAS_DEFAULT_FONT_LICENSE}@/ui/fonts/IBM-Plex-OFL.txt")
+            set_property(TARGET nativekit_canvas APPEND PROPERTY INTERFACE_LINK_DEPENDS
+                "${NKCANVAS_DEFAULT_FONT_LICENSE}")
+        endif()
+    else()
+        target_link_options(nativekit_canvas INTERFACE "-sFILESYSTEM=0")
     endif()
 endif()
 
@@ -209,7 +247,7 @@ if(NK_BUILD_TESTS)
     add_test(NAME nativekit_canvas_nanovg_path COMMAND nativekit_canvas_nanovg_path_test)
 
     add_executable(nativekit_canvas_text_engine_test
-        tests/text_engine.cpp ${NKCANVAS_TEXT_ENGINE_SOURCES} src/prepare/system_fonts.cpp)
+        tests/text_engine.cpp ${NKCANVAS_TEXT_ENGINE_SOURCES})
     target_include_directories(nativekit_canvas_text_engine_test PRIVATE src)
     target_compile_definitions(nativekit_canvas_text_engine_test PRIVATE
         NKCANVAS_TEST_FONT_PATH="${NKCANVAS_VENDOR_DIR}/skribidi/example/data/IBMPlexSans-Regular.ttf"

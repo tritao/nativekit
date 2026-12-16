@@ -3,6 +3,7 @@
 
 #include "canvas_renderer_internal.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -409,6 +410,8 @@ void trim_image_cache(UiRendererImpl::State &state) {
 bool UiRendererImpl::drawSurfaceMesh(const SurfaceMeshView &mesh) {
     if (!state_->in_pass || mesh.vertices.empty() || mesh.indices.empty())
         return fail(*state_, "invalid surface mesh draw");
+    if (!ensure_surface_mesh_pipeline(*state_))
+        return false;
     return draw_mesh(*state_, state_->surface_mesh_pipeline, mesh.vertices, mesh.indices, nullptr, 0, {}, {},
                      state_->surface_mesh_vertices, {}, mesh.model_view_projection.data(),
                      sizeof(mesh.model_view_projection));
@@ -460,8 +463,10 @@ bool UiRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_i
         // ui_fill_fs selects the distance-field branch on paint_params.y > 0. For an unrounded
         // rectangle (radius == 0), FLT_MIN enters that branch without affecting half_extent - radius
         // or the signed distance in float32, preserving exact subpixel AA on fractional edges.
-        const float shader_radius = operation.rounded_rect_radius > 0.0f
-                                        ? operation.rounded_rect_radius
+        const float clamped_radius =
+            std::min(operation.rounded_rect_radius, std::min(half_width, half_height));
+        const float shader_radius = clamped_radius > 0.0f
+                                        ? clamped_radius
                                         : std::numeric_limits<float>::min();
         quad.params = {1.0f / operation.fringe, shader_radius, half_width, half_height};
         quad.clip = kNoClip;
@@ -507,7 +512,10 @@ bool UiRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_i
             }
             for (uint32_t vertex = 1; vertex + 1 < range.fill_count; ++vertex)
                 fan.indices.insert(fan.indices.end(), {0, vertex, vertex + 1});
-            const auto stencil_pipeline = operation.fill_rule == PathFillRule::EvenOdd
+            const bool even_odd = operation.fill_rule == PathFillRule::EvenOdd;
+            if (!ensure_fill_stencil_pipeline(*state_, even_odd))
+                return false;
+            const auto stencil_pipeline = even_odd
                                               ? state_->fill_stencil_even_odd_pipeline
                                               : state_->fill_stencil_pipeline;
             if (!draw_mesh(*state_, stencil_pipeline, fan.vertices, fan.indices,
@@ -516,10 +524,13 @@ bool UiRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_i
                 return false;
         }
         const PathMesh fringe = make_paint_mesh(path, operation, transform, true);
-        if (!fringe.indices.empty() &&
-            !draw_mesh(*state_, state_->path_fringe_pipeline, fringe.vertices, fringe.indices,
-                       &paint, sizeof(paint), paint_image, paint_sampler, state_->solid_vertices))
-            return false;
+        if (!fringe.indices.empty()) {
+            if (!ensure_path_fringe_pipeline(*state_) ||
+                !draw_mesh(*state_, state_->path_fringe_pipeline, fringe.vertices, fringe.indices,
+                           &paint, sizeof(paint), paint_image, paint_sampler,
+                           state_->solid_vertices))
+                return false;
+        }
         const auto point = [transform](float x, float y) {
             return PathVertex{x * transform[0] + y * transform[2] + transform[4],
                               x * transform[1] + y * transform[3] + transform[5], 0.5f, 1.0f};
@@ -529,6 +540,8 @@ bool UiRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_i
                                               point(operation.bounds[2], operation.bounds[3]),
                                               point(operation.bounds[0], operation.bounds[3])};
         paint.coverage[0] = 0.0f;
+        if (!ensure_path_cover_pipeline(*state_))
+            return false;
         return draw_mesh(*state_, state_->path_cover_pipeline, cover, kQuadIndices,
                          &paint, sizeof(paint), paint_image, paint_sampler, state_->solid_vertices);
     }
@@ -543,6 +556,8 @@ bool UiRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_i
         append_fill_quads(quads, mesh.vertices, mesh.indices, paint.inner_color, paint.coverage[1]);
         return draw_quads(*state_, state_->ui_fill_pipeline, quads);
     }
+    if (!ensure_path_pipeline(*state_))
+        return false;
     return draw_mesh(*state_, state_->path_pipeline, mesh.vertices, mesh.indices, &paint,
                      sizeof(paint), paint_image, paint_sampler, state_->solid_vertices);
 }
@@ -653,6 +668,8 @@ bool UiRendererImpl::drawImage(const PreparedTexture &image, float x, float y, f
         point(x, y, 0.0f, 0.0f), point(x + width, y, 1.0f, 0.0f),
         point(x + width, y + height, 1.0f, 1.0f), point(x, y + height, 0.0f, 1.0f)};
     const std::array<float, 4> tint = {opacity, opacity, opacity, opacity};
+    if (!ensure_composite_pipeline(*state_))
+        return false;
     return draw_mesh(*state_, state_->composite_pipeline, vertices, kQuadIndices, tint.data(),
                      sizeof(tint), gpu_image.image, gpu_image.sampler, state_->composite_vertices);
 }

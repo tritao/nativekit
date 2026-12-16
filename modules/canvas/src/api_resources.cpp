@@ -393,7 +393,19 @@ extern "C" nkcanvas_result nkcanvas_font_collection_add_data(nkcanvas_resource f
 
 extern "C" nkcanvas_result nkcanvas_font_collection_add_default_fonts(nkcanvas_resource fonts) {
 #if defined(__EMSCRIPTEN__)
+#if defined(NKCANVAS_EMBED_DEFAULT_FONT)
     return nkcanvas_font_collection_add(fonts, "/ui/fonts/IBMPlexSans-Regular.ttf", NKCANVAS_FONT_FAMILY_DEFAULT);
+#elif defined(NKCANVAS_WEB_CANVAS_TEXT)
+    std::lock_guard<std::mutex> lock(resources_mutex);
+    auto *slot = resolve(fonts, nkcanvas::ResourceKind::FontCollection);
+    if (!slot || !slot->font_collection)
+        return NKCANVAS_ERROR_INVALID_HANDLE;
+    slot->system_fallbacks = true;
+    return NKCANVAS_OK;
+#else
+    (void)fonts;
+    return NKCANVAS_OK;
+#endif
 #else
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(fonts, nkcanvas::ResourceKind::FontCollection);
@@ -667,7 +679,9 @@ extern "C" nkcanvas_result nkcanvas_mesh_surface_set_view(nkcanvas_resource surf
     view.far_plane = far_plane;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(surface, nkcanvas::ResourceKind::RenderTarget);
-    auto *mesh = slot ? dynamic_cast<nkcanvas::MeshSurfaceProducer *>(slot->surface.get()) : nullptr;
+    auto *mesh = (slot && slot->surface && slot->surface->is_mesh_surface())
+                     ? static_cast<nkcanvas::MeshSurfaceProducer *>(slot->surface.get())
+                     : nullptr;
     if (!mesh)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     mesh->set_view(view);

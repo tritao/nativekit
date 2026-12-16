@@ -86,7 +86,11 @@ class RetainedGeometry {
         GeometryKey key{};
         IntrusiveLru<Entry>::Link lru{};
     };
+#if defined(__EMSCRIPTEN__)
+    static constexpr uint32_t page_bytes = 128 * 1024;
+#else
     static constexpr uint32_t page_bytes = 64 * 1024;
+#endif
     template<uint32_t block_bytes>
     struct DirtyRanges {
         static_assert(page_bytes % block_bytes == 0);
@@ -108,7 +112,7 @@ class RetainedGeometry {
             for (const auto &span : dirty) {
                 if (!span.end) continue;
                 // Coalesce nearby edits to limit driver calls.
-                if (pending.end && span.begin > pending.end + 2048) {
+                if (pending.end && span.begin > pending.end + 512) {
                     if (!write(pending.begin, pending.end - pending.begin)) return false;
                     pending = {};
                 }
@@ -127,7 +131,7 @@ class RetainedGeometry {
         std::vector<Range> free;
         // Only WebGL is guaranteed to support several range updates without replacing the buffer.
 #ifdef __EMSCRIPTEN__
-        DirtyRanges<4096> changes;
+        DirtyRanges<1024> changes;
 #else
         DirtyRanges<page_bytes> changes;
 #endif
@@ -316,10 +320,13 @@ class RetainedGeometry {
     bool keep_vertices(const uint8_t *vertices, std::size_t size, uint32_t stride, Range &range) {
         return size <= page_bytes && allocate(NKGPU_BUFFER_VERTEX, vertices, size, range, stride);
     }
-    // Give large scrolling batches room to slide without evicting other meshes for spare capacity.
+    // Give scrolling batches room to slide in place without wrapping every few scroll steps.
     bool reserve_window(uint32_t bytes, uint32_t stride, Range &range) {
-        if (!stride || bytes < page_bytes / 8 || bytes > page_bytes || bytes % stride) return false;
-        return allocate(NKGPU_BUFFER_VERTEX, nullptr, (page_bytes / stride) * stride, range, stride);
+        if (!stride || bytes < stride * 2 || bytes > page_bytes || bytes % stride) return false;
+        const uint32_t max_window = (page_bytes / stride) * stride;
+        const uint32_t target = bytes >= page_bytes / 4 ? max_window
+            : std::min<uint32_t>(max_window, ((bytes * 4) / stride) * stride);
+        return allocate(NKGPU_BUFFER_VERTEX, nullptr, target, range, stride);
     }
     // Align a shared instance at its original byte address. When the window reaches an
     // end, restart at the opposite end so subsequent steps have room in that direction.

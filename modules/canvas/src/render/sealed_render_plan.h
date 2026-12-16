@@ -1,5 +1,5 @@
-#ifndef NATIVEKIT_CANVAS_SEALED_RENDER_PLAN_H
-#define NATIVEKIT_CANVAS_SEALED_RENDER_PLAN_H
+#ifndef NATIVEKIT_UI_SEALED_RENDER_PLAN_H
+#define NATIVEKIT_UI_SEALED_RENDER_PLAN_H
 
 #include "compositor/render_plan.h"
 #include "render/frame_resources.h"

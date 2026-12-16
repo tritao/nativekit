@@ -1,5 +1,5 @@
-#ifndef NATIVEKIT_CANVAS_NANOVG_PATH_H
-#define NATIVEKIT_CANVAS_NANOVG_PATH_H
+#ifndef NATIVEKIT_UI_NANOVG_PATH_H
+#define NATIVEKIT_UI_NANOVG_PATH_H
 
 #include "prepared_path.h"
 
@@ -60,7 +60,7 @@ struct PreparedGeometry {
 class PreparedPath {
   public:
     bool set(PreparedPathKind kind, const PreparedGeometry &geometry, const PreparedPaint &paint);
-    // A solid device-space fill with no path ranges or vertices.
+    /** Attach an axis-aligned rounded rectangle rendered analytically without path tessellation. */
     void set_rounded_rect(const std::array<float, 4> &bounds, float radius, float fringe,
                           const PreparedPaint &paint);
     /** Attach shared read-only geometry without copying its path or vertex arrays. */

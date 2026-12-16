@@ -3,6 +3,7 @@
 #include "nativekit_gpu_shader_table.h"
 #include "canvas_shader_sources.h"
 namespace shader_source {
+#if !defined(__EMSCRIPTEN__)
 static const char ui_shader_blur_metal_ios_fragment[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct blur_fs_params\n{\n    float4 value;\n};\n\nstruct main0_out\n{\n    float4 frag_color [[color(0)]];\n};\n\nstruct main0_in\n{\n    float2 uv [[user(locn0)]];\n};\n\nfragment main0_out main0(main0_in in [[stage_in]], constant blur_fs_params& _29 [[buffer(1)]], texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]])\n{\n    main0_out out = {};\n    float4 _24 = tex.sample(smp, in.uv);\n    if (_29.value.x <= 9.9999997473787516355514526367188e-05)\n    {\n        out.frag_color = _24;\n        return out;\n    }\n    float2 _54;\n    if (_29.value.y > 0.5)\n    {\n        _54 = float2(0.0, _29.value.w);\n    }\n    else\n    {\n        _54 = float2(_29.value.z, 0.0);\n    }\n    float _72 = fast::max(1.0, _29.value.x * 0.5);\n    float4 result = _24;\n    float weight_sum = 1.0;\n    for (int index = 1; index <= 6; index++)\n    {\n        float _92 = (float(index) - 0.5) * _72;\n        float _96 = _92 / _29.value.x;\n        float _103 = exp(((-0.5) * _96) * _96);\n        float2 _107 = _54 * _92;\n        result += ((tex.sample(smp, (in.uv + _107)) + tex.sample(smp, (in.uv - _107))) * _103);\n        weight_sum += (2.0 * _103);\n    }\n    out.frag_color = result / float4(weight_sum);\n    return out;\n}\n\n";
 static const char ui_shader_blur_metal_ios_vertex[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct blur_vs_params\n{\n    float4 value;\n};\n\nstruct main0_out\n{\n    float2 uv [[user(locn0)]];\n    float4 gl_Position [[position]];\n};\n\nstruct main0_in\n{\n    float2 position [[attribute(0)]];\n    float2 uv0 [[attribute(1)]];\n};\n\nvertex main0_out main0(main0_in in [[stage_in]], constant blur_vs_params& _29 [[buffer(0)]])\n{\n    main0_out out = {};\n    out.uv = in.uv0;\n    out.gl_Position = float4(((in.position.x / _29.value.x) * 2.0) - 1.0, 1.0 - ((in.position.y / _29.value.y) * 2.0), 0.0, 1.0);\n    return out;\n}\n\n";
 static const char ui_shader_composite_metal_ios_fragment[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct composite_fs_params\n{\n    float4 value;\n};\n\nstruct main0_out\n{\n    float4 frag_color [[color(0)]];\n};\n\nstruct main0_in\n{\n    float2 uv [[user(locn0)]];\n};\n\nfragment main0_out main0(main0_in in [[stage_in]], constant composite_fs_params& _27 [[buffer(1)]], texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]])\n{\n    main0_out out = {};\n    out.frag_color = tex.sample(smp, in.uv) * _27.value;\n    return out;\n}\n\n";
@@ -19,12 +20,13 @@ static const char ui_shader_solid_metal_ios_fragment[] = "#include <metal_stdlib
 static const char ui_shader_solid_metal_ios_vertex[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct solid_vs_params\n{\n    float4 value;\n};\n\nstruct main0_out\n{\n    float4 gl_Position [[position]];\n};\n\nstruct main0_in\n{\n    float2 position [[attribute(0)]];\n};\n\nvertex main0_out main0(main0_in in [[stage_in]], constant solid_vs_params& _16 [[buffer(0)]])\n{\n    main0_out out = {};\n    float2 _23 = in.position + _16.value.zw;\n    out.gl_Position = float4(((_23.x / _16.value.x) * 2.0) - 1.0, 1.0 - ((_23.y / _16.value.y) * 2.0), 0.0, 1.0);\n    return out;\n}\n\n";
 static const char ui_shader_surface_mesh_metal_ios_fragment[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct main0_out\n{\n    float4 frag_color [[color(0)]];\n};\n\nstruct main0_in\n{\n    float4 color [[user(locn0)]];\n};\n\nfragment main0_out main0(main0_in in [[stage_in]])\n{\n    main0_out out = {};\n    out.frag_color = in.color;\n    return out;\n}\n\n";
 static const char ui_shader_surface_mesh_metal_ios_vertex[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct surface_mesh_vs_params\n{\n    float4 value[4];\n};\n\nstruct main0_out\n{\n    float4 color [[user(locn0)]];\n    float4 gl_Position [[position]];\n};\n\nstruct main0_in\n{\n    float3 position [[attribute(0)]];\n    float4 color0 [[attribute(1)]];\n};\n\nvertex main0_out main0(main0_in in [[stage_in]], constant surface_mesh_vs_params& _16 [[buffer(0)]])\n{\n    main0_out out = {};\n    out.gl_Position = float4x4(_16.value[0], _16.value[1], _16.value[2], _16.value[3]) * float4(in.position, 1.0);\n    out.color = in.color0;\n    return out;\n}\n\n";
-static const char ui_shader_ui_fill_metal_ios_fragment[] = "#pragma clang diagnostic ignored \"-Wmissing-prototypes\"\n\n#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct main0_out\n{\n    float4 frag_color [[color(0)]];\n};\n\nstruct main0_in\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1), flat]];\n    float4 paint_params [[user(locn2), flat]];\n    float4 clip [[user(locn3), flat]];\n    float2 placed [[user(locn4)]];\n};\n\nstatic inline __attribute__((always_inline))\nfloat rounded_rect_distance(thread const float2& local, thread const float2& half_extent, thread const float& radius)\n{\n    float2 _53 = abs(local) - (half_extent - float2(radius));\n    return (length(fast::max(_53, float2(0.0))) + fast::min(fast::max(_53.x, _53.y), 0.0)) - radius;\n}\n\nstatic inline __attribute__((always_inline))\nfloat clip_coverage(thread const float4& clip, thread const float2& placed)\n{\n    float2 _35 = step(clip.xy, placed) * (float2(1.0) - step(clip.zw, placed));\n    return _35.x * _35.y;\n}\n\nfragment main0_out main0(main0_in in [[stage_in]])\n{\n    main0_out out = {};\n    float coverage;\n    if (in.paint_params.y > 0.0)\n    {\n        float2 param = in.uv;\n        float2 param_1 = in.paint_params.zw;\n        float param_2 = in.paint_params.y;\n        coverage = fast::clamp(0.5 - (rounded_rect_distance(param, param_1, param_2) * in.paint_params.x), 0.0, 1.0);\n    }\n    else\n    {\n        coverage = fast::min(1.0, (1.0 - abs((in.uv.x * 2.0) - 1.0)) * in.paint_params.x) * fast::min(1.0, in.uv.y);\n    }\n    float4 param_3 = in.clip;\n    float2 param_4 = in.placed;\n    out.frag_color = (in.color * coverage) * clip_coverage(param_3, param_4);\n    return out;\n}\n\n";
-static const char ui_shader_ui_fill_metal_ios_vertex[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct ui_quad_vs_params\n{\n    float4 value;\n};\n\nstruct main0_out\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1)]];\n    float4 paint_params [[user(locn2)]];\n    float4 clip [[user(locn3)]];\n    float2 placed [[user(locn4)]];\n    float4 gl_Position [[position]];\n};\n\nstruct main0_in\n{\n    float4 corners01 [[attribute(0)]];\n    float4 corners23 [[attribute(1)]];\n    float4 uv01 [[attribute(2)]];\n    float4 uv23 [[attribute(3)]];\n    float4 color0 [[attribute(4)]];\n    float4 params0 [[attribute(5)]];\n    float4 clip0 [[attribute(6)]];\n};\n\nvertex main0_out main0(main0_in in [[stage_in]], constant ui_quad_vs_params& _123 [[buffer(0)]], uint gl_VertexIndex [[vertex_id]])\n{\n    main0_out out = {};\n    int _15;\n    if (int(gl_VertexIndex) < 3)\n    {\n        _15 = int(gl_VertexIndex);\n    }\n    else\n    {\n        int _22;\n        if (int(gl_VertexIndex) == 3)\n        {\n            _22 = 0;\n        }\n        else\n        {\n            _22 = int(gl_VertexIndex) - 2;\n        }\n        _15 = _22;\n    }\n    bool _37 = _15 == 0;\n    float2 _38;\n    if (_37)\n    {\n        _38 = in.corners01.xy;\n    }\n    else\n    {\n        float2 _50;\n        if (_15 == 1)\n        {\n            _50 = in.corners01.zw;\n        }\n        else\n        {\n            float2 _58;\n            if (_15 == 2)\n            {\n                _58 = in.corners23.xy;\n            }\n            else\n            {\n                _58 = in.corners23.zw;\n            }\n            _50 = _58;\n        }\n        _38 = _50;\n    }\n    out.color = in.color0;\n    float2 _78;\n    if (_37)\n    {\n        _78 = in.uv01.xy;\n    }\n    else\n    {\n        float2 _87;\n        if (_15 == 1)\n        {\n            _87 = in.uv01.zw;\n        }\n        else\n        {\n            float2 _95;\n            if (_15 == 2)\n            {\n                _95 = in.uv23.xy;\n            }\n            else\n            {\n                _95 = in.uv23.zw;\n            }\n            _87 = _95;\n        }\n        _78 = _87;\n    }\n    out.uv = _78;\n    out.paint_params = in.params0;\n    out.clip = floor((in.clip0 * 32767.0) + float4(0.5));\n    out.placed = _38 + _123.value.zw;\n    out.gl_Position = float4(((out.placed.x / _123.value.x) * 2.0) - 1.0, 1.0 - ((out.placed.y / _123.value.y) * 2.0), 0.0, 1.0);\n    return out;\n}\n\n";
-static const char ui_shader_ui_glyph_metal_ios_fragment[] = "#pragma clang diagnostic ignored \"-Wmissing-prototypes\"\n\n#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct main0_out\n{\n    float4 frag_color [[color(0)]];\n};\n\nstruct main0_in\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1), flat]];\n    float4 paint_params [[user(locn2), flat]];\n    float4 clip [[user(locn3), flat]];\n    float2 placed [[user(locn4)]];\n};\n\nstatic inline __attribute__((always_inline))\nfloat clip_coverage(thread const float4& clip, thread const float2& placed)\n{\n    float2 _28 = step(clip.xy, placed) * (float2(1.0) - step(clip.zw, placed));\n    return _28.x * _28.y;\n}\n\nfragment main0_out main0(main0_in in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]])\n{\n    main0_out out = {};\n    float4 _54 = tex.sample(smp, in.uv);\n    float _57 = _54.x;\n    float _58 = fwidth(_57);\n    float _60 = fast::max(_58, 0.001000000047497451305389404296875);\n    float4 paint;\n    if (in.paint_params.z > (-3.5))\n    {\n        float _77;\n        if (in.paint_params.z > (-2.5))\n        {\n            _77 = _57;\n        }\n        else\n        {\n            _77 = smoothstep(0.5 - _60, 0.5 + _60, _57);\n        }\n        float _98 = in.color.w * _77;\n        paint = float4(in.color.xyz * _98, _98);\n    }\n    else\n    {\n        paint = _54 * in.color;\n    }\n    float4 param = in.clip;\n    float2 param_1 = in.placed;\n    out.frag_color = paint * clip_coverage(param, param_1);\n    return out;\n}\n\n";
-static const char ui_shader_ui_glyph_metal_ios_vertex[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct ui_quad_vs_params\n{\n    float4 value;\n};\n\nstruct main0_out\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1)]];\n    float4 paint_params [[user(locn2)]];\n    float4 clip [[user(locn3)]];\n    float2 placed [[user(locn4)]];\n    float4 gl_Position [[position]];\n};\n\nstruct main0_in\n{\n    float4 corners01 [[attribute(0)]];\n    float4 corners23 [[attribute(1)]];\n    float4 uv01 [[attribute(2)]];\n    float4 uv23 [[attribute(3)]];\n    float4 color0 [[attribute(4)]];\n    float4 params0 [[attribute(5)]];\n    float4 clip0 [[attribute(6)]];\n};\n\nvertex main0_out main0(main0_in in [[stage_in]], constant ui_quad_vs_params& _123 [[buffer(0)]], uint gl_VertexIndex [[vertex_id]])\n{\n    main0_out out = {};\n    int _15;\n    if (int(gl_VertexIndex) < 3)\n    {\n        _15 = int(gl_VertexIndex);\n    }\n    else\n    {\n        int _22;\n        if (int(gl_VertexIndex) == 3)\n        {\n            _22 = 0;\n        }\n        else\n        {\n            _22 = int(gl_VertexIndex) - 2;\n        }\n        _15 = _22;\n    }\n    bool _37 = _15 == 0;\n    float2 _38;\n    if (_37)\n    {\n        _38 = in.corners01.xy;\n    }\n    else\n    {\n        float2 _50;\n        if (_15 == 1)\n        {\n            _50 = in.corners01.zw;\n        }\n        else\n        {\n            float2 _58;\n            if (_15 == 2)\n            {\n                _58 = in.corners23.xy;\n            }\n            else\n            {\n                _58 = in.corners23.zw;\n            }\n            _50 = _58;\n        }\n        _38 = _50;\n    }\n    out.color = in.color0;\n    float2 _78;\n    if (_37)\n    {\n        _78 = in.uv01.xy;\n    }\n    else\n    {\n        float2 _87;\n        if (_15 == 1)\n        {\n            _87 = in.uv01.zw;\n        }\n        else\n        {\n            float2 _95;\n            if (_15 == 2)\n            {\n                _95 = in.uv23.xy;\n            }\n            else\n            {\n                _95 = in.uv23.zw;\n            }\n            _87 = _95;\n        }\n        _78 = _87;\n    }\n    out.uv = _78;\n    out.paint_params = in.params0;\n    out.clip = floor((in.clip0 * 32767.0) + float4(0.5));\n    out.placed = _38 + _123.value.zw;\n    out.gl_Position = float4(((out.placed.x / _123.value.x) * 2.0) - 1.0, 1.0 - ((out.placed.y / _123.value.y) * 2.0), 0.0, 1.0);\n    return out;\n}\n\n";
-static const char ui_shader_ui_shadow_metal_ios_fragment[] = "#pragma clang diagnostic ignored \"-Wmissing-prototypes\"\n\n#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct main0_out\n{\n    float4 frag_color [[color(0)]];\n};\n\nstruct main0_in\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1), flat]];\n    float4 params [[user(locn2), flat]];\n    float4 shape [[user(locn3), flat]];\n    float4 radii [[user(locn4), flat]];\n    float4 clip [[user(locn5), flat]];\n    float2 placed [[user(locn6)]];\n};\n\nstatic inline __attribute__((always_inline))\nfloat4 spread_radii(thread const float4& corner_radii, thread const float& spread)\n{\n    if (spread <= 0.0)\n    {\n        return fast::max(corner_radii + float4(spread), float4(0.0));\n    }\n    float4 _214 = (corner_radii / float4(spread)) - float4(1.0);\n    return mix(float4(0.0), mix(corner_radii + (float4(spread) * (float4(1.0) + ((_214 * _214) * _214))), corner_radii + float4(spread), step(float4(spread), corner_radii)), step(float4(9.9999997473787516355514526367188e-05), corner_radii));\n}\n\nstatic inline __attribute__((always_inline))\nfloat rounded_rect_distance(thread const float2& local, thread const float2& half_extent, thread const float& radius)\n{\n    float2 _78 = abs(local) - (half_extent - float2(radius));\n    return (length(fast::max(_78, float2(0.0))) + fast::min(fast::max(_78.x, _78.y), 0.0)) - radius;\n}\n\nstatic inline __attribute__((always_inline))\nfloat2 erf_approx(thread float2& x)\n{\n    float2 _96 = x;\n    float2 _97 = sign(_96);\n    float2 _100 = abs(x);\n    x = float2(1.0) + ((float2(0.2783930003643035888671875) + ((float2(0.23038899898529052734375) + ((_100 * _100) * 0.07810799777507781982421875)) * _100)) * _100);\n    x *= x;\n    return _97 - (_97 / (x * x));\n}\n\nstatic inline __attribute__((always_inline))\nfloat shadow_row(thread const float& x, thread const float& y, thread const float& sigma, thread const float& corner, thread const float2& half_extent)\n{\n    float _155 = fast::min((half_extent.y - corner) - abs(y), 0.0);\n    float _170 = (half_extent.x - corner) + sqrt(fast::max(0.0, (corner * corner) - (_155 * _155)));\n    float2 param = (float2(x) + float2(-_170, _170)) * (0.707106769084930419921875 / sigma);\n    float2 _185 = erf_approx(param);\n    float2 _188 = float2(0.5) + (_185 * 0.5);\n    return _188.y - _188.x;\n}\n\nstatic inline __attribute__((always_inline))\nfloat gaussian(thread const float& x, thread const float& sigma)\n{\n    return exp((-(x * x)) / ((2.0 * sigma) * sigma)) / (2.5066282749176025390625 * sigma);\n}\n\nstatic inline __attribute__((always_inline))\nfloat4 box_shadow(thread float4& shape, thread float4& params, thread float2& uv, thread float4& radii, thread float4& color)\n{\n    float2 _263 = (shape.zw + float2(2.0 * params.w)) * 0.5;\n    float2 _275 = shape.zw * 0.5;\n    float2 _282 = uv - ((shape.xy + float2(params.x, params.y)) + _275);\n    float4 param = radii;\n    float param_1 = params.w;\n    float4 _290 = spread_radii(param, param_1);\n    float _293 = _282.x;\n    float _295;\n    if (_293 < 0.0)\n    {\n        float _301;\n        if (_282.y < 0.0)\n        {\n            _301 = _290.x;\n        }\n        else\n        {\n            _301 = _290.w;\n        }\n        _295 = _301;\n    }\n    else\n    {\n        float _314;\n        if (_282.y < 0.0)\n        {\n            _314 = _290.y;\n        }\n        else\n        {\n            _314 = _290.z;\n        }\n        _295 = _314;\n    }\n    float _329 = _263.y;\n    float _332 = fast::max(0.0, fast::min(_295, fast::min(_263.x, _329)));\n    float alpha;\n    if (params.z <= 9.9999997473787516355514526367188e-05)\n    {\n        float2 param_2 = _282;\n        float2 param_3 = _263;\n        float param_4 = _332;\n        alpha = fast::clamp(0.5 - rounded_rect_distance(param_2, param_3, param_4), 0.0, 1.0);\n    }\n    else\n    {\n        float _353 = _282.y;\n        float _356 = _353 - _329;\n        float _362 = _353 + _329;\n        float _369 = fast::clamp((-3.0) * params.z, _356, _362);\n        float _380 = fast::clamp(3.0 * params.z, _356, _362) - _369;\n        float _382 = _380 * 0.25;\n        float y = _369 + (_380 * 0.125);\n        alpha = 0.0;\n        for (int index = 0; index < 4; index++)\n        {\n            float param_5 = _293;\n            float param_6 = _353 - y;\n            float param_7 = params.z;\n            float param_8 = _332;\n            float2 param_9 = _263;\n            float param_10 = y;\n            float param_11 = params.z;\n            alpha += ((shadow_row(param_5, param_6, param_7, param_8, param_9) * gaussian(param_10, param_11)) * _382);\n            y += _382;\n        }\n    }\n    float2 _441 = uv - (shape.xy + _275);\n    float _446;\n    if (_441.x < 0.0)\n    {\n        float _452;\n        if (_441.y < 0.0)\n        {\n            _452 = radii.x;\n        }\n        else\n        {\n            _452 = radii.w;\n        }\n        _446 = _452;\n    }\n    else\n    {\n        float _465;\n        if (_441.y < 0.0)\n        {\n            _465 = radii.y;\n        }\n        else\n        {\n            _465 = radii.z;\n        }\n        _446 = _465;\n    }\n    float2 param_12 = _441;\n    float2 param_13 = _275;\n    float param_14 = fast::max(0.0, fast::min(_446, fast::min(_275.x, _275.y)));\n    float _492 = alpha;\n    float _493 = _492 * fast::clamp(rounded_rect_distance(param_12, param_13, param_14) + 0.5, 0.0, 1.0);\n    alpha = _493;\n    return float4((color.xyz * color.w) * _493, color.w * _493);\n}\n\nstatic inline __attribute__((always_inline))\nfloat clip_coverage(thread const float4& clip, thread const float2& placed)\n{\n    float2 _60 = step(clip.xy, placed) * (float2(1.0) - step(clip.zw, placed));\n    return _60.x * _60.y;\n}\n\nfragment main0_out main0(main0_in in [[stage_in]])\n{\n    main0_out out = {};\n    float4 param = in.clip;\n    float2 param_1 = in.placed;\n    out.frag_color = box_shadow(in.shape, in.params, in.uv, in.radii, in.color) * clip_coverage(param, param_1);\n    return out;\n}\n\n";
-static const char ui_shader_ui_shadow_metal_ios_vertex[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct ui_quad_vs_params\n{\n    float4 value;\n};\n\nstruct main0_out\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1)]];\n    float4 params [[user(locn2)]];\n    float4 shape [[user(locn3)]];\n    float4 radii [[user(locn4)]];\n    float4 clip [[user(locn5)]];\n    float2 placed [[user(locn6)]];\n    float4 gl_Position [[position]];\n};\n\nstruct main0_in\n{\n    float4 corners01 [[attribute(0)]];\n    float4 corners23 [[attribute(1)]];\n    float4 uv01 [[attribute(2)]];\n    float4 uv23 [[attribute(3)]];\n    float4 color0 [[attribute(4)]];\n    float4 params0 [[attribute(5)]];\n    float4 clip0 [[attribute(6)]];\n    float4 radii0 [[attribute(7)]];\n};\n\nvertex main0_out main0(main0_in in [[stage_in]], constant ui_quad_vs_params& _132 [[buffer(0)]], uint gl_VertexIndex [[vertex_id]])\n{\n    main0_out out = {};\n    int _15;\n    if (int(gl_VertexIndex) < 3)\n    {\n        _15 = int(gl_VertexIndex);\n    }\n    else\n    {\n        int _22;\n        if (int(gl_VertexIndex) == 3)\n        {\n            _22 = 0;\n        }\n        else\n        {\n            _22 = int(gl_VertexIndex) - 2;\n        }\n        _15 = _22;\n    }\n    bool _37 = _15 == 0;\n    float2 _38;\n    if (_37)\n    {\n        _38 = in.corners01.xy;\n    }\n    else\n    {\n        float2 _50;\n        if (_15 == 1)\n        {\n            _50 = in.corners01.zw;\n        }\n        else\n        {\n            float2 _58;\n            if (_15 == 2)\n            {\n                _58 = in.corners23.xy;\n            }\n            else\n            {\n                _58 = in.corners23.zw;\n            }\n            _50 = _58;\n        }\n        _38 = _50;\n    }\n    out.color = in.color0;\n    float _82;\n    if (_37 || (_15 == 3))\n    {\n        _82 = in.uv01.x;\n    }\n    else\n    {\n        _82 = in.uv01.z;\n    }\n    float _98;\n    if (_15 < 2)\n    {\n        _98 = in.uv01.y;\n    }\n    else\n    {\n        _98 = in.uv01.w;\n    }\n    out.uv = float2(_82, _98);\n    out.shape = in.uv23;\n    out.params = in.params0;\n    out.radii = in.radii0;\n    out.clip = floor((in.clip0 * 32767.0) + float4(0.5));\n    out.placed = _38 + _132.value.zw;\n    out.gl_Position = float4(((out.placed.x / _132.value.x) * 2.0) - 1.0, 1.0 - ((out.placed.y / _132.value.y) * 2.0), 0.0, 1.0);\n    return out;\n}\n\n";
+static const char ui_shader_ui_fill_metal_ios_fragment[] = "#pragma clang diagnostic ignored \"-Wmissing-prototypes\"\n\n#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct main0_out\n{\n    float4 frag_color [[color(0)]];\n};\n\nstruct main0_in\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1), flat]];\n    float4 paint_params [[user(locn2), flat]];\n    float4 clip [[user(locn3), flat]];\n    float2 placed [[user(locn4)]];\n};\n\nstatic inline __attribute__((always_inline))\nfloat rounded_rect_distance(thread const float2& local, thread const float2& half_extent, thread const float& radius)\n{\n    float2 _23 = abs(local) - (half_extent - float2(radius));\n    return (length(fast::max(_23, float2(0.0))) + fast::min(fast::max(_23.x, _23.y), 0.0)) - radius;\n}\n\nfragment main0_out main0(main0_in in [[stage_in]])\n{\n    main0_out out = {};\n    float coverage;\n    if (in.paint_params.y > 0.0)\n    {\n        float2 param = in.uv;\n        float2 param_1 = in.paint_params.zw;\n        float param_2 = in.paint_params.y;\n        coverage = fast::clamp(0.5 - (rounded_rect_distance(param, param_1, param_2) * in.paint_params.x), 0.0, 1.0);\n    }\n    else\n    {\n        coverage = fast::min(1.0, (1.0 - abs((in.uv.x * 2.0) - 1.0)) * in.paint_params.x) * fast::min(1.0, in.uv.y);\n    }\n    float2 _109 = step(in.clip.xy, in.placed) * (float2(1.0) - step(in.clip.zw, in.placed));\n    out.frag_color = (in.color * coverage) * (_109.x * _109.y);\n    return out;\n}\n\n";
+static const char ui_shader_ui_fill_metal_ios_vertex[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct ui_paint_vs_params\n{\n    float4 value;\n};\n\nstruct main0_out\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1)]];\n    float4 paint_params [[user(locn2)]];\n    float4 clip [[user(locn3)]];\n    float2 placed [[user(locn4)]];\n    float4 gl_Position [[position]];\n};\n\nstruct main0_in\n{\n    float4 corners01 [[attribute(0)]];\n    float4 corners23 [[attribute(1)]];\n    float4 uv01 [[attribute(2)]];\n    float4 uv23 [[attribute(3)]];\n    float4 color0 [[attribute(4)]];\n    float4 params0 [[attribute(5)]];\n    float4 clip0 [[attribute(6)]];\n};\n\nvertex main0_out main0(main0_in in [[stage_in]], constant ui_paint_vs_params& _123 [[buffer(0)]], uint gl_VertexIndex [[vertex_id]])\n{\n    main0_out out = {};\n    int _15;\n    if (int(gl_VertexIndex) < 3)\n    {\n        _15 = int(gl_VertexIndex);\n    }\n    else\n    {\n        int _22;\n        if (int(gl_VertexIndex) == 3)\n        {\n            _22 = 0;\n        }\n        else\n        {\n            _22 = int(gl_VertexIndex) - 2;\n        }\n        _15 = _22;\n    }\n    bool _37 = _15 == 0;\n    float2 _38;\n    if (_37)\n    {\n        _38 = in.corners01.xy;\n    }\n    else\n    {\n        float2 _50;\n        if (_15 == 1)\n        {\n            _50 = in.corners01.zw;\n        }\n        else\n        {\n            float2 _58;\n            if (_15 == 2)\n            {\n                _58 = in.corners23.xy;\n            }\n            else\n            {\n                _58 = in.corners23.zw;\n            }\n            _50 = _58;\n        }\n        _38 = _50;\n    }\n    float2 _74;\n    if (_37)\n    {\n        _74 = in.uv01.xy;\n    }\n    else\n    {\n        float2 _83;\n        if (_15 == 1)\n        {\n            _83 = in.uv01.zw;\n        }\n        else\n        {\n            float2 _91;\n            if (_15 == 2)\n            {\n                _91 = in.uv23.xy;\n            }\n            else\n            {\n                _91 = in.uv23.zw;\n            }\n            _83 = _91;\n        }\n        _74 = _83;\n    }\n    out.uv = _74;\n    out.color = in.color0;\n    out.paint_params = in.params0;\n    out.clip = floor((in.clip0 * 32767.0) + float4(0.5));\n    out.placed = _38 + _123.value.zw;\n    out.gl_Position = float4(((out.placed.x / _123.value.x) * 2.0) - 1.0, 1.0 - ((out.placed.y / _123.value.y) * 2.0), 0.0, 1.0);\n    return out;\n}\n\n";
+static const char ui_shader_ui_glyph_metal_ios_fragment[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct main0_out\n{\n    float4 frag_color [[color(0)]];\n};\n\nstruct main0_in\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1), flat]];\n    float4 paint_params [[user(locn2), flat]];\n    float4 clip [[user(locn3), flat]];\n    float2 placed [[user(locn4)]];\n};\n\nfragment main0_out main0(main0_in in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]])\n{\n    main0_out out = {};\n    float4 _24 = tex.sample(smp, in.uv);\n    float _30 = _24.x;\n    float _31 = fwidth(_30);\n    float _33 = fast::max(_31, 0.001000000047497451305389404296875);\n    float4 paint;\n    if (in.paint_params.z > (-3.5))\n    {\n        float _50;\n        if (in.paint_params.z > (-2.5))\n        {\n            _50 = _30;\n        }\n        else\n        {\n            _50 = smoothstep(0.5 - _33, 0.5 + _33, _30);\n        }\n        float _71 = in.color.w * _50;\n        paint = float4(in.color.xyz * _71, _71);\n    }\n    else\n    {\n        paint = _24 * in.color;\n    }\n    float2 _102 = step(in.clip.xy, in.placed) * (float2(1.0) - step(in.clip.zw, in.placed));\n    out.frag_color = paint * (_102.x * _102.y);\n    return out;\n}\n\n";
+static const char ui_shader_ui_glyph_metal_ios_vertex[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct ui_paint_vs_params\n{\n    float4 value;\n};\n\nstruct main0_out\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1)]];\n    float4 paint_params [[user(locn2)]];\n    float4 clip [[user(locn3)]];\n    float2 placed [[user(locn4)]];\n    float4 gl_Position [[position]];\n};\n\nstruct main0_in\n{\n    float4 corners01 [[attribute(0)]];\n    float4 corners23 [[attribute(1)]];\n    float4 uv01 [[attribute(2)]];\n    float4 uv23 [[attribute(3)]];\n    float4 color0 [[attribute(4)]];\n    float4 params0 [[attribute(5)]];\n    float4 clip0 [[attribute(6)]];\n};\n\nvertex main0_out main0(main0_in in [[stage_in]], constant ui_paint_vs_params& _123 [[buffer(0)]], uint gl_VertexIndex [[vertex_id]])\n{\n    main0_out out = {};\n    int _15;\n    if (int(gl_VertexIndex) < 3)\n    {\n        _15 = int(gl_VertexIndex);\n    }\n    else\n    {\n        int _22;\n        if (int(gl_VertexIndex) == 3)\n        {\n            _22 = 0;\n        }\n        else\n        {\n            _22 = int(gl_VertexIndex) - 2;\n        }\n        _15 = _22;\n    }\n    bool _37 = _15 == 0;\n    float2 _38;\n    if (_37)\n    {\n        _38 = in.corners01.xy;\n    }\n    else\n    {\n        float2 _50;\n        if (_15 == 1)\n        {\n            _50 = in.corners01.zw;\n        }\n        else\n        {\n            float2 _58;\n            if (_15 == 2)\n            {\n                _58 = in.corners23.xy;\n            }\n            else\n            {\n                _58 = in.corners23.zw;\n            }\n            _50 = _58;\n        }\n        _38 = _50;\n    }\n    float2 _74;\n    if (_37)\n    {\n        _74 = in.uv01.xy;\n    }\n    else\n    {\n        float2 _83;\n        if (_15 == 1)\n        {\n            _83 = in.uv01.zw;\n        }\n        else\n        {\n            float2 _91;\n            if (_15 == 2)\n            {\n                _91 = in.uv23.xy;\n            }\n            else\n            {\n                _91 = in.uv23.zw;\n            }\n            _83 = _91;\n        }\n        _74 = _83;\n    }\n    out.uv = _74;\n    out.color = in.color0;\n    out.paint_params = in.params0;\n    out.clip = floor((in.clip0 * 32767.0) + float4(0.5));\n    out.placed = _38 + _123.value.zw;\n    out.gl_Position = float4(((out.placed.x / _123.value.x) * 2.0) - 1.0, 1.0 - ((out.placed.y / _123.value.y) * 2.0), 0.0, 1.0);\n    return out;\n}\n\n";
+static const char ui_shader_ui_shadow_metal_ios_fragment[] = "#pragma clang diagnostic ignored \"-Wmissing-prototypes\"\n\n#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct main0_out\n{\n    float4 frag_color [[color(0)]];\n};\n\nstruct main0_in\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1), flat]];\n    float4 params [[user(locn2), flat]];\n    float4 shape [[user(locn3), flat]];\n    float4 radii [[user(locn4), flat]];\n    float4 clip [[user(locn5), flat]];\n    float2 placed [[user(locn6)]];\n};\n\nstatic inline __attribute__((always_inline))\nfloat4 spread_radii(thread const float4& corner_radii, thread const float& spread)\n{\n    if (spread <= 0.0)\n    {\n        return fast::max(corner_radii + float4(spread), float4(0.0));\n    }\n    float4 _190 = (corner_radii / float4(spread)) - float4(1.0);\n    return mix(float4(0.0), mix(corner_radii + (float4(spread) * (float4(1.0) + ((_190 * _190) * _190))), corner_radii + float4(spread), step(float4(spread), corner_radii)), step(float4(9.9999997473787516355514526367188e-05), corner_radii));\n}\n\nstatic inline __attribute__((always_inline))\nfloat rounded_rect_distance(thread const float2& local, thread const float2& half_extent, thread const float& radius)\n{\n    float2 _156 = abs(local) - (half_extent - float2(radius));\n    return (length(fast::max(_156, float2(0.0))) + fast::min(fast::max(_156.x, _156.y), 0.0)) - radius;\n}\n\nstatic inline __attribute__((always_inline))\nfloat2 erf_approx(thread float2& x)\n{\n    float2 _44 = x;\n    float2 _45 = sign(_44);\n    float2 _48 = abs(x);\n    x = float2(1.0) + ((float2(0.2783930003643035888671875) + ((float2(0.23038899898529052734375) + ((_48 * _48) * 0.07810799777507781982421875)) * _48)) * _48);\n    x *= x;\n    return _45 - (_45 / (x * x));\n}\n\nstatic inline __attribute__((always_inline))\nfloat shadow_row(thread const float& x, thread const float& y, thread const float& sigma, thread const float& corner, thread const float2& half_extent)\n{\n    float _107 = fast::min((half_extent.y - corner) - abs(y), 0.0);\n    float _123 = (half_extent.x - corner) + sqrt(fast::max(0.0, (corner * corner) - (_107 * _107)));\n    float2 param = (float2(x) + float2(-_123, _123)) * (0.707106769084930419921875 / sigma);\n    float2 _138 = erf_approx(param);\n    float2 _141 = float2(0.5) + (_138 * 0.5);\n    return _141.y - _141.x;\n}\n\nstatic inline __attribute__((always_inline))\nfloat gaussian(thread const float& x, thread const float& sigma)\n{\n    return exp((-(x * x)) / ((2.0 * sigma) * sigma)) / (2.5066282749176025390625 * sigma);\n}\n\nstatic inline __attribute__((always_inline))\nfloat4 box_shadow(thread float4& shape, thread float4& params, thread float2& uv, thread float4& radii, thread float4& color)\n{\n    float2 _239 = (shape.zw + float2(2.0 * params.w)) * 0.5;\n    float2 _251 = shape.zw * 0.5;\n    float2 _258 = uv - ((shape.xy + float2(params.x, params.y)) + _251);\n    float4 param = radii;\n    float param_1 = params.w;\n    float4 _266 = spread_radii(param, param_1);\n    float _269 = _258.x;\n    float _271;\n    if (_269 < 0.0)\n    {\n        float _277;\n        if (_258.y < 0.0)\n        {\n            _277 = _266.x;\n        }\n        else\n        {\n            _277 = _266.w;\n        }\n        _271 = _277;\n    }\n    else\n    {\n        float _290;\n        if (_258.y < 0.0)\n        {\n            _290 = _266.y;\n        }\n        else\n        {\n            _290 = _266.z;\n        }\n        _271 = _290;\n    }\n    float _305 = _239.y;\n    float _308 = fast::max(0.0, fast::min(_271, fast::min(_239.x, _305)));\n    float alpha;\n    if (params.z <= 9.9999997473787516355514526367188e-05)\n    {\n        float2 param_2 = _258;\n        float2 param_3 = _239;\n        float param_4 = _308;\n        alpha = fast::clamp(0.5 - rounded_rect_distance(param_2, param_3, param_4), 0.0, 1.0);\n    }\n    else\n    {\n        float _329 = _258.y;\n        float _332 = _329 - _305;\n        float _338 = _329 + _305;\n        float _345 = fast::clamp((-3.0) * params.z, _332, _338);\n        float _356 = fast::clamp(3.0 * params.z, _332, _338) - _345;\n        float _358 = _356 * 0.25;\n        float y = _345 + (_356 * 0.125);\n        alpha = 0.0;\n        for (int index = 0; index < 4; index++)\n        {\n            float param_5 = _269;\n            float param_6 = _329 - y;\n            float param_7 = params.z;\n            float param_8 = _308;\n            float2 param_9 = _239;\n            float param_10 = y;\n            float param_11 = params.z;\n            alpha += ((shadow_row(param_5, param_6, param_7, param_8, param_9) * gaussian(param_10, param_11)) * _358);\n            y += _358;\n        }\n    }\n    float2 _417 = uv - (shape.xy + _251);\n    float _422;\n    if (_417.x < 0.0)\n    {\n        float _428;\n        if (_417.y < 0.0)\n        {\n            _428 = radii.x;\n        }\n        else\n        {\n            _428 = radii.w;\n        }\n        _422 = _428;\n    }\n    else\n    {\n        float _441;\n        if (_417.y < 0.0)\n        {\n            _441 = radii.y;\n        }\n        else\n        {\n            _441 = radii.z;\n        }\n        _422 = _441;\n    }\n    float2 param_12 = _417;\n    float2 param_13 = _251;\n    float param_14 = fast::max(0.0, fast::min(_422, fast::min(_251.x, _251.y)));\n    float _468 = alpha;\n    float _469 = _468 * fast::clamp(rounded_rect_distance(param_12, param_13, param_14) + 0.5, 0.0, 1.0);\n    alpha = _469;\n    return float4((color.xyz * color.w) * _469, color.w * _469);\n}\n\nfragment main0_out main0(main0_in in [[stage_in]])\n{\n    main0_out out = {};\n    float2 _504 = step(in.clip.xy, in.placed) * (float2(1.0) - step(in.clip.zw, in.placed));\n    out.frag_color = box_shadow(in.shape, in.params, in.uv, in.radii, in.color) * (_504.x * _504.y);\n    return out;\n}\n\n";
+static const char ui_shader_ui_shadow_metal_ios_vertex[] = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\nstruct ui_shadow_vs_params\n{\n    float4 value;\n};\n\nstruct main0_out\n{\n    float2 uv [[user(locn0)]];\n    float4 color [[user(locn1)]];\n    float4 params [[user(locn2)]];\n    float4 shape [[user(locn3)]];\n    float4 radii [[user(locn4)]];\n    float4 clip [[user(locn5)]];\n    float2 placed [[user(locn6)]];\n    float4 gl_Position [[position]];\n};\n\nstruct main0_in\n{\n    float4 corners01 [[attribute(0)]];\n    float4 corners23 [[attribute(1)]];\n    float4 uv01 [[attribute(2)]];\n    float4 uv23 [[attribute(3)]];\n    float4 color0 [[attribute(4)]];\n    float4 params0 [[attribute(5)]];\n    float4 clip0 [[attribute(6)]];\n    float4 radii0 [[attribute(7)]];\n};\n\nvertex main0_out main0(main0_in in [[stage_in]], constant ui_shadow_vs_params& _132 [[buffer(0)]], uint gl_VertexIndex [[vertex_id]])\n{\n    main0_out out = {};\n    int _15;\n    if (int(gl_VertexIndex) < 3)\n    {\n        _15 = int(gl_VertexIndex);\n    }\n    else\n    {\n        int _22;\n        if (int(gl_VertexIndex) == 3)\n        {\n            _22 = 0;\n        }\n        else\n        {\n            _22 = int(gl_VertexIndex) - 2;\n        }\n        _15 = _22;\n    }\n    bool _37 = _15 == 0;\n    float2 _38;\n    if (_37)\n    {\n        _38 = in.corners01.xy;\n    }\n    else\n    {\n        float2 _50;\n        if (_15 == 1)\n        {\n            _50 = in.corners01.zw;\n        }\n        else\n        {\n            float2 _58;\n            if (_15 == 2)\n            {\n                _58 = in.corners23.xy;\n            }\n            else\n            {\n                _58 = in.corners23.zw;\n            }\n            _50 = _58;\n        }\n        _38 = _50;\n    }\n    float _78;\n    if (_37 || (_15 == 3))\n    {\n        _78 = in.uv01.x;\n    }\n    else\n    {\n        _78 = in.uv01.z;\n    }\n    float _94;\n    if (_15 < 2)\n    {\n        _94 = in.uv01.y;\n    }\n    else\n    {\n        _94 = in.uv01.w;\n    }\n    out.uv = float2(_78, _94);\n    out.shape = in.uv23;\n    out.color = in.color0;\n    out.params = in.params0;\n    out.radii = in.radii0;\n    out.clip = floor((in.clip0 * 32767.0) + float4(0.5));\n    out.placed = _38 + _132.value.zw;\n    out.gl_Position = float4(((out.placed.x / _132.value.x) * 2.0) - 1.0, 1.0 - ((out.placed.y / _132.value.y) * 2.0), 0.0, 1.0);\n    return out;\n}\n\n";
+#endif
 static const nkgpu_shader_table_attribute blur_default_attributes[] = {
     {0, "position", "TEXCOORD", 0},
     {1, "uv0", "TEXCOORD", 1},
@@ -40,6 +42,7 @@ static const nkgpu_shader_table_uniform blur_default_glsl300es_uniforms[] = {
 static const nkgpu_shader_table_texture blur_default_glsl300es_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#if !defined(__EMSCRIPTEN__)
 static const nkgpu_shader_table_block blur_default_glsl410_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
     {1, 1, NKGPU_SHADERSTAGE_FRAGMENT, 16},
@@ -72,20 +75,13 @@ static const nkgpu_shader_table_block blur_default_metal_macos_blocks[] = {
 static const nkgpu_shader_table_texture blur_default_metal_macos_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#endif
 static const nkgpu_shader_table_entry blur_default_table[] = {
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL300ES)
     {NKGPU_SHADER_TARGET_GLSL300ES, ui_shader_blur_glsl300es_vertex, ui_shader_blur_glsl300es_fragment, NULL, 0, 0, 0, blur_default_attributes, 2, blur_default_glsl300es_blocks, 2, blur_default_glsl300es_uniforms, 2, blur_default_glsl300es_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL410)
+#if !defined(__EMSCRIPTEN__)
     {NKGPU_SHADER_TARGET_GLSL410, ui_shader_blur_glsl410_vertex, ui_shader_blur_glsl410_fragment, NULL, 0, 0, 0, blur_default_attributes, 2, blur_default_glsl410_blocks, 2, blur_default_glsl410_uniforms, 2, blur_default_glsl410_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_HLSL5)
     {NKGPU_SHADER_TARGET_HLSL5, ui_shader_blur_hlsl5_vertex, ui_shader_blur_hlsl5_fragment, NULL, 0, 0, 0, blur_default_attributes, 2, blur_default_hlsl5_blocks, 2, NULL, 0, blur_default_hlsl5_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_IOS)
     {NKGPU_SHADER_TARGET_METAL_IOS, ui_shader_blur_metal_ios_vertex, ui_shader_blur_metal_ios_fragment, NULL, 0, 0, 0, blur_default_attributes, 2, blur_default_metal_ios_blocks, 2, NULL, 0, blur_default_metal_ios_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_MACOS)
     {NKGPU_SHADER_TARGET_METAL_MACOS, ui_shader_blur_metal_macos_vertex, ui_shader_blur_metal_macos_fragment, NULL, 0, 0, 0, blur_default_attributes, 2, blur_default_metal_macos_blocks, 2, NULL, 0, blur_default_metal_macos_textures, 1, NULL, 0},
 #endif
 };
@@ -104,6 +100,7 @@ static const nkgpu_shader_table_uniform composite_default_glsl300es_uniforms[] =
 static const nkgpu_shader_table_texture composite_default_glsl300es_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#if !defined(__EMSCRIPTEN__)
 static const nkgpu_shader_table_block composite_default_glsl410_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
     {1, 1, NKGPU_SHADERSTAGE_FRAGMENT, 16},
@@ -136,20 +133,13 @@ static const nkgpu_shader_table_block composite_default_metal_macos_blocks[] = {
 static const nkgpu_shader_table_texture composite_default_metal_macos_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#endif
 static const nkgpu_shader_table_entry composite_default_table[] = {
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL300ES)
     {NKGPU_SHADER_TARGET_GLSL300ES, ui_shader_composite_glsl300es_vertex, ui_shader_composite_glsl300es_fragment, NULL, 0, 0, 0, composite_default_attributes, 2, composite_default_glsl300es_blocks, 2, composite_default_glsl300es_uniforms, 2, composite_default_glsl300es_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL410)
+#if !defined(__EMSCRIPTEN__)
     {NKGPU_SHADER_TARGET_GLSL410, ui_shader_composite_glsl410_vertex, ui_shader_composite_glsl410_fragment, NULL, 0, 0, 0, composite_default_attributes, 2, composite_default_glsl410_blocks, 2, composite_default_glsl410_uniforms, 2, composite_default_glsl410_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_HLSL5)
     {NKGPU_SHADER_TARGET_HLSL5, ui_shader_composite_hlsl5_vertex, ui_shader_composite_hlsl5_fragment, NULL, 0, 0, 0, composite_default_attributes, 2, composite_default_hlsl5_blocks, 2, NULL, 0, composite_default_hlsl5_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_IOS)
     {NKGPU_SHADER_TARGET_METAL_IOS, ui_shader_composite_metal_ios_vertex, ui_shader_composite_metal_ios_fragment, NULL, 0, 0, 0, composite_default_attributes, 2, composite_default_metal_ios_blocks, 2, NULL, 0, composite_default_metal_ios_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_MACOS)
     {NKGPU_SHADER_TARGET_METAL_MACOS, ui_shader_composite_metal_macos_vertex, ui_shader_composite_metal_macos_fragment, NULL, 0, 0, 0, composite_default_attributes, 2, composite_default_metal_macos_blocks, 2, NULL, 0, composite_default_metal_macos_textures, 1, NULL, 0},
 #endif
 };
@@ -168,6 +158,7 @@ static const nkgpu_shader_table_uniform drop_shadow_default_glsl300es_uniforms[]
 static const nkgpu_shader_table_texture drop_shadow_default_glsl300es_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#if !defined(__EMSCRIPTEN__)
 static const nkgpu_shader_table_block drop_shadow_default_glsl410_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
     {1, 1, NKGPU_SHADERSTAGE_FRAGMENT, 48},
@@ -200,20 +191,13 @@ static const nkgpu_shader_table_block drop_shadow_default_metal_macos_blocks[] =
 static const nkgpu_shader_table_texture drop_shadow_default_metal_macos_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#endif
 static const nkgpu_shader_table_entry drop_shadow_default_table[] = {
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL300ES)
     {NKGPU_SHADER_TARGET_GLSL300ES, ui_shader_drop_shadow_glsl300es_vertex, ui_shader_drop_shadow_glsl300es_fragment, NULL, 0, 0, 0, drop_shadow_default_attributes, 2, drop_shadow_default_glsl300es_blocks, 2, drop_shadow_default_glsl300es_uniforms, 2, drop_shadow_default_glsl300es_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL410)
+#if !defined(__EMSCRIPTEN__)
     {NKGPU_SHADER_TARGET_GLSL410, ui_shader_drop_shadow_glsl410_vertex, ui_shader_drop_shadow_glsl410_fragment, NULL, 0, 0, 0, drop_shadow_default_attributes, 2, drop_shadow_default_glsl410_blocks, 2, drop_shadow_default_glsl410_uniforms, 2, drop_shadow_default_glsl410_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_HLSL5)
     {NKGPU_SHADER_TARGET_HLSL5, ui_shader_drop_shadow_hlsl5_vertex, ui_shader_drop_shadow_hlsl5_fragment, NULL, 0, 0, 0, drop_shadow_default_attributes, 2, drop_shadow_default_hlsl5_blocks, 2, NULL, 0, drop_shadow_default_hlsl5_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_IOS)
     {NKGPU_SHADER_TARGET_METAL_IOS, ui_shader_drop_shadow_metal_ios_vertex, ui_shader_drop_shadow_metal_ios_fragment, NULL, 0, 0, 0, drop_shadow_default_attributes, 2, drop_shadow_default_metal_ios_blocks, 2, NULL, 0, drop_shadow_default_metal_ios_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_MACOS)
     {NKGPU_SHADER_TARGET_METAL_MACOS, ui_shader_drop_shadow_metal_macos_vertex, ui_shader_drop_shadow_metal_macos_fragment, NULL, 0, 0, 0, drop_shadow_default_attributes, 2, drop_shadow_default_metal_macos_blocks, 2, NULL, 0, drop_shadow_default_metal_macos_textures, 1, NULL, 0},
 #endif
 };
@@ -232,6 +216,7 @@ static const nkgpu_shader_table_uniform effect_default_glsl300es_uniforms[] = {
 static const nkgpu_shader_table_texture effect_default_glsl300es_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#if !defined(__EMSCRIPTEN__)
 static const nkgpu_shader_table_block effect_default_glsl410_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
     {1, 1, NKGPU_SHADERSTAGE_FRAGMENT, 80},
@@ -264,20 +249,13 @@ static const nkgpu_shader_table_block effect_default_metal_macos_blocks[] = {
 static const nkgpu_shader_table_texture effect_default_metal_macos_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#endif
 static const nkgpu_shader_table_entry effect_default_table[] = {
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL300ES)
     {NKGPU_SHADER_TARGET_GLSL300ES, ui_shader_effect_glsl300es_vertex, ui_shader_effect_glsl300es_fragment, NULL, 0, 0, 0, effect_default_attributes, 2, effect_default_glsl300es_blocks, 2, effect_default_glsl300es_uniforms, 2, effect_default_glsl300es_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL410)
+#if !defined(__EMSCRIPTEN__)
     {NKGPU_SHADER_TARGET_GLSL410, ui_shader_effect_glsl410_vertex, ui_shader_effect_glsl410_fragment, NULL, 0, 0, 0, effect_default_attributes, 2, effect_default_glsl410_blocks, 2, effect_default_glsl410_uniforms, 2, effect_default_glsl410_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_HLSL5)
     {NKGPU_SHADER_TARGET_HLSL5, ui_shader_effect_hlsl5_vertex, ui_shader_effect_hlsl5_fragment, NULL, 0, 0, 0, effect_default_attributes, 2, effect_default_hlsl5_blocks, 2, NULL, 0, effect_default_hlsl5_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_IOS)
     {NKGPU_SHADER_TARGET_METAL_IOS, ui_shader_effect_metal_ios_vertex, ui_shader_effect_metal_ios_fragment, NULL, 0, 0, 0, effect_default_attributes, 2, effect_default_metal_ios_blocks, 2, NULL, 0, effect_default_metal_ios_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_MACOS)
     {NKGPU_SHADER_TARGET_METAL_MACOS, ui_shader_effect_metal_macos_vertex, ui_shader_effect_metal_macos_fragment, NULL, 0, 0, 0, effect_default_attributes, 2, effect_default_metal_macos_blocks, 2, NULL, 0, effect_default_metal_macos_textures, 1, NULL, 0},
 #endif
 };
@@ -297,6 +275,7 @@ static const nkgpu_shader_table_texture mask_default_glsl300es_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
     {1, 1, 1, 1, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "mask_tex_mask_smp"},
 };
+#if !defined(__EMSCRIPTEN__)
 static const nkgpu_shader_table_block mask_default_glsl410_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
     {1, 1, NKGPU_SHADERSTAGE_FRAGMENT, 48},
@@ -333,20 +312,13 @@ static const nkgpu_shader_table_texture mask_default_metal_macos_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
     {1, 1, 1, 1, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "mask_tex_mask_smp"},
 };
+#endif
 static const nkgpu_shader_table_entry mask_default_table[] = {
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL300ES)
     {NKGPU_SHADER_TARGET_GLSL300ES, ui_shader_mask_glsl300es_vertex, ui_shader_mask_glsl300es_fragment, NULL, 0, 0, 0, mask_default_attributes, 2, mask_default_glsl300es_blocks, 2, mask_default_glsl300es_uniforms, 2, mask_default_glsl300es_textures, 2, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL410)
+#if !defined(__EMSCRIPTEN__)
     {NKGPU_SHADER_TARGET_GLSL410, ui_shader_mask_glsl410_vertex, ui_shader_mask_glsl410_fragment, NULL, 0, 0, 0, mask_default_attributes, 2, mask_default_glsl410_blocks, 2, mask_default_glsl410_uniforms, 2, mask_default_glsl410_textures, 2, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_HLSL5)
     {NKGPU_SHADER_TARGET_HLSL5, ui_shader_mask_hlsl5_vertex, ui_shader_mask_hlsl5_fragment, NULL, 0, 0, 0, mask_default_attributes, 2, mask_default_hlsl5_blocks, 2, NULL, 0, mask_default_hlsl5_textures, 2, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_IOS)
     {NKGPU_SHADER_TARGET_METAL_IOS, ui_shader_mask_metal_ios_vertex, ui_shader_mask_metal_ios_fragment, NULL, 0, 0, 0, mask_default_attributes, 2, mask_default_metal_ios_blocks, 2, NULL, 0, mask_default_metal_ios_textures, 2, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_MACOS)
     {NKGPU_SHADER_TARGET_METAL_MACOS, ui_shader_mask_metal_macos_vertex, ui_shader_mask_metal_macos_fragment, NULL, 0, 0, 0, mask_default_attributes, 2, mask_default_metal_macos_blocks, 2, NULL, 0, mask_default_metal_macos_textures, 2, NULL, 0},
 #endif
 };
@@ -365,6 +337,7 @@ static const nkgpu_shader_table_uniform path_default_glsl300es_uniforms[] = {
 static const nkgpu_shader_table_texture path_default_glsl300es_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#if !defined(__EMSCRIPTEN__)
 static const nkgpu_shader_table_block path_default_glsl410_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
     {1, 1, NKGPU_SHADERSTAGE_FRAGMENT, 384},
@@ -397,20 +370,13 @@ static const nkgpu_shader_table_block path_default_metal_macos_blocks[] = {
 static const nkgpu_shader_table_texture path_default_metal_macos_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#endif
 static const nkgpu_shader_table_entry path_default_table[] = {
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL300ES)
     {NKGPU_SHADER_TARGET_GLSL300ES, ui_shader_path_glsl300es_vertex, ui_shader_path_glsl300es_fragment, NULL, 0, 0, 0, path_default_attributes, 2, path_default_glsl300es_blocks, 2, path_default_glsl300es_uniforms, 2, path_default_glsl300es_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL410)
+#if !defined(__EMSCRIPTEN__)
     {NKGPU_SHADER_TARGET_GLSL410, ui_shader_path_glsl410_vertex, ui_shader_path_glsl410_fragment, NULL, 0, 0, 0, path_default_attributes, 2, path_default_glsl410_blocks, 2, path_default_glsl410_uniforms, 2, path_default_glsl410_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_HLSL5)
     {NKGPU_SHADER_TARGET_HLSL5, ui_shader_path_hlsl5_vertex, ui_shader_path_hlsl5_fragment, NULL, 0, 0, 0, path_default_attributes, 2, path_default_hlsl5_blocks, 2, NULL, 0, path_default_hlsl5_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_IOS)
     {NKGPU_SHADER_TARGET_METAL_IOS, ui_shader_path_metal_ios_vertex, ui_shader_path_metal_ios_fragment, NULL, 0, 0, 0, path_default_attributes, 2, path_default_metal_ios_blocks, 2, NULL, 0, path_default_metal_ios_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_MACOS)
     {NKGPU_SHADER_TARGET_METAL_MACOS, ui_shader_path_metal_macos_vertex, ui_shader_path_metal_macos_fragment, NULL, 0, 0, 0, path_default_attributes, 2, path_default_metal_macos_blocks, 2, NULL, 0, path_default_metal_macos_textures, 1, NULL, 0},
 #endif
 };
@@ -425,6 +391,7 @@ static const nkgpu_shader_table_uniform solid_default_glsl300es_uniforms[] = {
     {0, 0, "solid_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
     {1, 0, "solid_fs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
 };
+#if !defined(__EMSCRIPTEN__)
 static const nkgpu_shader_table_block solid_default_glsl410_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
     {1, 1, NKGPU_SHADERSTAGE_FRAGMENT, 16},
@@ -445,20 +412,13 @@ static const nkgpu_shader_table_block solid_default_metal_macos_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
     {1, 1, NKGPU_SHADERSTAGE_FRAGMENT, 16},
 };
+#endif
 static const nkgpu_shader_table_entry solid_default_table[] = {
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL300ES)
     {NKGPU_SHADER_TARGET_GLSL300ES, ui_shader_solid_glsl300es_vertex, ui_shader_solid_glsl300es_fragment, NULL, 0, 0, 0, solid_default_attributes, 1, solid_default_glsl300es_blocks, 2, solid_default_glsl300es_uniforms, 2, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL410)
+#if !defined(__EMSCRIPTEN__)
     {NKGPU_SHADER_TARGET_GLSL410, ui_shader_solid_glsl410_vertex, ui_shader_solid_glsl410_fragment, NULL, 0, 0, 0, solid_default_attributes, 1, solid_default_glsl410_blocks, 2, solid_default_glsl410_uniforms, 2, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_HLSL5)
     {NKGPU_SHADER_TARGET_HLSL5, ui_shader_solid_hlsl5_vertex, ui_shader_solid_hlsl5_fragment, NULL, 0, 0, 0, solid_default_attributes, 1, solid_default_hlsl5_blocks, 2, NULL, 0, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_IOS)
     {NKGPU_SHADER_TARGET_METAL_IOS, ui_shader_solid_metal_ios_vertex, ui_shader_solid_metal_ios_fragment, NULL, 0, 0, 0, solid_default_attributes, 1, solid_default_metal_ios_blocks, 2, NULL, 0, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_MACOS)
     {NKGPU_SHADER_TARGET_METAL_MACOS, ui_shader_solid_metal_macos_vertex, ui_shader_solid_metal_macos_fragment, NULL, 0, 0, 0, solid_default_attributes, 1, solid_default_metal_macos_blocks, 2, NULL, 0, NULL, 0, NULL, 0},
 #endif
 };
@@ -472,6 +432,7 @@ static const nkgpu_shader_table_block surface_mesh_default_glsl300es_blocks[] = 
 static const nkgpu_shader_table_uniform surface_mesh_default_glsl300es_uniforms[] = {
     {0, 0, "surface_mesh_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 4},
 };
+#if !defined(__EMSCRIPTEN__)
 static const nkgpu_shader_table_block surface_mesh_default_glsl410_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 64},
 };
@@ -487,20 +448,13 @@ static const nkgpu_shader_table_block surface_mesh_default_metal_ios_blocks[] = 
 static const nkgpu_shader_table_block surface_mesh_default_metal_macos_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 64},
 };
+#endif
 static const nkgpu_shader_table_entry surface_mesh_default_table[] = {
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL300ES)
     {NKGPU_SHADER_TARGET_GLSL300ES, ui_shader_surface_mesh_glsl300es_vertex, ui_shader_surface_mesh_glsl300es_fragment, NULL, 0, 0, 0, surface_mesh_default_attributes, 2, surface_mesh_default_glsl300es_blocks, 1, surface_mesh_default_glsl300es_uniforms, 1, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL410)
+#if !defined(__EMSCRIPTEN__)
     {NKGPU_SHADER_TARGET_GLSL410, ui_shader_surface_mesh_glsl410_vertex, ui_shader_surface_mesh_glsl410_fragment, NULL, 0, 0, 0, surface_mesh_default_attributes, 2, surface_mesh_default_glsl410_blocks, 1, surface_mesh_default_glsl410_uniforms, 1, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_HLSL5)
     {NKGPU_SHADER_TARGET_HLSL5, ui_shader_surface_mesh_hlsl5_vertex, ui_shader_surface_mesh_hlsl5_fragment, NULL, 0, 0, 0, surface_mesh_default_attributes, 2, surface_mesh_default_hlsl5_blocks, 1, NULL, 0, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_IOS)
     {NKGPU_SHADER_TARGET_METAL_IOS, ui_shader_surface_mesh_metal_ios_vertex, ui_shader_surface_mesh_metal_ios_fragment, NULL, 0, 0, 0, surface_mesh_default_attributes, 2, surface_mesh_default_metal_ios_blocks, 1, NULL, 0, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_MACOS)
     {NKGPU_SHADER_TARGET_METAL_MACOS, ui_shader_surface_mesh_metal_macos_vertex, ui_shader_surface_mesh_metal_macos_fragment, NULL, 0, 0, 0, surface_mesh_default_attributes, 2, surface_mesh_default_metal_macos_blocks, 1, NULL, 0, NULL, 0, NULL, 0},
 #endif
 };
@@ -517,13 +471,14 @@ static const nkgpu_shader_table_block ui_fill_default_glsl300es_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
 };
 static const nkgpu_shader_table_uniform ui_fill_default_glsl300es_uniforms[] = {
-    {0, 0, "ui_quad_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
+    {0, 0, "ui_paint_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
 };
+#if !defined(__EMSCRIPTEN__)
 static const nkgpu_shader_table_block ui_fill_default_glsl410_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
 };
 static const nkgpu_shader_table_uniform ui_fill_default_glsl410_uniforms[] = {
-    {0, 0, "ui_quad_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
+    {0, 0, "ui_paint_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
 };
 static const nkgpu_shader_table_block ui_fill_default_hlsl5_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
@@ -534,20 +489,13 @@ static const nkgpu_shader_table_block ui_fill_default_metal_ios_blocks[] = {
 static const nkgpu_shader_table_block ui_fill_default_metal_macos_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
 };
+#endif
 static const nkgpu_shader_table_entry ui_fill_default_table[] = {
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL300ES)
     {NKGPU_SHADER_TARGET_GLSL300ES, ui_shader_ui_fill_glsl300es_vertex, ui_shader_ui_fill_glsl300es_fragment, NULL, 0, 0, 0, ui_fill_default_attributes, 7, ui_fill_default_glsl300es_blocks, 1, ui_fill_default_glsl300es_uniforms, 1, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL410)
+#if !defined(__EMSCRIPTEN__)
     {NKGPU_SHADER_TARGET_GLSL410, ui_shader_ui_fill_glsl410_vertex, ui_shader_ui_fill_glsl410_fragment, NULL, 0, 0, 0, ui_fill_default_attributes, 7, ui_fill_default_glsl410_blocks, 1, ui_fill_default_glsl410_uniforms, 1, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_HLSL5)
     {NKGPU_SHADER_TARGET_HLSL5, ui_shader_ui_fill_hlsl5_vertex, ui_shader_ui_fill_hlsl5_fragment, NULL, 0, 0, 0, ui_fill_default_attributes, 7, ui_fill_default_hlsl5_blocks, 1, NULL, 0, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_IOS)
     {NKGPU_SHADER_TARGET_METAL_IOS, ui_shader_ui_fill_metal_ios_vertex, ui_shader_ui_fill_metal_ios_fragment, NULL, 0, 0, 0, ui_fill_default_attributes, 7, ui_fill_default_metal_ios_blocks, 1, NULL, 0, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_MACOS)
     {NKGPU_SHADER_TARGET_METAL_MACOS, ui_shader_ui_fill_metal_macos_vertex, ui_shader_ui_fill_metal_macos_fragment, NULL, 0, 0, 0, ui_fill_default_attributes, 7, ui_fill_default_metal_macos_blocks, 1, NULL, 0, NULL, 0, NULL, 0},
 #endif
 };
@@ -564,16 +512,17 @@ static const nkgpu_shader_table_block ui_glyph_default_glsl300es_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
 };
 static const nkgpu_shader_table_uniform ui_glyph_default_glsl300es_uniforms[] = {
-    {0, 0, "ui_quad_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
+    {0, 0, "ui_paint_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
 };
 static const nkgpu_shader_table_texture ui_glyph_default_glsl300es_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#if !defined(__EMSCRIPTEN__)
 static const nkgpu_shader_table_block ui_glyph_default_glsl410_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
 };
 static const nkgpu_shader_table_uniform ui_glyph_default_glsl410_uniforms[] = {
-    {0, 0, "ui_quad_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
+    {0, 0, "ui_paint_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
 };
 static const nkgpu_shader_table_texture ui_glyph_default_glsl410_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
@@ -596,20 +545,13 @@ static const nkgpu_shader_table_block ui_glyph_default_metal_macos_blocks[] = {
 static const nkgpu_shader_table_texture ui_glyph_default_metal_macos_textures[] = {
     {0, 0, 0, 0, NKGPU_SHADERSTAGE_FRAGMENT, NKGPU_IMAGETYPE_2D, "tex_smp"},
 };
+#endif
 static const nkgpu_shader_table_entry ui_glyph_default_table[] = {
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL300ES)
     {NKGPU_SHADER_TARGET_GLSL300ES, ui_shader_ui_glyph_glsl300es_vertex, ui_shader_ui_glyph_glsl300es_fragment, NULL, 0, 0, 0, ui_glyph_default_attributes, 7, ui_glyph_default_glsl300es_blocks, 1, ui_glyph_default_glsl300es_uniforms, 1, ui_glyph_default_glsl300es_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL410)
+#if !defined(__EMSCRIPTEN__)
     {NKGPU_SHADER_TARGET_GLSL410, ui_shader_ui_glyph_glsl410_vertex, ui_shader_ui_glyph_glsl410_fragment, NULL, 0, 0, 0, ui_glyph_default_attributes, 7, ui_glyph_default_glsl410_blocks, 1, ui_glyph_default_glsl410_uniforms, 1, ui_glyph_default_glsl410_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_HLSL5)
     {NKGPU_SHADER_TARGET_HLSL5, ui_shader_ui_glyph_hlsl5_vertex, ui_shader_ui_glyph_hlsl5_fragment, NULL, 0, 0, 0, ui_glyph_default_attributes, 7, ui_glyph_default_hlsl5_blocks, 1, NULL, 0, ui_glyph_default_hlsl5_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_IOS)
     {NKGPU_SHADER_TARGET_METAL_IOS, ui_shader_ui_glyph_metal_ios_vertex, ui_shader_ui_glyph_metal_ios_fragment, NULL, 0, 0, 0, ui_glyph_default_attributes, 7, ui_glyph_default_metal_ios_blocks, 1, NULL, 0, ui_glyph_default_metal_ios_textures, 1, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_MACOS)
     {NKGPU_SHADER_TARGET_METAL_MACOS, ui_shader_ui_glyph_metal_macos_vertex, ui_shader_ui_glyph_metal_macos_fragment, NULL, 0, 0, 0, ui_glyph_default_attributes, 7, ui_glyph_default_metal_macos_blocks, 1, NULL, 0, ui_glyph_default_metal_macos_textures, 1, NULL, 0},
 #endif
 };
@@ -627,13 +569,14 @@ static const nkgpu_shader_table_block ui_shadow_default_glsl300es_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
 };
 static const nkgpu_shader_table_uniform ui_shadow_default_glsl300es_uniforms[] = {
-    {0, 0, "ui_quad_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
+    {0, 0, "ui_shadow_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
 };
+#if !defined(__EMSCRIPTEN__)
 static const nkgpu_shader_table_block ui_shadow_default_glsl410_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
 };
 static const nkgpu_shader_table_uniform ui_shadow_default_glsl410_uniforms[] = {
-    {0, 0, "ui_quad_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
+    {0, 0, "ui_shadow_vs_params", NKGPU_UNIFORMTYPE_FLOAT4, 1},
 };
 static const nkgpu_shader_table_block ui_shadow_default_hlsl5_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
@@ -644,20 +587,13 @@ static const nkgpu_shader_table_block ui_shadow_default_metal_ios_blocks[] = {
 static const nkgpu_shader_table_block ui_shadow_default_metal_macos_blocks[] = {
     {0, 0, NKGPU_SHADERSTAGE_VERTEX, 16},
 };
+#endif
 static const nkgpu_shader_table_entry ui_shadow_default_table[] = {
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL300ES)
     {NKGPU_SHADER_TARGET_GLSL300ES, ui_shader_ui_shadow_glsl300es_vertex, ui_shader_ui_shadow_glsl300es_fragment, NULL, 0, 0, 0, ui_shadow_default_attributes, 8, ui_shadow_default_glsl300es_blocks, 1, ui_shadow_default_glsl300es_uniforms, 1, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_GLSL410)
+#if !defined(__EMSCRIPTEN__)
     {NKGPU_SHADER_TARGET_GLSL410, ui_shader_ui_shadow_glsl410_vertex, ui_shader_ui_shadow_glsl410_fragment, NULL, 0, 0, 0, ui_shadow_default_attributes, 8, ui_shadow_default_glsl410_blocks, 1, ui_shadow_default_glsl410_uniforms, 1, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_HLSL5)
     {NKGPU_SHADER_TARGET_HLSL5, ui_shader_ui_shadow_hlsl5_vertex, ui_shader_ui_shadow_hlsl5_fragment, NULL, 0, 0, 0, ui_shadow_default_attributes, 8, ui_shadow_default_hlsl5_blocks, 1, NULL, 0, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_IOS)
     {NKGPU_SHADER_TARGET_METAL_IOS, ui_shader_ui_shadow_metal_ios_vertex, ui_shader_ui_shadow_metal_ios_fragment, NULL, 0, 0, 0, ui_shadow_default_attributes, 8, ui_shadow_default_metal_ios_blocks, 1, NULL, 0, NULL, 0, NULL, 0},
-#endif
-#if !defined(NKGPU_FILTER_SHADER_TARGETS) || defined(NKGPU_INCLUDE_METAL_MACOS)
     {NKGPU_SHADER_TARGET_METAL_MACOS, ui_shader_ui_shadow_metal_macos_vertex, ui_shader_ui_shadow_metal_macos_fragment, NULL, 0, 0, 0, ui_shadow_default_attributes, 8, ui_shadow_default_metal_macos_blocks, 1, NULL, 0, NULL, 0, NULL, 0},
 #endif
 };

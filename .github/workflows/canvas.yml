@@ -30,7 +30,7 @@ jobs:
           nativekit_canvas_nanovg_path_test nativekit_canvas_text_engine_test
           nativekit_canvas_system_fonts_test nativekit_canvas_compositor_test
           nativekit_canvas_frame_resources_test nativekit_canvas_path_cache_retention_test
-          nativekit_canvas_public_renderer_smoke_test nativekit_canvas_stress
+          nativekit_canvas_public_renderer_smoke_test
           nativekit_canvas_c_api
       - name: Run Canvas tests
         run: >-

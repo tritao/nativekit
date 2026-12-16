@@ -3919,7 +3919,7 @@
                 "gl_uniforms": [
                   {
                     "array_count": 1,
-                    "name": "ui_quad_vs_params",
+                    "name": "ui_paint_vs_params",
                     "type": "vec4"
                   }
                 ],
@@ -3931,7 +3931,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_paint_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -4025,7 +4025,7 @@
                 "gl_uniforms": [
                   {
                     "array_count": 1,
-                    "name": "ui_quad_vs_params",
+                    "name": "ui_paint_vs_params",
                     "type": "vec4"
                   }
                 ],
@@ -4037,7 +4037,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_paint_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -4137,7 +4137,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_paint_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -4237,7 +4237,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_paint_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -4337,7 +4337,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_paint_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -4465,7 +4465,7 @@
                 "gl_uniforms": [
                   {
                     "array_count": 1,
-                    "name": "ui_quad_vs_params",
+                    "name": "ui_paint_vs_params",
                     "type": "vec4"
                   }
                 ],
@@ -4477,7 +4477,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_paint_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -4595,7 +4595,7 @@
                 "gl_uniforms": [
                   {
                     "array_count": 1,
-                    "name": "ui_quad_vs_params",
+                    "name": "ui_paint_vs_params",
                     "type": "vec4"
                   }
                 ],
@@ -4607,7 +4607,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_paint_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -4731,7 +4731,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_paint_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -4855,7 +4855,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_paint_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -4979,7 +4979,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_paint_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -5092,7 +5092,7 @@
                 "gl_uniforms": [
                   {
                     "array_count": 1,
-                    "name": "ui_quad_vs_params",
+                    "name": "ui_shadow_vs_params",
                     "type": "vec4"
                   }
                 ],
@@ -5104,7 +5104,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_shadow_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -5207,7 +5207,7 @@
                 "gl_uniforms": [
                   {
                     "array_count": 1,
-                    "name": "ui_quad_vs_params",
+                    "name": "ui_shadow_vs_params",
                     "type": "vec4"
                   }
                 ],
@@ -5219,7 +5219,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_shadow_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -5328,7 +5328,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_shadow_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -5437,7 +5437,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_shadow_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
@@ -5546,7 +5546,7 @@
                     "type": "vec4"
                   }
                 ],
-                "name": "ui_quad_vs_params",
+                "name": "ui_shadow_vs_params",
                 "size": 16,
                 "slot": 0,
                 "stage": "vertex"
