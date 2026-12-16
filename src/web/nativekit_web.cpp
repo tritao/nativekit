@@ -663,6 +663,32 @@ void publish_web_accessibility(WebSurfaceResource &surface,
                                const WebAccessibilityTree::Change *change,
                                std::initializer_list<nk_accessibility_node_id> also);
 
+} // namespace
+
+namespace nk::web_hooks {
+using PublishWebAccessibilityFn = void (*)(void *, const void *,
+                                           std::initializer_list<nk_accessibility_node_id>);
+using ClearWebAccessibilityFn = void (*)(nk_handle);
+using SetWebAccessibilityVisibleFn = void (*)(nk_handle, bool);
+PublishWebAccessibilityFn accessibility_publish = nullptr;
+ClearWebAccessibilityFn accessibility_clear = nullptr;
+SetWebAccessibilityVisibleFn accessibility_visible = nullptr;
+void (*sensor_shutdown)() noexcept = nullptr;
+void (*haptics_shutdown)() noexcept = nullptr;
+} // namespace nk::web_hooks
+
+namespace {
+
+void publish_web_accessibility(WebSurfaceResource &surface,
+                               const WebAccessibilityTree::Change *change,
+                               std::initializer_list<nk_accessibility_node_id> also);
+
+void publish_web_accessibility_thunk(void *surface, const void *change,
+                                     std::initializer_list<nk_accessibility_node_id> also) {
+    publish_web_accessibility(*static_cast<WebSurfaceResource *>(surface),
+                              static_cast<const WebAccessibilityTree::Change *>(change), also);
+}
+
 /*
  * Sends the JavaScript host what changed: the nodes `change` added or set, the nodes in `also`
  * (whose rendering depends on more than their own record, as focus), the ids it removed and the
@@ -672,6 +698,9 @@ void publish_web_accessibility(WebSurfaceResource &surface,
 void publish_web_accessibility(WebSurfaceResource &surface,
                                const WebAccessibilityTree::Change *change,
                                std::initializer_list<nk_accessibility_node_id> also) {
+    nk::web_hooks::accessibility_publish = &publish_web_accessibility_thunk;
+    nk::web_hooks::accessibility_clear = &nk::web::clear_accessibility_tree;
+    nk::web_hooks::accessibility_visible = &nk::web::set_accessibility_visible;
     const auto &tree = surface.accessibility;
     if (tree.nodes.empty()) {
         if (surface.accessibility_shown)
@@ -767,7 +796,8 @@ nk_result emit_web_accessibility_action(
         const auto result = nk::core::push_event(std::move(event));
         if (result == NK_OK && (action == NK_ACCESSIBILITY_ACTION_FOCUS ||
                                 action == NK_ACCESSIBILITY_ACTION_CLEAR_FOCUS))
-            publish_web_accessibility(surface, nullptr, {previous_focus, node});
+            if (nk::web_hooks::accessibility_publish)
+                nk::web_hooks::accessibility_publish(&surface, nullptr, {previous_focus, node});
         return result;
     });
 }
@@ -1028,7 +1058,8 @@ void apply_canvas_size(WebWindowResource &window, const nk::web::CanvasSize &siz
             queue_surface_resize(*surface);
             // Canvas size is polled on input and frame submission. Only a resize changes
             // the projection here. Visibility, focus and tree edits publish separately.
-            publish_web_accessibility(*surface, nullptr, {});
+            if (nk::web_hooks::accessibility_publish)
+                nk::web_hooks::accessibility_publish(surface.get(), nullptr, {});
         }
     }
 }
@@ -1853,6 +1884,7 @@ nk_result list(std::vector<SensorBackendDescriptor> &out) noexcept {
 }
 
 nk_result start(nk_sensor sensor, nk_sensor_type type, const nk_sensor_options &options) noexcept {
+    nk::web_hooks::sensor_shutdown = &shutdown;
     return nk::web::start_sensor(sensor, type, options.sample_interval_ns,
                                  options.maximum_batch_latency_ns)
                ? NK_OK
@@ -1887,6 +1919,7 @@ void register_callbacks(SensorPublishFn publish,
 namespace nk::core::haptics_backend {
 
 nk_result vibrate(const nk_haptic_vibration &options) noexcept {
+    nk::web_hooks::haptics_shutdown = []() noexcept { (void)stop_vibration(); };
     return nk::web::vibrate(options.period_ms, options.duration_ms, options.intensity)
                ? NK_OK
                : NK_ERROR_UNSUPPORTED;
@@ -1932,8 +1965,10 @@ void pump_events() noexcept {
 }
 
 void shutdown() noexcept {
-    nk::core::sensor_backend::shutdown();
-    (void)nk::core::haptics_backend::stop_vibration();
+    if (nk::web_hooks::sensor_shutdown)
+        nk::web_hooks::sensor_shutdown();
+    if (nk::web_hooks::haptics_shutdown)
+        nk::web_hooks::haptics_shutdown();
     shutdown_web();
 }
 
@@ -2735,8 +2770,9 @@ nk_result NK_CALL nk_window_show(nk_handle handle, nk_bool visible) {
         update_canvas_visibility(*window);
     for (const auto surface_handle : window->surfaces) {
         if (auto surface = get_surface(surface_handle))
-            nk::web::set_accessibility_visible(surface->handle,
-                                               window->visible && surface->visible);
+            if (nk::web_hooks::accessibility_visible)
+                nk::web_hooks::accessibility_visible(surface->handle,
+                                                     window->visible && surface->visible);
     }
     queue_window_state(*window);
     return NK_OK;
@@ -2952,7 +2988,8 @@ nk_result NK_CALL nk_surface_create(nk_handle window_handle, const nk_surface_op
             surface->framebuffer_height = window->framebuffer_height;
             surface->visible = (options->flags & NK_SURFACE_HIDDEN) == 0;
             update_canvas_visibility(*window);
-            publish_web_accessibility(*surface, nullptr, {});
+            if (nk::web_hooks::accessibility_publish)
+                nk::web_hooks::accessibility_publish(surface.get(), nullptr, {});
             nk::core::QueuedEvent event;
             event.kind = NK_EVENT_SURFACE_READY;
             event.source = handle;
@@ -2984,7 +3021,8 @@ nk_result NK_CALL nk_surface_destroy(nk_handle handle) {
         nk::web::stop_frame_loop(frame_loop, frame_user_data);
     surface->frame_callback = nullptr;
     surface->frame_user_data = nullptr;
-    nk::web::clear_accessibility_tree(surface->handle);
+    if (nk::web_hooks::accessibility_clear && surface->accessibility_shown)
+        nk::web_hooks::accessibility_clear(surface->handle);
     auto window = get_window(surface->parent);
     remove_surface_from_window(*surface);
     if (window)
@@ -3004,7 +3042,8 @@ nk_result NK_CALL nk_surface_show(nk_handle handle, nk_bool visible) {
     auto window = get_window(surface->parent);
     if (window) {
         update_canvas_visibility(*window);
-        nk::web::set_accessibility_visible(surface->handle, surface->visible && window->visible);
+        if (nk::web_hooks::accessibility_visible)
+            nk::web_hooks::accessibility_visible(surface->handle, surface->visible && window->visible);
     }
     return NK_OK;
 }
