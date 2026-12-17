@@ -69,9 +69,10 @@ class RenderPlanBytes {
         write(uint64_t{v.commands.size()});
         for (const auto &command : v.commands) {
             write(command);
+            // A box shadow or rect border is drawn from its descriptor, written with the command: it has no prepared data.
             if (command.kind == RenderCommandKind::GlyphBatch)
                 write(*static_cast<const PreparedGlyphs *>(command.prepared));
-            else
+            else if (command.kind == RenderCommandKind::Path || command.kind == RenderCommandKind::StrokePath)
                 write(static_cast<const PreparedPath *>(command.prepared)->data());
         }
     }
