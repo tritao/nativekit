@@ -39,11 +39,13 @@ NKC_API nk_result NK_CALL nk_credentials_set(const char *service NK_UTF8,
  * the required size; this returns NK_ERROR_BUFFER_TOO_SMALL when the item exists.
  * A short buffer is never partially written. `*inout_size` is always set
  * to zero on a missing item and to the required size when the item exists.
+ * Bindings read into a 2048-byte buffer first, so a secret that fits takes one
+ * call: on macOS each call may ask the user.
  */
-NKC_API nk_result NK_CALL nk_credentials_get(const char *service NK_UTF8,
-                                             const char *account NK_UTF8,
-                                             uint8_t *NK_NULLABLE secret NK_OUT_BUFFER(inout_size),
-                                             uint32_t *inout_size NK_INOUT);
+NKC_API nk_result NK_CALL nk_credentials_get(
+    const char *service NK_UTF8, const char *account NK_UTF8,
+    uint8_t *NK_NULLABLE secret NK_OUT_BUFFER(inout_size) NK_INITIAL_CAPACITY(2048),
+    uint32_t *inout_size NK_INOUT);
 
 /**
  * Retrieve a secret like nk_credentials_get, but never show the user anything:
@@ -57,7 +59,8 @@ NKC_API nk_result NK_CALL nk_credentials_get(const char *service NK_UTF8,
  */
 NKC_API nk_result NK_CALL nk_credentials_get_without_ui(
     const char *service NK_UTF8, const char *account NK_UTF8,
-    uint8_t *NK_NULLABLE secret NK_OUT_BUFFER(inout_size), uint32_t *inout_size NK_INOUT);
+    uint8_t *NK_NULLABLE secret NK_OUT_BUFFER(inout_size) NK_INITIAL_CAPACITY(2048),
+    uint32_t *inout_size NK_INOUT);
 
 /** Delete a stored secret. A missing item returns NK_ERROR_NOT_FOUND. */
 NKC_API nk_result NK_CALL nk_credentials_delete(const char *service NK_UTF8,
