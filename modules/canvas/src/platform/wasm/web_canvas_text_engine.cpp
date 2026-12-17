@@ -1222,12 +1222,16 @@ std::shared_ptr<const PreparedGlyphs> TextEngine::publish_glyphs(
         }
     };
 
+    // One line's glyphs are placed from the line's top-left corner, and a range of lines' from the layout's, as the
+    // native engine places them.
+    const bool line_origin = line_index >= 0 && end_line < 0;
     for (int32_t li = first; li < last; ++li) {
         const auto &line = layout->lines[static_cast<std::size_t>(li)];
         if (line.cp_end <= line.cp_start) continue;
-        const float by = line.y + line.baseline;
+        const float line_x = line_origin ? 0.0f : line.x;
+        const float by = (line_origin ? 0.0f : line.y) + line.baseline;
         if (ranges.empty()) {
-            emit_segment(line.cp_start, line.cp_end, line.x, by);
+            emit_segment(line.cp_start, line.cp_end, line_x, by);
         } else {
             // Split line at any overlapping GlyphColorRange boundaries so HighlightedText works per-run.
             std::vector<int32_t> cuts;
@@ -1254,7 +1258,7 @@ std::shared_ptr<const PreparedGlyphs> TextEngine::publish_glyphs(
                 const float prefix_w = s > line.cp_start
                                            ? state_->measure(font_css, ls, t.utf8.data() + line_b0, sb - line_b0).width
                                            : 0.0f;
-                emit_segment(s, e, line.x + prefix_w, by);
+                emit_segment(s, e, line_x + prefix_w, by);
             }
         }
     }
