@@ -235,6 +235,12 @@ bool CanvasRendererImpl::prepareCommands(const RenderPlan &plan, const FrameReso
     if (!state_->in_frame || state_->in_pass) return fail(*state_, "geometry preparation requires a frame between passes");
     // Ensure any lazily-initialized pipelines needed by live commands in this plan are created
     // between render passes (nkgpu forbids shader/pipeline creation inside an active pass).
+    bool need_composite = !state_->composite_pipeline.id;
+    bool need_path = !state_->fill_stencil_pipeline.id ||
+                     !state_->fill_stencil_even_odd_pipeline.id ||
+                     !state_->path_pipeline.id ||
+                     !state_->path_cover_pipeline.id ||
+                     !state_->path_fringe_pipeline.id;
     for (const auto &pass : plan.passes) {
         if (pass.kind == RenderPassKind::Effect) {
             bool ok = true;
@@ -250,17 +256,20 @@ bool CanvasRendererImpl::prepareCommands(const RenderPlan &plan, const FrameReso
             if (!ensure_mask_pipeline(*state_))
                 return false;
         }
+        if (!need_composite && !need_path)
+            continue;
         bool pipelines_ok = true;
         visit_commands(pass, [&](const RenderCommand &command, const std::array<float, 2> &) {
-            if (command.kind == RenderCommandKind::Image ||
-                command.kind == RenderCommandKind::CompositeTarget) {
+            if (need_composite && (command.kind == RenderCommandKind::Image ||
+                                   command.kind == RenderCommandKind::CompositeTarget)) {
                 if (!ensure_composite_pipeline(*state_)) {
                     pipelines_ok = false;
                     return false;
                 }
-            } else if (command.kind == RenderCommandKind::Path ||
-                       command.kind == RenderCommandKind::StrokePath ||
-                       command.kind == RenderCommandKind::RectBorder) {
+                need_composite = false;
+            } else if (need_path && (command.kind == RenderCommandKind::Path ||
+                                     command.kind == RenderCommandKind::StrokePath ||
+                                     command.kind == RenderCommandKind::RectBorder)) {
                 if (!ensure_fill_stencil_pipeline(*state_, false) ||
                     !ensure_fill_stencil_pipeline(*state_, true) ||
                     !ensure_path_pipeline(*state_) ||
@@ -269,8 +278,9 @@ bool CanvasRendererImpl::prepareCommands(const RenderPlan &plan, const FrameReso
                     pipelines_ok = false;
                     return false;
                 }
+                need_path = false;
             }
-            return true;
+            return need_composite || need_path;
         });
         if (!pipelines_ok)
             return false;
