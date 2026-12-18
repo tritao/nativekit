@@ -1,4 +1,4 @@
-foreach(dependency IN ITEMS harfbuzz sheenbidi libunibreak skribidi)
+foreach(dependency IN ITEMS harfbuzz libunibreak skribidi)
     # A submodule in a checkout, its files in a published package: either way, not an empty directory.
     file(GLOB _nkcanvas_vendored "${NKCANVAS_VENDOR_DIR}/${dependency}/*")
     if(NOT _nkcanvas_vendored)
@@ -141,13 +141,6 @@ set_property(TARGET harfbuzz PROPERTY INTERFACE_INCLUDE_DIRECTORIES
     "$<BUILD_INTERFACE:${NKCANVAS_VENDOR_DIR}/harfbuzz/src>"
     "$<BUILD_INTERFACE:${NKCANVAS_HARFBUZZ_BUILD_DIR}/src>")
 
-add_library(nkcanvas_sheenbidi STATIC
-    "${NKCANVAS_VENDOR_DIR}/sheenbidi/Source/SheenBidi.c")
-target_compile_definitions(nkcanvas_sheenbidi PRIVATE SB_CONFIG_UNITY)
-target_include_directories(nkcanvas_sheenbidi
-    PUBLIC "$<BUILD_INTERFACE:${NKCANVAS_VENDOR_DIR}/sheenbidi/Headers>"
-    PRIVATE "${NKCANVAS_VENDOR_DIR}/sheenbidi/Source")
-
 add_library(nkcanvas_libunibreak STATIC
     "${NKCANVAS_VENDOR_DIR}/libunibreak/src/eastasianwidthdata.c"
     "${NKCANVAS_VENDOR_DIR}/libunibreak/src/eastasianwidthdef.c"
@@ -214,7 +207,7 @@ if(NOT WIN32)
     target_link_libraries(nkcanvas_skribidi PRIVATE m)
 endif()
 
-set(NKCANVAS_SKRIBIDI_TARGETS nkcanvas_sheenbidi nkcanvas_libunibreak nkcanvas_skribidi)
+set(NKCANVAS_SKRIBIDI_TARGETS nkcanvas_libunibreak nkcanvas_skribidi)
 if(TARGET nkcanvas_budouxc)
     list(APPEND NKCANVAS_SKRIBIDI_TARGETS nkcanvas_budouxc)
 endif()

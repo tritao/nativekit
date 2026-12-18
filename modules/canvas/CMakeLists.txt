@@ -32,6 +32,7 @@ else()
     set(NKCANVAS_USE_WEB_CANVAS_TEXT FALSE)
 endif()
 
+include(cmake/SheenBidi.cmake)
 if(NOT NKCANVAS_USE_WEB_CANVAS_TEXT)
     include(cmake/SkribidiSubmodules.cmake)
 endif()
@@ -138,11 +139,11 @@ target_include_directories(nativekit_canvas
         "${NKCANVAS_NATIVEKIT_DIR}/modules/gpu/src")
 target_link_libraries(nativekit_canvas
     PUBLIC NativeKit::gpu
-    PRIVATE nkcanvas_nanovg_core nkcanvas_image_decode)
+    PRIVATE nkcanvas_nanovg_core nkcanvas_image_decode nkcanvas_sheenbidi)
 if(NKCANVAS_USE_WEB_CANVAS_TEXT)
     target_compile_definitions(nativekit_canvas PRIVATE NKCANVAS_WEB_CANVAS_TEXT=1)
 else()
-    target_link_libraries(nativekit_canvas PRIVATE nkcanvas_skribidi nkcanvas_sheenbidi)
+    target_link_libraries(nativekit_canvas PRIVATE nkcanvas_skribidi)
 endif()
 nkcanvas_use_system_fonts(nativekit_canvas)
 target_compile_definitions(nativekit_canvas PRIVATE NKCANVAS_BUILDING_LIBRARY)
@@ -156,9 +157,9 @@ if(NKCANVAS_ENABLE_SECTION_GC AND
    CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang" AND
    CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     set(NKCANVAS_SIZE_TARGETS
-        nativekit_canvas nkcanvas_nanovg_core nkcanvas_image_decode)
+        nativekit_canvas nkcanvas_nanovg_core nkcanvas_image_decode nkcanvas_sheenbidi)
     if(NOT NKCANVAS_USE_WEB_CANVAS_TEXT)
-        list(APPEND NKCANVAS_SIZE_TARGETS harfbuzz nkcanvas_sheenbidi nkcanvas_libunibreak nkcanvas_skribidi)
+        list(APPEND NKCANVAS_SIZE_TARGETS harfbuzz nkcanvas_libunibreak nkcanvas_skribidi)
     endif()
     if(TARGET nkcanvas_budouxc)
         list(APPEND NKCANVAS_SIZE_TARGETS nkcanvas_budouxc)
