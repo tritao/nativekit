@@ -353,8 +353,9 @@ if(NK_BUILD_EXAMPLES)
     if(NK_BUILD_TESTS AND NKCANVAS_XVFB_RUN)
         add_test(NAME nativekit_canvas_c_api_smoke
             COMMAND ${NKCANVAS_XVFB_RUN} -a $<TARGET_FILE:nativekit_canvas_c_api> --smoke-test)
+        # Its frames draw on software GL, which on CI's runners is many times slower than on a desktop.
         set_tests_properties(nativekit_canvas_c_api_smoke PROPERTIES
-            LABELS "graphics;canvas;abi" TIMEOUT 15 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1")
+            LABELS "graphics;canvas;abi" TIMEOUT 60 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1")
     endif()
 endif()
 

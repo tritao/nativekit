@@ -31,7 +31,7 @@ jobs:
           nativekit_canvas_system_fonts_test nativekit_canvas_compositor_test
           nativekit_canvas_frame_resources_test nativekit_canvas_path_cache_retention_test
           nativekit_canvas_public_renderer_smoke_test
-          nativekit_canvas_c_api
+          nativekit_canvas_c_api nativekit_canvas_caret_parity
       - name: Run Canvas tests
         run: >-
           ctest --test-dir build --output-on-failure --timeout 120
