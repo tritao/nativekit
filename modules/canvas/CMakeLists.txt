@@ -250,6 +250,29 @@ if(NK_BUILD_TESTS)
     nkcanvas_use_system_fonts(nativekit_canvas_text_engine_test)
     add_test(NAME nativekit_canvas_text_engine COMMAND nativekit_canvas_text_engine_test)
 
+    # One program checks that both text engines place carets alike: a test natively, a page the web suite opens.
+    set(NKCANVAS_CARET_PARITY_FONTS
+        IBMPlexSans-Regular.ttf IBMPlexSansArabic-Regular.ttf IBMPlexSansHebrew-Regular.ttf)
+    add_executable(nativekit_canvas_caret_parity tests/text_caret_parity.cpp ${NKCANVAS_TEXT_ENGINE_SOURCES})
+    target_include_directories(nativekit_canvas_caret_parity PRIVATE src)
+    target_compile_features(nativekit_canvas_caret_parity PRIVATE cxx_std_20)
+    if(NKCANVAS_USE_WEB_CANVAS_TEXT)
+        target_compile_definitions(nativekit_canvas_caret_parity PRIVATE NKCANVAS_TEST_FONT_DIR="/fonts")
+        target_link_libraries(nativekit_canvas_caret_parity PRIVATE nkcanvas_sheenbidi)
+        foreach(font IN LISTS NKCANVAS_CARET_PARITY_FONTS)
+            target_link_options(nativekit_canvas_caret_parity PRIVATE
+                "--embed-file=${NKCANVAS_VENDOR_DIR}/skribidi/example/data/${font}@/fonts/${font}")
+        endforeach()
+        set_target_properties(nativekit_canvas_caret_parity PROPERTIES SUFFIX ".html")
+    elseif(NOT EMSCRIPTEN)
+        target_compile_definitions(nativekit_canvas_caret_parity PRIVATE
+            NKCANVAS_TEST_FONT_DIR="${NKCANVAS_VENDOR_DIR}/skribidi/example/data")
+        target_link_libraries(nativekit_canvas_caret_parity PRIVATE
+            nkcanvas_skribidi nkcanvas_sheenbidi nkcanvas_image_decode)
+        nkcanvas_use_system_fonts(nativekit_canvas_caret_parity)
+        add_test(NAME nativekit_canvas_caret_parity COMMAND nativekit_canvas_caret_parity)
+    endif()
+
     add_executable(nativekit_canvas_system_fonts_test tests/system_fonts.cpp src/prepare/system_fonts.cpp)
     target_include_directories(nativekit_canvas_system_fonts_test PRIVATE src)
     target_compile_definitions(nativekit_canvas_system_fonts_test PRIVATE
