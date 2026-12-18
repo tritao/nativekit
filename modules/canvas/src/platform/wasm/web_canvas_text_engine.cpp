@@ -65,6 +65,55 @@ EM_JS(int, nkcanvas_canvas_grapheme_starts, (const char *utf8_ptr, int utf8_len,
     return count;
 });
 
+// Lays a run's text out in a hidden span, in the run's direction, and writes each grapheme's left and right edge
+// from the span's left: the browser's own shaped positions, which measuring prefixes cannot give once letters join.
+// Returns the span's width, or a negative value without a document.
+EM_JS(float, nkcanvas_canvas_grapheme_edges,
+      (const char *font_ptr, int font_len, float letter_spacing, const char *text_ptr, int text_len, int rtl,
+       const int32_t *starts, int count, float *out_left, float *out_right),
+      {
+          if (typeof document === "undefined" || !document.body) return -1;
+          var state = Module._nkuiText || (Module._nkuiText = {});
+          if (!state.td) state.td = new TextDecoder("utf-8");
+          if (!state.edgeSpan) {
+              var span = document.createElement("span");
+              span.setAttribute("aria-hidden", "true");
+              var style = span.style;
+              style.position = "absolute";
+              style.left = "-100000px";
+              style.top = "0";
+              style.visibility = "hidden";
+              style.pointerEvents = "none";
+              style.whiteSpace = "pre";
+              style.unicodeBidi = "bidi-override";
+              span.appendChild(document.createTextNode(""));
+              document.body.appendChild(span);
+              state.edgeSpan = span;
+              state.edgeRange = document.createRange();
+          }
+          var span = state.edgeSpan;
+          var node = span.firstChild;
+          span.style.font = state.td.decode(HEAPU8.subarray(font_ptr, font_ptr + font_len));
+          span.style.letterSpacing = letter_spacing + "px";
+          span.style.direction = rtl ? "rtl" : "ltr";
+          var text = state.td.decode(HEAPU8.subarray(text_ptr, text_ptr + text_len));
+          node.data = text;
+          var units = [0];
+          for (var ch of text) units.push(units[units.length - 1] + ch.length);
+          var base = span.getBoundingClientRect();
+          var range = state.edgeRange;
+          for (var i = 0; i < count; ++i) {
+              var a = HEAP32[(starts >> 2) + i];
+              var b = i + 1 < count ? HEAP32[(starts >> 2) + i + 1] : units.length - 1;
+              range.setStart(node, units[a]);
+              range.setEnd(node, units[b]);
+              var r = range.getBoundingClientRect();
+              HEAPF32[(out_left >> 2) + i] = r.left - base.left;
+              HEAPF32[(out_right >> 2) + i] = r.right - base.left;
+          }
+          return base.width;
+      });
+
 EM_JS(int, nkcanvas_canvas_word_range,
       (const char *utf8_ptr, int utf8_len, int cp_offset, int *out_start, int *out_end), {
           if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") return 0;
@@ -269,6 +318,70 @@ bool is_hard_break_cp(uint32_t cp) {
     return cp == '\n' || cp == '\r';
 }
 
+uint16_t read16(const uint8_t *p) { return static_cast<uint16_t>((p[0] << 8) | p[1]); }
+uint32_t read32(const uint8_t *p) {
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) | p[3];
+}
+
+// The code point ranges a font's character map covers, sorted and merged; empty when it has no readable Unicode map.
+std::vector<std::pair<uint32_t, uint32_t>> font_coverage(const std::vector<uint8_t> &font) {
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    const uint8_t *d = font.data();
+    const std::size_t n = font.size();
+    const auto fits = [n](std::size_t offset, std::size_t length) { return offset <= n && length <= n - offset; };
+    std::size_t base = 0;
+    if (fits(0, 16) && read32(d) == 0x74746366u) base = read32(d + 12); // 'ttcf': its first font
+    if (!fits(base, 12)) return ranges;
+    std::size_t cmap = 0;
+    for (uint16_t i = 0, count = read16(d + base + 4); i < count; ++i) {
+        const std::size_t record = base + 12 + 16u * i;
+        if (!fits(record, 16)) return ranges;
+        if (read32(d + record) == 0x636D6170u) cmap = read32(d + record + 8); // 'cmap'
+    }
+    if (!cmap || !fits(cmap, 4)) return ranges;
+    std::size_t best = 0;
+    int best_rank = 0;
+    for (uint16_t i = 0, count = read16(d + cmap + 2); i < count; ++i) {
+        const std::size_t record = cmap + 4 + 8u * i;
+        if (!fits(record, 8)) break;
+        const uint16_t platform = read16(d + record), encoding = read16(d + record + 2);
+        const std::size_t table = cmap + read32(d + record + 4);
+        if (!fits(table, 2)) continue;
+        const uint16_t format = read16(d + table);
+        const bool unicode = platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10));
+        const int rank = !unicode ? 0 : format == 12 ? 2 : format == 4 ? 1 : 0;
+        if (rank > best_rank) {
+            best_rank = rank;
+            best = table;
+        }
+    }
+    if (best_rank == 2 && fits(best, 16)) {
+        for (uint32_t g = 0, groups = read32(d + best + 12); g < groups; ++g) {
+            const std::size_t group = best + 16 + 12u * g;
+            if (!fits(group, 12)) break;
+            ranges.emplace_back(read32(d + group), read32(d + group + 4));
+        }
+    } else if (best_rank == 1 && fits(best, 14)) {
+        const std::size_t segments = read16(d + best + 6) / 2u;
+        const std::size_t ends = best + 14, starts = ends + 2 * segments + 2;
+        if (!fits(starts, 2 * segments)) return ranges;
+        for (std::size_t i = 0; i < segments; ++i) {
+            const uint16_t start = read16(d + starts + 2 * i), end = read16(d + ends + 2 * i);
+            if (start != 0xFFFFu && start <= end) ranges.emplace_back(start, end);
+        }
+    }
+    std::sort(ranges.begin(), ranges.end());
+    std::vector<std::pair<uint32_t, uint32_t>> merged;
+    for (const auto &range : ranges) {
+        if (!merged.empty() && range.first <= merged.back().second + 1)
+            merged.back().second = std::max(merged.back().second, range.second);
+        else
+            merged.push_back(range);
+    }
+    return merged;
+}
+
 uint64_t mix64(uint64_t seed, uint64_t value) {
     return seed ^ (value + 0x9e3779b97f4a7c15ull + (seed << 6) + (seed >> 2));
 }
@@ -318,42 +431,78 @@ void apply_glyph_colors(PreparedGlyphs &glyphs, GlyphTint base,
 }
 
 struct FontCollection::State {
+    struct Face {
+        FontFamily family = FontFamily::Default;
+        std::string name;
+        std::vector<std::pair<uint32_t, uint32_t>> coverage;
+
+        bool covers(uint32_t cp) const {
+            const auto after = std::upper_bound(coverage.begin(), coverage.end(), cp,
+                                                [](uint32_t value, const auto &range) { return value < range.first; });
+            return after != coverage.begin() && cp <= (after - 1)->second;
+        }
+    };
+
     uint64_t generation = 1;
     uint32_t load_count = 0;
     // Registered faces in registration order: a family's text tries its own faces first, as Skribidi does.
-    std::vector<std::pair<FontFamily, std::string>> faces;
+    std::vector<Face> faces;
     uint32_t next_font_id = 1;
 
-    void append_faces(std::string &out, FontFamily family) const {
-        for (const auto &[face_family, name] : faces)
-            if (face_family == family) out += "\"" + name + "\", ";
-    }
-
-    std::string css_font(FontFamily family, float font_size) const {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.3fpx ", font_size);
-        std::string out(buf);
+    // The faces a family's text falls back through before the system's fonts, in the order the browser tries them.
+    std::vector<const Face *> fallback(FontFamily family) const {
+        std::vector<const Face *> out;
+        const auto append = [&](FontFamily wanted) {
+            for (const auto &face : faces)
+                if (face.family == wanted) out.push_back(&face);
+        };
         switch (family) {
         case FontFamily::Monospace:
-            append_faces(out, FontFamily::Monospace);
-            out += "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace, ";
-            append_faces(out, FontFamily::Default);
-            append_faces(out, FontFamily::Emoji);
-            out += "sans-serif";
+            append(FontFamily::Monospace);
             break;
         case FontFamily::Emoji:
-            append_faces(out, FontFamily::Emoji);
-            append_faces(out, FontFamily::Default);
-            out += "\"Apple Color Emoji\", \"Segoe UI Emoji\", \"Noto Color Emoji\", sans-serif";
+            append(FontFamily::Emoji);
+            append(FontFamily::Default);
             break;
         case FontFamily::Default:
         default:
-            append_faces(out, FontFamily::Default);
-            append_faces(out, FontFamily::Emoji);
-            out += "system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif";
+            append(FontFamily::Default);
+            append(FontFamily::Emoji);
             break;
         }
         return out;
+    }
+
+    static std::string size_prefix(float font_size) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.3fpx ", font_size);
+        return buf;
+    }
+
+    static const char *system_fonts(FontFamily family) {
+        switch (family) {
+        case FontFamily::Monospace: return "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+        case FontFamily::Emoji: return "\"Apple Color Emoji\", \"Segoe UI Emoji\", \"Noto Color Emoji\", sans-serif";
+        case FontFamily::Default:
+        default: return "system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif";
+        }
+    }
+
+    std::string css_font(FontFamily family, float font_size) const {
+        std::string out = size_prefix(font_size);
+        for (const auto *face : fallback(family)) out += "\"" + face->name + "\", ";
+        out += system_fonts(family);
+        if (family == FontFamily::Monospace) {
+            // Past the system's monospace font, text the app's other faces cover still finds them.
+            for (const auto &face : faces)
+                if (face.family != FontFamily::Monospace) out += ", \"" + face.name + "\"";
+        }
+        return out;
+    }
+
+    // One face alone, or the system's fonts when face is null: what a line's metrics are measured with.
+    std::string face_font(const Face *face, FontFamily family, float font_size) const {
+        return size_prefix(font_size) + (face ? "\"" + face->name + "\"" : std::string(system_fonts(family)));
     }
 };
 
@@ -383,9 +532,11 @@ bool FontCollection::add_font_from_shared_data(const char *name,
     char fam[32];
     const int fam_len = std::snprintf(fam, sizeof(fam), "nkcanvas_f_%u", state_->next_font_id++);
     nkcanvas_canvas_register_font(fam, fam_len, data->data(), static_cast<int>(data->size()));
-    state_->faces.emplace_back(family == FontFamily::Emoji || family == FontFamily::Monospace ? family
-                                                                                              : FontFamily::Default,
-                               fam);
+    State::Face face;
+    face.family = family == FontFamily::Emoji || family == FontFamily::Monospace ? family : FontFamily::Default;
+    face.name = fam;
+    face.coverage = font_coverage(*data);
+    state_->faces.push_back(std::move(face));
     ++state_->generation;
     ++state_->load_count;
     return true;
@@ -504,6 +655,14 @@ constexpr uint8_t kAffinityEol = 4;
 constexpr uint8_t kDirectionLtr = 1;
 constexpr uint8_t kDirectionRtl = 2;
 
+struct GraphemeEdge {
+    int32_t start = 0;
+    int32_t end = 0;
+    float left = 0.0f;
+    float right = 0.0f;
+    bool rtl = false;
+};
+
 struct CaretSide {
     TextPosition position;
     uint8_t direction = kDirectionLtr;
@@ -521,6 +680,10 @@ struct LineRecord {
     float ascent = 0.0f;
     float descent = 0.0f;
     std::vector<VisualRun> runs;
+    // Each grapheme's extent from the line's left edge, in visual order, measured on first use.
+    mutable std::vector<GraphemeEdge> edges;
+    mutable uint32_t edges_font_epoch = 0;
+    mutable bool edges_ready = false;
 };
 
 struct RetainedLayout {
@@ -745,30 +908,6 @@ struct TextEngine::State {
             .width;
     }
 
-    // The width of a run's text before offset. Measured alone, an Arabic letter cut from the letter after it would
-    // take its final form; measured with a tatweel after it, less the tatweel's own width, it keeps the joined form it
-    // has within the run.
-    float run_prefix_width(const RetainedLayout &layout, const std::string &font_css, const VisualRun &run,
-                           int32_t offset) {
-        const auto &cps = layout.text.codepoints;
-        const auto arabic_letter = [](uint32_t cp) {
-            return (cp >= 0x0620u && cp <= 0x064Au) || (cp >= 0x066Eu && cp <= 0x06D3u) ||
-                   (cp >= 0x06FAu && cp <= 0x06FFu) || (cp >= 0x0750u && cp <= 0x077Fu) ||
-                   (cp >= 0x08A0u && cp <= 0x08C9u);
-        };
-        if (!run.rtl || offset <= run.cp_start || offset >= run.cp_end ||
-            !arabic_letter(cps[static_cast<std::size_t>(offset - 1)]) ||
-            !arabic_letter(cps[static_cast<std::size_t>(offset)]))
-            return text_width(layout, font_css, run.cp_start, offset);
-        static constexpr char kTatweel[] = "\u0640";
-        const std::size_t b0 = layout.text.byte_at(run.cp_start);
-        std::string joined(layout.text.utf8, b0, layout.text.byte_at(offset) - b0);
-        joined += kTatweel;
-        const float ls = layout.options.letter_spacing;
-        return measure(font_css, ls, joined.data(), joined.size()).width -
-               measure(font_css, ls, kTatweel, sizeof(kTatweel) - 1).width;
-    }
-
     const std::vector<int32_t> &graphemes(const RetainedLayout &layout) const {
         if (layout.graphemes_ready) return layout.graphemes;
         const int32_t n = layout.text.count();
@@ -818,43 +957,109 @@ struct TextEngine::State {
         return index;
     }
 
+    // The line's graphemes in visual order with their extents, from the browser's layout of each run.
+    const std::vector<GraphemeEdge> &line_edges(const RetainedLayout &layout, const LineRecord &line) {
+        sync_font_epoch();
+        if (line.edges_ready && line.edges_font_epoch == observed_font_epoch) return line.edges;
+        auto &edges = line.edges;
+        edges.clear();
+        const auto font_css = layout_font(layout);
+        const auto &starts = graphemes(layout);
+        std::vector<int32_t> run_starts;
+        std::vector<float> lefts, rights;
+        for (const auto &run : line.runs) {
+            run_starts.clear();
+            run_starts.push_back(0);
+            for (auto it = std::upper_bound(starts.begin(), starts.end(), run.cp_start);
+                 it != starts.end() && *it < run.cp_end; ++it)
+                run_starts.push_back(*it - run.cp_start);
+            const int count = static_cast<int>(run_starts.size());
+            lefts.assign(run_starts.size(), 0.0f);
+            rights.assign(run_starts.size(), 0.0f);
+            const std::size_t b0 = layout.text.byte_at(run.cp_start);
+            const float span_width = nkcanvas_canvas_grapheme_edges(
+                font_css.c_str(), static_cast<int>(font_css.size()), layout.options.letter_spacing,
+                layout.text.utf8.data() + b0, static_cast<int>(layout.text.byte_at(run.cp_end) - b0), run.rtl ? 1 : 0,
+                run_starts.data(), count, lefts.data(), rights.data());
+            // The span and the canvas measure the same shaping; scale keeps the edges on the drawn run exactly.
+            const float scale = span_width > 0.0f ? run.width / span_width : 1.0f;
+            const std::size_t first = edges.size();
+            for (int i = 0; i < count; ++i) {
+                GraphemeEdge edge{};
+                edge.start = run.cp_start + run_starts[static_cast<std::size_t>(i)];
+                edge.end = i + 1 < count ? run.cp_start + run_starts[static_cast<std::size_t>(i + 1)] : run.cp_end;
+                edge.rtl = run.rtl;
+                if (span_width < 0.0f) {
+                    // Without a document, a run's graphemes share its width evenly.
+                    const float step = run.width / static_cast<float>(count);
+                    const int slot = run.rtl ? count - 1 - i : i;
+                    edge.left = run.x + step * static_cast<float>(slot);
+                    edge.right = edge.left + step;
+                } else {
+                    edge.left = run.x + std::clamp(lefts[static_cast<std::size_t>(i)] * scale, 0.0f, run.width);
+                    edge.right = run.x + std::clamp(rights[static_cast<std::size_t>(i)] * scale, 0.0f, run.width);
+                }
+                edges.push_back(edge);
+            }
+            std::sort(edges.begin() + static_cast<std::ptrdiff_t>(first), edges.end(),
+                      [](const GraphemeEdge &a, const GraphemeEdge &b) { return a.left < b.left; });
+        }
+        line.edges_font_epoch = observed_font_epoch;
+        line.edges_ready = true;
+        return edges;
+    }
+
     // Walks the line's caret stops left to right as Skribidi's caret iterator does: at each grapheme's left edge x,
     // `left` is the position just before it and `right` the grapheme's own; a final stop closes the line. The
     // callback returns true to stop.
     template <typename Visit>
     void walk_carets(const RetainedLayout &layout, const LineRecord &line, Visit &&visit) {
-        const auto font_css = layout_font(layout);
         const uint8_t line_direction = layout.rtl ? kDirectionRtl : kDirectionLtr;
         const int32_t first = line.cp_start;
         const int32_t last = last_grapheme(layout, line);
         CaretSide pending = layout.rtl ? CaretSide{{last, kAffinityEol}, line_direction}
                                        : CaretSide{{first, kAffinitySol}, line_direction};
-        const auto &starts = graphemes(layout);
-        for (const auto &run : line.runs) {
-            const auto begin = std::lower_bound(starts.begin(), starts.end(), run.cp_start);
-            const auto end = std::lower_bound(starts.begin(), starts.end(), run.cp_end);
-            const auto stop = [&](int32_t grapheme) {
-                const int32_t after = std::min(next_grapheme(layout, grapheme), run.cp_end);
-                const float before_w = run_prefix_width(layout, font_css, run, grapheme);
-                const float after_w = run_prefix_width(layout, font_css, run, after);
-                const float x = line.x + (run.rtl ? run.x + run.width - after_w : run.x + before_w);
-                const uint8_t direction = run.rtl ? kDirectionRtl : kDirectionLtr;
-                const CaretSide right{{grapheme, run.rtl ? kAffinityLeading : kAffinityTrailing}, direction};
-                if (visit(x, (after_w - before_w) * 0.5f, pending, right)) return true;
-                pending = {{grapheme, run.rtl ? kAffinityTrailing : kAffinityLeading}, direction};
-                return false;
-            };
-            if (run.rtl) {
-                for (auto it = end; it != begin; --it)
-                    if (stop(*(it - 1))) return;
-            } else {
-                for (auto it = begin; it != end; ++it)
-                    if (stop(*it)) return;
-            }
+        for (const auto &edge : line_edges(layout, line)) {
+            const uint8_t direction = edge.rtl ? kDirectionRtl : kDirectionLtr;
+            const CaretSide right{{edge.start, edge.rtl ? kAffinityLeading : kAffinityTrailing}, direction};
+            if (visit(line.x + edge.left, (edge.right - edge.left) * 0.5f, pending, right)) return;
+            pending = {{edge.start, edge.rtl ? kAffinityTrailing : kAffinityLeading}, direction};
         }
         const CaretSide close = layout.rtl ? CaretSide{{first, kAffinitySol}, line_direction}
                                            : CaretSide{{last, kAffinityEol}, line_direction};
         visit(line.x + line.width, 0.0f, pending, close);
+    }
+
+    struct LineMetrics {
+        float ascent = 0.0f;
+        float descent = 0.0f;
+    };
+
+    // A line's ascent and descent are the largest of the faces its text is drawn with, as in Skribidi; spaces and
+    // controls take the face of the text around them, and a line of none takes the family's first face.
+    LineMetrics line_metrics(FontFamily family, float font_size, const uint32_t *cps, std::size_t count) {
+        const auto &collection = *font_collection->state_;
+        const auto order = collection.fallback(family);
+        std::vector<bool> used(order.size() + 1, false);
+        bool any = false;
+        for (std::size_t i = 0; i < count; ++i) {
+            const uint32_t cp = cps[i];
+            if (cp < 0x20u || is_whitespace_cp(cp)) continue;
+            std::size_t face = 0;
+            while (face < order.size() && !order[face]->covers(cp)) ++face;
+            used[face] = true;
+            any = true;
+        }
+        if (!any) used[0] = true;
+        LineMetrics metrics{};
+        for (std::size_t face = 0; face < used.size(); ++face) {
+            if (!used[face]) continue;
+            const auto font = collection.face_font(face < order.size() ? order[face] : nullptr, family, font_size);
+            const auto m = measure(font, 0.0f, "M", 1);
+            metrics.ascent = std::max(metrics.ascent, m.ascent);
+            metrics.descent = std::max(metrics.descent, m.descent);
+        }
+        return metrics;
     }
 
     // Splits each line into bidi runs in visual order; text without right-to-left content stays one run a line.
@@ -921,12 +1126,6 @@ struct TextEngine::State {
 
         const auto font_css = font_collection->state_->css_font(layout.options.family, layout.options.font_size);
         const float ls = layout.options.letter_spacing;
-        const auto metrics_m = measure(font_css, ls, "M", 1);
-        const float ascent = metrics_m.ascent;
-        const float descent = metrics_m.descent;
-        const float natural_h = std::max(1.0f, ascent + descent);
-        const float line_h = layout.options.line_height > 0.0f ? layout.options.line_height : std::ceil(natural_h);
-        const float baseline_off = ascent + (line_h - natural_h) * 0.5f;
 
         const bool wrap = layout.options.wrap != TextWrapMode::None &&
                           std::isfinite(layout.layout_width) && layout.layout_width > 0.0f;
@@ -935,15 +1134,20 @@ struct TextEngine::State {
         const int32_t total = t.count();
 
         auto push_line = [&](int32_t s, int32_t e, int32_t raw_e, float w) {
+            const auto metrics = line_metrics(layout.options.family, layout.options.font_size,
+                                              t.codepoints.data() + s, static_cast<std::size_t>(e - s));
+            const float natural_h = std::max(1.0f, metrics.ascent + metrics.descent);
+            const float line_h =
+                layout.options.line_height > 0.0f ? layout.options.line_height : std::ceil(natural_h);
             LineRecord rec{};
             rec.cp_start = s;
             rec.cp_end = e;
             rec.cp_raw_end = raw_e;
             rec.width = w;
             rec.height = line_h;
-            rec.ascent = ascent;
-            rec.descent = descent;
-            rec.baseline = baseline_off;
+            rec.ascent = metrics.ascent;
+            rec.descent = metrics.descent;
+            rec.baseline = metrics.ascent + (line_h - natural_h) * 0.5f;
             layout.lines.push_back(rec);
         };
 
@@ -1021,7 +1225,7 @@ struct TextEngine::State {
                                 ? layout.layout_width
                                 : max_line_w;
 
-        float y = 0.0f;
+        float y = 0.0f, left = 0.0f, right = 0.0f;
         for (auto &l : layout.lines) {
             // Start and end follow the layout's direction.
             const bool to_right = layout.options.alignment == TextAlignment::End ? !layout.rtl
@@ -1033,6 +1237,9 @@ struct TextEngine::State {
                 l.x = to_right ? box_w - l.width : 0.0f;
             l.y = y;
             y += l.height;
+            // The bounds hold every line where it is placed, as Skribidi's do.
+            left = &l == &layout.lines.front() ? l.x : std::min(left, l.x);
+            right = &l == &layout.lines.front() ? l.x + l.width : std::max(right, l.x + l.width);
             layout.line_revisions.push_back(next_line_revision++);
             TextLayoutLine out_line{};
             out_line.text_offset = static_cast<std::size_t>(l.cp_start);
@@ -1042,7 +1249,7 @@ struct TextEngine::State {
         }
 
         layout.result.id = layout.id;
-        layout.result.bounds = {0.0f, 0.0f, max_line_w, y};
+        layout.result.bounds = {left, 0.0f, right - left, y};
         layout.result.baseline = layout.lines.empty() ? 0.0f : layout.lines[0].baseline;
         layout.result.has_baseline = !layout.lines.empty();
     }
@@ -1087,30 +1294,43 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
     if (!valid() || !result || !std::isfinite(options.font_size) || options.font_size <= 0.0f)
         return false;
     const auto font_css = state_->font_collection->state_->css_font(options.family, options.font_size);
-    const char *s = text ? text : "";
-    const std::size_t n = std::strlen(s);
-    const auto m_ref = state_->measure(font_css, options.letter_spacing, "M", 1);
-    const float natural_h = std::max(1.0f, m_ref.ascent + m_ref.descent);
-    const float line_h = options.line_height > 0.0f ? options.line_height : std::ceil(natural_h);
-    const float baseline_off = m_ref.ascent + (line_h - natural_h) * 0.5f;
+    Utf8Text t;
+    t.set(text);
+    const int32_t n = t.count();
 
+    // Each hard line measures as layout_utf8 lays it out unwrapped.
     float max_w = 0.0f;
     float last_w = 0.0f;
-    int lines = 0;
-    std::size_t pos = 0;
-    while (pos <= n) {
-        std::size_t end = pos;
-        while (end < n && s[end] != '\n' && s[end] != '\r') ++end;
-        const float w = end > pos ? state_->measure(font_css, options.letter_spacing, s + pos, end - pos).width : 0.0f;
+    float height = 0.0f;
+    float baseline = 0.0f;
+    bool first_line = true;
+    int32_t pos = 0;
+    while (true) {
+        int32_t end = pos;
+        while (end < n && !is_hard_break_cp(t.codepoints[static_cast<std::size_t>(end)])) ++end;
+        const std::size_t b0 = t.byte_at(pos);
+        const float w = end > pos
+                            ? state_->measure(font_css, options.letter_spacing, t.utf8.data() + b0, t.byte_at(end) - b0)
+                                  .width
+                            : 0.0f;
+        const auto metrics = state_->line_metrics(options.family, options.font_size, t.codepoints.data() + pos,
+                                                  static_cast<std::size_t>(end - pos));
+        const float natural_h = std::max(1.0f, metrics.ascent + metrics.descent);
+        const float line_h = options.line_height > 0.0f ? options.line_height : std::ceil(natural_h);
+        if (first_line) baseline = metrics.ascent + (line_h - natural_h) * 0.5f;
+        first_line = false;
         max_w = std::max(max_w, w);
         last_w = w;
-        ++lines;
+        height += line_h;
         if (end >= n) break;
-        pos = (s[end] == '\r' && end + 1 < n && s[end + 1] == '\n') ? end + 2 : end + 1;
+        pos = t.codepoints[static_cast<std::size_t>(end)] == '\r' && end + 1 < n &&
+                      t.codepoints[static_cast<std::size_t>(end + 1)] == '\n'
+                  ? end + 2
+                  : end + 1;
     }
-    result->bounds = {0.0f, 0.0f, max_w, line_h * static_cast<float>(lines)};
+    result->bounds = {0.0f, 0.0f, max_w, height};
     result->advance_x = last_w;
-    result->baseline = baseline_off;
+    result->baseline = baseline;
     result->has_baseline = true;
     return true;
 }
@@ -1404,45 +1624,53 @@ std::shared_ptr<const PreparedGlyphs> TextEngine::publish_glyphs(
     const float ls = layout->options.letter_spacing;
     const auto &t = layout->text;
 
-    auto emit_segment = [&](int32_t seg_start, int32_t seg_end, bool rtl, float run_x, float baseline_y) {
-        if (seg_end <= seg_start) return;
-        const std::size_t b0 = t.byte_at(seg_start);
-        const std::size_t b1 = t.byte_at(seg_end);
-        const auto *run = state_->rasterize_or_get(font_css, ls, t.utf8.data() + b0, b1 - b0, rtl, raster_scale);
-        if (!run) return;
-        const auto &page = state_->pages[run->page_index];
-        const uint32_t v0 = static_cast<uint32_t>(snapshot->vertices.size());
-        const uint32_t i0 = static_cast<uint32_t>(snapshot->indices.size());
-        const float x0 = origin_x + run_x + run->ox;
-        const float y0 = origin_y + baseline_y + run->oy;
-        const float x1 = x0 + static_cast<float>(run->w) / raster_scale.value;
-        const float y1 = y0 + static_cast<float>(run->h) / raster_scale.value;
+    // A run is rasterized once, so its letters keep their joined shapes; its quad is cut at the graphemes' edges,
+    // each piece naming its grapheme, so a color range tints exactly its graphemes as per-glyph quads would.
+    auto emit_run = [&](const LineRecord &line, const VisualRun &run, float line_x, float baseline_y) {
+        const std::size_t b0 = t.byte_at(run.cp_start);
+        const std::size_t b1 = t.byte_at(run.cp_end);
+        const auto *raster =
+            state_->rasterize_or_get(font_css, ls, t.utf8.data() + b0, b1 - b0, run.rtl, raster_scale);
+        if (!raster) return;
+        const auto &page = state_->pages[raster->page_index];
+        const float x0 = origin_x + line_x + run.x + raster->ox;
+        const float y0 = origin_y + baseline_y + raster->oy;
+        const float y1 = y0 + static_cast<float>(raster->h) / raster_scale.value;
         const float inv = 1.0f / static_cast<float>(kAtlasSize);
-        const float u0 = static_cast<float>(run->x) * inv;
-        const float v_top = static_cast<float>(run->y) * inv;
-        const float u1 = static_cast<float>(run->x + run->w) * inv;
-        const float v_bot = static_cast<float>(run->y + run->h) * inv;
+        const float v_top = static_cast<float>(raster->y) * inv;
+        const float v_bot = static_cast<float>(raster->y + raster->h) * inv;
+        const auto x_at = [&](int32_t column) { return x0 + static_cast<float>(column) / raster_scale.value; };
+        const auto u_at = [&](int32_t column) { return static_cast<float>(raster->x + column) * inv; };
 
-        snapshot->vertices.push_back({x0, y0, u0, v_top, 255, 255, 255, 255});
-        snapshot->vertices.push_back({x1, y0, u1, v_top, 255, 255, 255, 255});
-        snapshot->vertices.push_back({x1, y1, u1, v_bot, 255, 255, 255, 255});
-        snapshot->vertices.push_back({x0, y1, u0, v_bot, 255, 255, 255, 255});
-        snapshot->indices.push_back(v0 + 0);
-        snapshot->indices.push_back(v0 + 1);
-        snapshot->indices.push_back(v0 + 2);
-        snapshot->indices.push_back(v0 + 0);
-        snapshot->indices.push_back(v0 + 2);
-        snapshot->indices.push_back(v0 + 3);
-        snapshot->source_ranges.push_back({v0, 4, seg_start, seg_end});
-
-        if (!snapshot->batches.empty() &&
-            snapshot->batches.back().atlas.value == page.id.value &&
-            snapshot->batches.back().atlas_generation == page.generation &&
-            snapshot->batches.back().mode == GlyphMode::Alpha) {
-            snapshot->batches.back().vertex_count += 4;
-            snapshot->batches.back().index_count += 6;
-        } else {
-            snapshot->batches.push_back({page.id, page.generation, GlyphMode::Alpha, v0, 4, i0, 6});
+        std::vector<const GraphemeEdge *> pieces;
+        for (const auto &edge : state_->line_edges(*layout, line))
+            if (edge.start >= run.cp_start && edge.end <= run.cp_end) pieces.push_back(&edge);
+        // Pieces meet at the next grapheme's left edge, rounded to a whole texel column of the raster, so each piece
+        // keeps the 1:1 texel mapping the renderer snaps whole runs by; the outer ones reach the raster's ink.
+        int32_t left = 0;
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            int32_t right = raster->w;
+            if (i + 1 < pieces.size()) {
+                const float edge = (origin_x + line_x + pieces[i + 1]->left - x0) * raster_scale.value;
+                right = std::clamp(static_cast<int32_t>(std::lround(edge)), left, raster->w);
+            }
+            const uint32_t v0 = static_cast<uint32_t>(snapshot->vertices.size());
+            const uint32_t i0 = static_cast<uint32_t>(snapshot->indices.size());
+            snapshot->vertices.push_back({x_at(left), y0, u_at(left), v_top, 255, 255, 255, 255});
+            snapshot->vertices.push_back({x_at(right), y0, u_at(right), v_top, 255, 255, 255, 255});
+            snapshot->vertices.push_back({x_at(right), y1, u_at(right), v_bot, 255, 255, 255, 255});
+            snapshot->vertices.push_back({x_at(left), y1, u_at(left), v_bot, 255, 255, 255, 255});
+            for (uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u}) snapshot->indices.push_back(v0 + index);
+            snapshot->source_ranges.push_back({v0, 4, pieces[i]->start, pieces[i]->end});
+            if (!snapshot->batches.empty() && snapshot->batches.back().atlas.value == page.id.value &&
+                snapshot->batches.back().atlas_generation == page.generation &&
+                snapshot->batches.back().mode == GlyphMode::Alpha) {
+                snapshot->batches.back().vertex_count += 4;
+                snapshot->batches.back().index_count += 6;
+            } else {
+                snapshot->batches.push_back({page.id, page.generation, GlyphMode::Alpha, v0, 4, i0, 6});
+            }
+            left = right;
         }
     };
 
@@ -1453,22 +1681,7 @@ std::shared_ptr<const PreparedGlyphs> TextEngine::publish_glyphs(
         const auto &line = layout->lines[static_cast<std::size_t>(li)];
         const float line_x = line_origin ? 0.0f : line.x;
         const float by = (line_origin ? 0.0f : line.y) + line.baseline;
-        for (const auto &run : line.runs) {
-            // A run splits at the color ranges' boundaries so highlighted text is tinted per piece.
-            std::vector<int32_t> cuts{run.cp_start, run.cp_end};
-            for (const auto &r : ranges) {
-                if (r.start > run.cp_start && r.start < run.cp_end) cuts.push_back(r.start);
-                if (r.end > run.cp_start && r.end < run.cp_end) cuts.push_back(r.end);
-            }
-            std::sort(cuts.begin(), cuts.end());
-            cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
-            for (std::size_t ci = 0; ci + 1 < cuts.size(); ++ci) {
-                const int32_t seg_start = cuts[ci], seg_end = cuts[ci + 1];
-                const float x = run.rtl ? run.x + run.width - state_->run_prefix_width(*layout, font_css, run, seg_end)
-                                        : run.x + state_->run_prefix_width(*layout, font_css, run, seg_start);
-                emit_segment(seg_start, seg_end, run.rtl, line_x + x, by);
-            }
-        }
+        for (const auto &run : line.runs) emit_run(line, run, line_x, by);
     }
 
     (void)mode;
@@ -1725,18 +1938,19 @@ std::vector<TextRect> TextEngine::selection_rects(TextPosition start, TextPositi
     int32_t b = state_->offset_of(*layout, end);
     if (a > b) std::swap(a, b);
     if (a == b) return out;
-    const auto font_css = state_->layout_font(*layout);
     for (const auto &l : layout->lines) {
+        // Selected graphemes side by side on the line make one rectangle; bidi text can split a range into several.
         bool covered = false;
-        for (const auto &run : l.runs) {
-            const int32_t s = std::max(a, run.cp_start);
-            const int32_t e = std::min(b, run.cp_end);
-            if (e <= s) continue;
-            const float sw = state_->run_prefix_width(*layout, font_css, run, s);
-            const float ew = state_->run_prefix_width(*layout, font_css, run, e);
-            const float x0 = l.x + (run.rtl ? run.x + run.width - ew : run.x + sw);
-            out.push_back({x0, l.y, std::max(0.0f, ew - sw), l.height});
-            covered = true;
+        bool open = false;
+        for (const auto &edge : state_->line_edges(*layout, l)) {
+            const bool selected = edge.start >= a && edge.start < b;
+            if (selected && open) {
+                out.back().width = std::max(out.back().width, l.x + edge.right - out.back().x);
+            } else if (selected) {
+                out.push_back({l.x + edge.left, l.y, edge.right - edge.left, l.height});
+                covered = true;
+            }
+            open = selected;
         }
         // A selection running on past a line it does not otherwise touch marks the line's end.
         if (!covered && a <= l.cp_end && b > l.cp_end && l.cp_raw_end > l.cp_end)
