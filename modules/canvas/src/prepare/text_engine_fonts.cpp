@@ -16,7 +16,8 @@ skb_font_handle_t load_system_font(skb_font_collection_t *fonts, const std::stri
                                    uint8_t family, SystemFontFallbackState &state) {
     const std::string key = std::to_string(static_cast<unsigned>(family)) + ":" + path;
     const auto previous = state.fonts.find(key);
-    if (previous != state.fonts.end()) return previous->second;
+    if (previous != state.fonts.end())
+        return previous->second;
     const auto handle = skb_font_collection_add_font(fonts, path.c_str(), family, nullptr);
     state.fonts.emplace(key, handle);
     return handle;
@@ -62,13 +63,14 @@ bool system_font_fallback(skb_font_collection_t *font_collection, const char *, 
 }
 
 skb_font_handle_t system_codepoint_fallback(skb_font_collection_t *fonts, const char *,
-                                           uint32_t codepoint, uint8_t family, void *context) {
+                                            uint32_t codepoint, uint8_t family, void *context) {
     auto &state = *static_cast<SystemFontFallbackState *>(context);
     const uint64_t key = (static_cast<uint64_t>(family) << 32) | codepoint;
     const auto previous = state.codepoints.find(key);
-    if (previous != state.codepoints.end()) return previous->second;
-    const auto candidates = system_font_fallbacks_for_codepoint(codepoint,
-        family == SKB_FONT_FAMILY_MONOSPACE, family == SKB_FONT_FAMILY_EMOJI);
+    if (previous != state.codepoints.end())
+        return previous->second;
+    const auto candidates = system_font_fallbacks_for_codepoint(
+        codepoint, family == SKB_FONT_FAMILY_MONOSPACE, family == SKB_FONT_FAMILY_EMOJI);
     skb_font_handle_t resolved = 0;
     for (const auto &font : candidates) {
         const auto handle = load_system_font(fonts, font.path, family, state);
@@ -100,9 +102,9 @@ bool FontCollection::valid() const {
 }
 
 bool FontCollection::add_font(const char *path, FontFamily family) {
-    const uint8_t skb_family =
-        family == FontFamily::Monospace ? SKB_FONT_FAMILY_MONOSPACE :
-        family == FontFamily::Emoji ? SKB_FONT_FAMILY_EMOJI : SKB_FONT_FAMILY_DEFAULT;
+    const uint8_t skb_family = family == FontFamily::Monospace ? SKB_FONT_FAMILY_MONOSPACE
+                               : family == FontFamily::Emoji   ? SKB_FONT_FAMILY_EMOJI
+                                                               : SKB_FONT_FAMILY_DEFAULT;
     if (!path || !skb_font_collection_add_font(state_->fonts, path, skb_family, nullptr))
         return false;
     ++state_->font_load_count;
@@ -113,9 +115,9 @@ bool FontCollection::add_font(const char *path, FontFamily family) {
 bool FontCollection::add_font_from_shared_data(const char *name,
                                                const std::shared_ptr<std::vector<uint8_t>> &data,
                                                FontFamily family) {
-    const uint8_t skb_family =
-        family == FontFamily::Monospace ? SKB_FONT_FAMILY_MONOSPACE :
-        family == FontFamily::Emoji ? SKB_FONT_FAMILY_EMOJI : SKB_FONT_FAMILY_DEFAULT;
+    const uint8_t skb_family = family == FontFamily::Monospace ? SKB_FONT_FAMILY_MONOSPACE
+                               : family == FontFamily::Emoji   ? SKB_FONT_FAMILY_EMOJI
+                                                               : SKB_FONT_FAMILY_DEFAULT;
     if (!name || !*name || !data || data->empty() || !valid() ||
         !skb_font_collection_add_font_from_data(state_->fonts, name, data->data(), data->size(),
                                                 nullptr, nullptr, skb_family, nullptr))
@@ -132,7 +134,7 @@ bool FontCollection::add_system_fallbacks() {
     skb_font_collection_set_on_font_fallback(state_->fonts, system_font_fallback,
                                              &state_->system_fonts);
     skb_font_collection_set_on_codepoint_fallback(state_->fonts, system_codepoint_fallback,
-                                                 &state_->system_fonts);
+                                                  &state_->system_fonts);
     return true;
 }
 

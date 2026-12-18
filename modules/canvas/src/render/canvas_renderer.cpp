@@ -1,4 +1,5 @@
-// UI renderer: construction, device objects and pipelines, custom effect registration, frames and stats.
+// UI renderer: construction, device objects and pipelines, custom effect registration, frames and
+// stats.
 
 #include "canvas_renderer_internal.h"
 #include "canvas_shader_tables.h"
@@ -17,8 +18,8 @@ namespace {
 
 template <typename Table>
 bool create_shader(CanvasRendererImpl::State &state, const Table &table, nkgpu_shader &out_shader) {
-    return gpu_result(state, nkgpu_shader_create_from_table(state.renderer, table,
-                                                            std::size(table), &out_shader));
+    return gpu_result(state, nkgpu_shader_create_from_table(state.renderer, table, std::size(table),
+                                                            &out_shader));
 }
 
 struct VertexAttribute {
@@ -41,8 +42,8 @@ struct PipelineOptions {
 };
 
 bool create_pipeline(CanvasRendererImpl::State &state, nkgpu_shader shader, uint32_t stride,
-                     std::span<const VertexAttribute> attributes,
-                     const PipelineOptions &options, nkgpu_pipeline &out_pipeline) {
+                     std::span<const VertexAttribute> attributes, const PipelineOptions &options,
+                     nkgpu_pipeline &out_pipeline) {
     nkgpu_pipeline_builder builder{};
     if (!gpu_result(state, nkgpu_pipeline_begin(state.renderer, shader, stride, &builder)))
         return false;
@@ -52,9 +53,11 @@ bool create_pipeline(CanvasRendererImpl::State &state, nkgpu_shader shader, uint
             return false;
     }
     if ((options.instanced &&
-         !gpu_result(state, nkgpu_pipeline_vertex_buffer(builder, 0, stride, NKGPU_VERTEXSTEP_PER_INSTANCE, 1))) ||
-        !gpu_result(state, nkgpu_pipeline_index_type(builder, options.instanced ? NKGPU_INDEXTYPE_NONE
-                                                                                : NKGPU_INDEXTYPE_UINT32)) ||
+         !gpu_result(state, nkgpu_pipeline_vertex_buffer(builder, 0, stride,
+                                                         NKGPU_VERTEXSTEP_PER_INSTANCE, 1))) ||
+        !gpu_result(state, nkgpu_pipeline_index_type(builder, options.instanced
+                                                                  ? NKGPU_INDEXTYPE_NONE
+                                                                  : NKGPU_INDEXTYPE_UINT32)) ||
         (options.blend && !gpu_result(state, nkgpu_pipeline_blend(builder, options.blend))) ||
         (options.stencil && !gpu_result(state, nkgpu_pipeline_stencil(builder, options.stencil))) ||
         (options.depth_stencil && !gpu_result(state, nkgpu_pipeline_depth_stencil(builder, 1))) ||
@@ -109,8 +112,8 @@ bool create_custom_effect(CanvasRendererImpl::State &state,
     auto standard = std::to_array(shader_source::effect_default_table);
     for (auto &entry : standard)
         entry.fragment = fragment;
-    if (!gpu_result(state, nkgpu_shader_create_from_table(
-                               state.renderer, standard.data(), standard.size(), &out_shader)))
+    if (!gpu_result(state, nkgpu_shader_create_from_table(state.renderer, standard.data(),
+                                                          standard.size(), &out_shader)))
         return false;
     const auto blend = premultiplied_blend();
     PipelineOptions options{};
@@ -181,17 +184,15 @@ bool ensure_fill_stencil_pipeline(CanvasRendererImpl::State &state, bool even_od
         !create_shader(state, shader_source::solid_default_table, state.solid_shader))
         return false;
     const auto stencil =
-        even_odd
-            ? make_stencil_state(
-                  stencil_face(NKGPU_COMPAREFUNC_ALWAYS, NKGPU_STENCILOP_KEEP,
-                               NKGPU_STENCILOP_KEEP, NKGPU_STENCILOP_INVERT),
-                  stencil_face(NKGPU_COMPAREFUNC_ALWAYS, NKGPU_STENCILOP_KEEP,
-                               NKGPU_STENCILOP_KEEP, NKGPU_STENCILOP_INVERT))
-            : make_stencil_state(
-                  stencil_face(NKGPU_COMPAREFUNC_ALWAYS, NKGPU_STENCILOP_KEEP,
-                               NKGPU_STENCILOP_KEEP, NKGPU_STENCILOP_INCREMENT_WRAP),
-                  stencil_face(NKGPU_COMPAREFUNC_ALWAYS, NKGPU_STENCILOP_KEEP,
-                               NKGPU_STENCILOP_KEEP, NKGPU_STENCILOP_DECREMENT_WRAP));
+        even_odd ? make_stencil_state(stencil_face(NKGPU_COMPAREFUNC_ALWAYS, NKGPU_STENCILOP_KEEP,
+                                                   NKGPU_STENCILOP_KEEP, NKGPU_STENCILOP_INVERT),
+                                      stencil_face(NKGPU_COMPAREFUNC_ALWAYS, NKGPU_STENCILOP_KEEP,
+                                                   NKGPU_STENCILOP_KEEP, NKGPU_STENCILOP_INVERT))
+                 : make_stencil_state(
+                       stencil_face(NKGPU_COMPAREFUNC_ALWAYS, NKGPU_STENCILOP_KEEP,
+                                    NKGPU_STENCILOP_KEEP, NKGPU_STENCILOP_INCREMENT_WRAP),
+                       stencil_face(NKGPU_COMPAREFUNC_ALWAYS, NKGPU_STENCILOP_KEEP,
+                                    NKGPU_STENCILOP_KEEP, NKGPU_STENCILOP_DECREMENT_WRAP));
     PipelineOptions options{};
     options.stencil = &stencil;
     options.set_color_mask = true;
@@ -325,8 +326,8 @@ bool (*ensure_blur)(CanvasRendererImpl::State &) = nullptr;
 bool (*ensure_drop_shadow)(CanvasRendererImpl::State &) = nullptr;
 bool (*ensure_mask)(CanvasRendererImpl::State &) = nullptr;
 bool (*ensure_surface_mesh)(CanvasRendererImpl::State &) = nullptr;
-bool (*apply_effect_region)(CanvasRendererImpl &, ResourceId, const EffectDescriptor &, float, float,
-                            float, float) = nullptr;
+bool (*apply_effect_region)(CanvasRendererImpl &, ResourceId, const EffectDescriptor &, float,
+                            float, float, float) = nullptr;
 bool (*apply_custom_effect_region)(CanvasRendererImpl &, ResourceId, const CustomEffectDescriptor &,
                                    float, float, float, float) = nullptr;
 bool (*apply_mask)(CanvasRendererImpl &, ResourceId, const MaskDescriptor &,
@@ -347,14 +348,16 @@ void register_display_list_renderer_hooks() {
 }
 
 void register_surface_mesh_renderer_hooks() {
-    renderer_hooks::ensure_surface_mesh = &canvas_renderer_detail::ensure_surface_mesh_pipeline_impl;
+    renderer_hooks::ensure_surface_mesh =
+        &canvas_renderer_detail::ensure_surface_mesh_pipeline_impl;
     renderer_hooks::draw_surface_mesh = &canvas_renderer_detail::draw_surface_mesh_impl;
 }
 
 CanvasRendererImpl::CanvasRendererImpl(nk_surface surface) : CanvasRendererImpl(surface, nullptr) {}
 
-CanvasRendererImpl::CanvasRendererImpl(nk_surface surface, const nk_surface_frame_target *frame_target,
-                               const UiStreamBufferConfig &streams)
+CanvasRendererImpl::CanvasRendererImpl(nk_surface surface,
+                                       const nk_surface_frame_target *frame_target,
+                                       const UiStreamBufferConfig &streams)
     : state_(new State) {
     state_->stream_config = streams;
     state_->surface = surface;
@@ -406,8 +409,7 @@ bool CanvasRendererImpl::initialize() {
         {4, offsetof(QuadInstance, color), NKGPU_VERTEXFORMAT_FLOAT4},
         {5, offsetof(QuadInstance, params), NKGPU_VERTEXFORMAT_FLOAT4},
         {6, offsetof(QuadInstance, clip), NKGPU_VERTEXFORMAT_SHORT4N},
-        {7, offsetof(QuadInstance, radii), NKGPU_VERTEXFORMAT_FLOAT4}
-    };
+        {7, offsetof(QuadInstance, radii), NKGPU_VERTEXFORMAT_FLOAT4}};
     // Only shadows consume the final attribute (the four corner radii).
     const auto paint_attributes = std::span{quad_attributes}.first<7>();
 
@@ -438,7 +440,8 @@ bool CanvasRendererImpl::initialize() {
         return false;
     const auto &config = state_->stream_config;
     const uint64_t initial_bytes = uint64_t{config.vertex_page_bytes} +
-        uint64_t{config.small_vertex_page_bytes} * 2 + config.index_page_bytes;
+                                   uint64_t{config.small_vertex_page_bytes} * 2 +
+                                   config.index_page_bytes;
     const auto valid_page = [](uint32_t bytes) {
         return bytes && !(bytes & 3) && bytes <= uint32_t{INT32_MAX};
     };
@@ -447,7 +450,8 @@ bool CanvasRendererImpl::initialize() {
         return fail(*state_, "invalid UI stream buffer configuration");
     const auto create_stream = [this](size_t index, uint32_t size, nkgpu_buffer_usage usage,
                                       nkgpu_buffer &buffer) {
-        if (!gpu_result(*state_, nkgpu_buffer_create_stream(state_->renderer, size, usage, &buffer)))
+        if (!gpu_result(*state_,
+                        nkgpu_buffer_create_stream(state_->renderer, size, usage, &buffer)))
             return false;
         auto &pool = state_->streams[index];
         pool.usage = usage;
@@ -457,8 +461,10 @@ bool CanvasRendererImpl::initialize() {
         return true;
     };
     if (!create_stream(0, config.vertex_page_bytes, NKGPU_BUFFER_VERTEX, state_->solid_vertices) ||
-        !create_stream(1, config.small_vertex_page_bytes, NKGPU_BUFFER_VERTEX, state_->composite_vertices) ||
-        !create_stream(2, config.small_vertex_page_bytes, NKGPU_BUFFER_VERTEX, state_->surface_mesh_vertices) ||
+        !create_stream(1, config.small_vertex_page_bytes, NKGPU_BUFFER_VERTEX,
+                       state_->composite_vertices) ||
+        !create_stream(2, config.small_vertex_page_bytes, NKGPU_BUFFER_VERTEX,
+                       state_->surface_mesh_vertices) ||
         !create_stream(3, config.index_page_bytes, NKGPU_BUFFER_INDEX, state_->indices))
         return false;
     state_->stats.gpu_resources = 31;
@@ -485,7 +491,8 @@ bool CanvasRendererImpl::lost() const {
 
 bool CanvasRendererImpl::encodePassCommands() {
     if (!state_ || !state_->in_frame || state_->in_pass || state_->recording)
-        return state_ ? fail(*state_, "pass encoding requires an immediate frame between passes") : false;
+        return state_ ? fail(*state_, "pass encoding requires an immediate frame between passes")
+                      : false;
     state_->encoding_pass = true;
     return true;
 }
@@ -504,7 +511,8 @@ bool CanvasRendererImpl::beginFrame(bool record, const nk_surface_frame_target *
     ++state_->frame_serial;
     if (!state_->frame_serial)
         ++state_->frame_serial;
-    for (auto &pass : state_->prepared_passes) pass.prepared = false;
+    for (auto &pass : state_->prepared_passes)
+        pass.prepared = false;
     state_->recording = record;
     state_->encoding_pass = false;
     state_->has_frame_target = frame_target != nullptr;
@@ -589,7 +597,8 @@ bool CanvasRendererImpl::endFrame() {
 void CanvasRendererImpl::abortFrame() {
     if (!state_ || !state_->in_frame)
         return;
-    if (state_->batch.id) nkgpu_batch_destroy(state_->batch);
+    if (state_->batch.id)
+        nkgpu_batch_destroy(state_->batch);
     state_->batch = {};
     state_->record_commands.clear();
     nkgpu_frame_abort(state_->renderer);
@@ -603,18 +612,23 @@ void CanvasRendererImpl::abortFrame() {
         if (it->second.last_used_frame == state_->frame_serial) {
             destroy_cached_effect(*state_, it->second);
             it = state_->effect_cache.erase(it);
-        } else ++it;
+        } else
+            ++it;
     }
     for (auto it = state_->raster_cache.begin(); it != state_->raster_cache.end();) {
         if (it->second.last_used_frame == state_->frame_serial) {
             it = erase_raster_cache_entry(*state_, it);
-        } else ++it;
+        } else
+            ++it;
     }
     state_->target_aliases.clear();
-    for (auto &[id, surface] : state_->surfaces) surface.generation = 0;
+    for (auto &[id, surface] : state_->surfaces)
+        surface.generation = 0;
 }
 
-bool CanvasRendererImpl::resourceLimited() const { return state_ && state_->resource_limited; }
+bool CanvasRendererImpl::resourceLimited() const {
+    return state_ && state_->resource_limited;
+}
 
 CanvasRendererStats CanvasRendererImpl::stats() const {
     if (!state_)
@@ -676,16 +690,18 @@ std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface) {
     return std::make_unique<CanvasRendererImpl>(surface);
 }
 
-std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface,
-                                               const nk_surface_frame_target *frame_target) {
+std::unique_ptr<CanvasRenderer>
+create_canvas_renderer(nk_surface surface, const nk_surface_frame_target *frame_target) {
     if (!surface)
         return nullptr;
     return std::make_unique<CanvasRendererImpl>(surface, frame_target);
 }
 
 std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface,
-    const nk_surface_frame_target *frame_target, const UiStreamBufferConfig &streams) {
-    if (!surface) return nullptr;
+                                                       const nk_surface_frame_target *frame_target,
+                                                       const UiStreamBufferConfig &streams) {
+    if (!surface)
+        return nullptr;
     return std::make_unique<CanvasRendererImpl>(surface, frame_target, streams);
 }
 

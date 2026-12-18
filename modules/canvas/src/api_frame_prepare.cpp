@@ -1,5 +1,5 @@
-// Per-frame preparation both frame builders share: visible text, cached path geometry, paints, effect cache keys and
-// plan statistics.
+// Per-frame preparation both frame builders share: visible text, cached path geometry, paints,
+// effect cache keys and plan statistics.
 
 #include "api_internal.h"
 
@@ -47,7 +47,8 @@ namespace nkcanvas_api {
 // Called with resources_mutex held after failed glyph preparation.
 nkcanvas_result text_resource_failure(nkcanvas_result fallback) {
     for (const auto &slot : resources)
-        if (slot.text && slot.text->resource_limited()) return NKCANVAS_ERROR_RESOURCE_LIMIT;
+        if (slot.text && slot.text->resource_limited())
+            return NKCANVAS_ERROR_RESOURCE_LIMIT;
     return fallback;
 }
 
@@ -83,15 +84,15 @@ PathCacheKey path_cache_key(nkcanvas_resource path, const std::array<float, 6> &
 }
 
 // Retain bounded viewport snapshots without mutating an earlier command's range.
-std::pair<uint32_t, uint32_t> visible_text_line_range(
-    ResourceSlot &layout, const nkcanvas::RenderCommand &command,
-    const std::array<float, 6> &transform, const nkcanvas_frame_info &frame,
-    const nkcanvas::RenderTargetDescriptor &target) {
+std::pair<uint32_t, uint32_t>
+visible_text_line_range(ResourceSlot &layout, const nkcanvas::RenderCommand &command,
+                        const std::array<float, 6> &transform, const nkcanvas_frame_info &frame,
+                        const nkcanvas::RenderTargetDescriptor &target) {
     float min_y = -INFINITY, max_y = INFINITY;
     // Rotated/skewed text keeps the full preparation path. Axis-aligned text
     // can map the framebuffer/scissor bounds back to its local vertical range.
-    if (transform[1] == 0 && transform[2] == 0 && transform[3] != 0 &&
-        target.origin_x == 0.0f && target.origin_y == 0.0f) {
+    if (transform[1] == 0 && transform[2] == 0 && transform[3] != 0 && target.origin_x == 0.0f &&
+        target.origin_y == 0.0f) {
         float top = 0;
         float bottom = target.height > 0 ? static_cast<float>(target.height)
                                          : static_cast<float>(frame.framebuffer_height);
@@ -112,15 +113,16 @@ std::pair<uint32_t, uint32_t> visible_text_line_range(
 // Horizontal counterpart of visible_text_line_range, in layout units relative to
 // the command origin. Very long lines publish only the glyphs inside it, so a row
 // shifts it by its own offset.
-nkcanvas::GlyphWindow visible_text_window(
-    const nkcanvas::RenderCommand &command, const std::array<float, 6> &transform,
-    const nkcanvas_frame_info &frame, const nkcanvas::RenderTargetDescriptor &target) {
-    if (transform[1] != 0 || transform[2] != 0 || transform[0] == 0 ||
-        target.origin_x != 0.0f || target.origin_y != 0.0f)
+nkcanvas::GlyphWindow visible_text_window(const nkcanvas::RenderCommand &command,
+                                          const std::array<float, 6> &transform,
+                                          const nkcanvas_frame_info &frame,
+                                          const nkcanvas::RenderTargetDescriptor &target) {
+    if (transform[1] != 0 || transform[2] != 0 || transform[0] == 0 || target.origin_x != 0.0f ||
+        target.origin_y != 0.0f)
         return {};
     float left = 0;
     float right = target.width > 0 ? static_cast<float>(target.width)
-                                  : static_cast<float>(frame.framebuffer_width);
+                                   : static_cast<float>(frame.framebuffer_width);
     if (command.has_scissor) {
         left = std::max(left, command.scissor_x);
         right = std::min(right, command.scissor_x + command.scissor_width);
@@ -138,17 +140,20 @@ nkcanvas::GlyphWindow row_window(nkcanvas::GlyphWindow window, float row_x) {
     return window;
 }
 
-std::shared_ptr<nkcanvas::PreparedGlyphs> prepare_visible_text(
-    ResourceSlot &layout, const nkcanvas::RenderCommand &command,
-    const std::array<float, 6> &transform, const nkcanvas_frame_info &frame,
-    const nkcanvas::RenderTargetDescriptor &target, int32_t scale_key, float scale) {
+std::shared_ptr<nkcanvas::PreparedGlyphs>
+prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &command,
+                     const std::array<float, 6> &transform, const nkcanvas_frame_info &frame,
+                     const nkcanvas::RenderTargetDescriptor &target, int32_t scale_key,
+                     float scale) {
     const auto lines = visible_text_line_range(layout, command, transform, frame, target);
     const auto key = std::make_tuple(scale_key, lines.first, lines.second);
     auto found = layout.visible_text_glyphs.find(key);
     if (found == layout.visible_text_glyphs.end()) {
         if (layout.visible_text_glyphs.size() >= 16)
             layout.visible_text_glyphs.clear();
-        found = layout.visible_text_glyphs.emplace(key, std::make_shared<nkcanvas::PreparedGlyphs>()).first;
+        found =
+            layout.visible_text_glyphs.emplace(key, std::make_shared<nkcanvas::PreparedGlyphs>())
+                .first;
     }
     auto glyphs = found->second;
     if (!layout.text->prepared_glyphs_current(*glyphs)) {
@@ -173,7 +178,8 @@ std::shared_ptr<nkcanvas::PreparedGlyphs> prepare_visible_text(
         glyphs->end_line = static_cast<int32_t>(lines.second);
         glyphs->pixel_scale = scale;
         glyphs->mode = nkcanvas::GlyphMode::Alpha;
-        std::map<std::pair<int32_t, uint32_t>, std::shared_ptr<const nkcanvas::PreparedGlyphs>> retained_rows;
+        std::map<std::pair<int32_t, uint32_t>, std::shared_ptr<const nkcanvas::PreparedGlyphs>>
+            retained_rows;
         bool complete = true;
         for (uint32_t index = lines.first; index < lines.second; ++index) {
             auto row = layout.text->published_glyphs_for_line(
@@ -225,7 +231,8 @@ std::shared_ptr<nkcanvas::PreparedGlyphs> prepare_visible_text(
 constexpr uint16_t kBackdropRootTargetSlot = 0x8000;
 
 nkcanvas::ResourceId backdrop_root_target() {
-    return nkcanvas::make_resource_id(nkcanvas::ResourceKind::RenderTarget, 1, kBackdropRootTargetSlot);
+    return nkcanvas::make_resource_id(nkcanvas::ResourceKind::RenderTarget, 1,
+                                      kBackdropRootTargetSlot);
 }
 
 void append_backdrop_window_composite(nkcanvas::RenderPlan &plan, nkcanvas::ResourceId root_target,
@@ -238,7 +245,8 @@ void append_backdrop_window_composite(nkcanvas::RenderPlan &plan, nkcanvas::Reso
     plan.dependencies.push_back({root_target, window_target});
 }
 
-void accumulate_render_plan_stats(nkcanvas_renderer_stats &stats, const nkcanvas::RenderPlan &plan) {
+void accumulate_render_plan_stats(nkcanvas_renderer_stats &stats,
+                                  const nkcanvas::RenderPlan &plan) {
     stats.compositor.isolated_layers += plan.isolated_layers;
     stats.compositor.bounded_layers += plan.bounded_layers;
     for (const auto &pass : plan.passes) {
@@ -263,11 +271,13 @@ std::array<float, 6> placement_transform(const std::array<float, 6> &transform) 
 PreparedPathCacheEntry *prepare_cached_path(RendererSlot &renderer, nkcanvas_resource path_handle,
                                             const ResourceSlot &path,
                                             const std::array<float, 6> &transform,
-                                            float pixel_scale, const nkcanvas::RenderCommand &command) {
+                                            float pixel_scale,
+                                            const nkcanvas::RenderCommand &command) {
     const PathCacheKey key = path_cache_key(path_handle, transform, pixel_scale, command);
     if (const auto found = renderer.paths.find(key); found != renderer.paths.end()) {
         ++renderer.stats.paths.cache.hits;
-        renderer.path_recency.splice(renderer.path_recency.begin(), renderer.path_recency, found->second.recency);
+        renderer.path_recency.splice(renderer.path_recency.begin(), renderer.path_recency,
+                                     found->second.recency);
         return &found->second;
     }
     ++renderer.stats.paths.cache.misses;
@@ -298,7 +308,8 @@ PreparedPathCacheEntry *prepare_cached_path(RendererSlot &renderer, nkcanvas_res
     renderer.stats.paths.vertices_generated += geometry.vertices.size();
     renderer.stats.paths.geometry_bytes_allocated += geometry_bytes;
     {
-        auto cached_geometry = std::make_shared<const nkcanvas::PreparedGeometry>(std::move(geometry));
+        auto cached_geometry =
+            std::make_shared<const nkcanvas::PreparedGeometry>(std::move(geometry));
         // Evict only the least recently used geometry. Clearing the entire
         // cache lets transient paths repeatedly discard frequently drawn icons.
         constexpr size_t max_cached_paths = 256;
@@ -382,15 +393,16 @@ nkcanvas_result acquire_render_surface(nk_surface surface, const nkcanvas_frame_
     if (threaded) {
         nk::core::drain_standalone_frame_completions();
 #if defined(__ANDROID__)
-        /* The first frame can outlast the next Android frame callback. A frame still in flight on this
-           surface is retryable, not a rendering failure. */
+        /* The first frame can outlast the next Android frame callback. A frame still in flight on
+           this surface is retryable, not a rendering failure. */
         if (nk::core::surface_has_open_frame(surface))
             return NKCANVAS_ERROR_RESOURCE_LIMIT;
 #endif
         const nk_result acquire_status = nk_surface_acquire_frame(surface, &out_frame, &out_target);
         if (acquire_status != NK_OK) {
             nk::core::drain_standalone_frame_completions();
-            const nk_result retry_status = nk_surface_acquire_frame(surface, &out_frame, &out_target);
+            const nk_result retry_status =
+                nk_surface_acquire_frame(surface, &out_frame, &out_target);
             if (retry_status != NK_OK)
                 return map_surface_status(retry_status);
         }
@@ -493,9 +505,9 @@ struct PlanPrepareContext {
 
     nkcanvas::ResourceId allocate_row_target() {
         while (next_row_target_slot >= 0x8000u) {
-            const auto candidate = nkcanvas::make_resource_id(
-                nkcanvas::ResourceKind::RenderTarget, 1,
-                static_cast<uint16_t>(next_row_target_slot--));
+            const auto candidate =
+                nkcanvas::make_resource_id(nkcanvas::ResourceKind::RenderTarget, 1,
+                                           static_cast<uint16_t>(next_row_target_slot--));
             if (occupied_row_targets.insert(candidate.value).second)
                 return candidate;
         }
@@ -505,8 +517,8 @@ struct PlanPrepareContext {
 
 bool prepare_mask_image(PlanPrepareContext &ctx, const nkcanvas::RenderPass &pass) {
     ctx.storage.frame_stage = "mask image";
-    auto *image = resolve_retained(nkcanvas_resource{pass.mask.image.value},
-                                   nkcanvas::ResourceKind::Image);
+    auto *image =
+        resolve_retained(nkcanvas_resource{pass.mask.image.value}, nkcanvas::ResourceKind::Image);
     if (!image) {
         ctx.storage.invalid_reason = "a mask image resource was destroyed";
         return false;
@@ -545,12 +557,11 @@ bool prepare_mask_image(PlanPrepareContext &ctx, const nkcanvas::RenderPass &pas
 bool prepare_path_command(PlanPrepareContext &ctx, nkcanvas::RenderCommand &command,
                           size_t command_index, std::vector<size_t> &dropped_commands) {
     ctx.storage.frame_stage = "path: resolve resources";
-    auto *path = resolve_retained(nkcanvas_resource{command.resource.value},
-                                  nkcanvas::ResourceKind::Path);
-    auto *paint = command.paint.value
-                      ? resolve_retained(nkcanvas_resource{command.paint.value},
-                                         nkcanvas::ResourceKind::Paint)
-                      : nullptr;
+    auto *path =
+        resolve_retained(nkcanvas_resource{command.resource.value}, nkcanvas::ResourceKind::Path);
+    auto *paint = command.paint.value ? resolve_retained(nkcanvas_resource{command.paint.value},
+                                                         nkcanvas::ResourceKind::Paint)
+                                      : nullptr;
     if (!path || (command.paint.value && !paint) ||
         ctx.prepared_slot > std::numeric_limits<uint16_t>::max()) {
         ctx.storage.invalid_reason = !path ? "a path resource was destroyed"
@@ -575,25 +586,21 @@ bool prepare_path_command(PlanPrepareContext &ctx, nkcanvas::RenderCommand &comm
         ctx.storage.invalid_reason = "out of memory preparing a path";
         return false;
     }
-    if (!cached ||
-        !prepared->set_view(kind, cached->geometry, paint_color(paint, tessellation))) {
+    if (!cached || !prepared->set_view(kind, cached->geometry, paint_color(paint, tessellation))) {
         if (ctx.options.skip_empty_paths) {
             static uint32_t skipped_reports = 0;
             if (skipped_reports < 8) {
                 ++skipped_reports;
-                std::fprintf(stderr,
-                             "UIKit render skipped a custom %s path with no drawable geometry "
-                             "(width %g, device scale %g, transform %g %g %g %g %g %g)\n",
-                             command.kind == nkcanvas::RenderCommandKind::StrokePath ? "stroke"
-                                                                                     : "fill",
-                             static_cast<double>(command.stroke_width),
-                             static_cast<double>(ctx.frame_info.pixel_scale),
-                             static_cast<double>(tessellation[0]),
-                             static_cast<double>(tessellation[1]),
-                             static_cast<double>(tessellation[2]),
-                             static_cast<double>(tessellation[3]),
-                             static_cast<double>(tessellation[4]),
-                             static_cast<double>(tessellation[5]));
+                std::fprintf(
+                    stderr,
+                    "UIKit render skipped a custom %s path with no drawable geometry "
+                    "(width %g, device scale %g, transform %g %g %g %g %g %g)\n",
+                    command.kind == nkcanvas::RenderCommandKind::StrokePath ? "stroke" : "fill",
+                    static_cast<double>(command.stroke_width),
+                    static_cast<double>(ctx.frame_info.pixel_scale),
+                    static_cast<double>(tessellation[0]), static_cast<double>(tessellation[1]),
+                    static_cast<double>(tessellation[2]), static_cast<double>(tessellation[3]),
+                    static_cast<double>(tessellation[4]), static_cast<double>(tessellation[5]));
             }
             dropped_commands.push_back(command_index);
             return true;
@@ -602,15 +609,15 @@ bool prepare_path_command(PlanPrepareContext &ctx, nkcanvas::RenderCommand &comm
     }
     auto *prepared_path = prepared.get();
     ctx.storage.paths.push_back(std::move(prepared));
-    const auto prepared_id = nkcanvas::make_resource_id(
-        nkcanvas::ResourceKind::Path, ctx.options.prepared_generation,
-        static_cast<uint16_t>(ctx.prepared_slot++));
+    const auto prepared_id =
+        nkcanvas::make_resource_id(nkcanvas::ResourceKind::Path, ctx.options.prepared_generation,
+                                   static_cast<uint16_t>(ctx.prepared_slot++));
     command.resource = prepared_id;
     command.transform = placement_transform(transform);
     if (ctx.options.custom_payload_only) {
         command.content_generation =
-            (static_cast<uint64_t>(PathCacheKeyHash{}(path_cache_key(
-                 path_handle, tessellation, ctx.frame_info.pixel_scale, command))) ^
+            (static_cast<uint64_t>(PathCacheKeyHash{}(
+                 path_cache_key(path_handle, tessellation, ctx.frame_info.pixel_scale, command))) ^
              (static_cast<uint64_t>(command.paint.value) << 32)) *
             UINT64_C(1099511628211);
         if (!command.content_generation)
@@ -630,11 +637,11 @@ bool prepare_path_command(PlanPrepareContext &ctx, nkcanvas::RenderCommand &comm
 bool prepare_image_command(PlanPrepareContext &ctx, nkcanvas::RenderCommand &command) {
     const uint32_t source_resource = command.resource.value;
     ctx.storage.frame_stage = "image: resolve resource";
-    auto *image = resolve_retained(nkcanvas_resource{command.resource.value},
-                                   nkcanvas::ResourceKind::Image);
+    auto *image =
+        resolve_retained(nkcanvas_resource{command.resource.value}, nkcanvas::ResourceKind::Image);
     if (!image || ctx.prepared_slot > std::numeric_limits<uint16_t>::max()) {
-        ctx.storage.invalid_reason = !image ? "an image resource was destroyed"
-                                            : "too many prepared resources in one frame";
+        ctx.storage.invalid_reason =
+            !image ? "an image resource was destroyed" : "too many prepared resources in one frame";
         return false;
     }
     auto prepared = std::make_shared<nkcanvas::PreparedTexture>();
@@ -654,9 +661,9 @@ bool prepare_image_command(PlanPrepareContext &ctx, nkcanvas::RenderCommand &com
                            : nkcanvas::prepare_rgba8_pixels(image->pixels);
     auto *prepared_image = prepared.get();
     ctx.storage.images.push_back(std::move(prepared));
-    const auto prepared_id = nkcanvas::make_resource_id(
-        nkcanvas::ResourceKind::Image, ctx.options.prepared_generation,
-        static_cast<uint16_t>(ctx.prepared_slot++));
+    const auto prepared_id =
+        nkcanvas::make_resource_id(nkcanvas::ResourceKind::Image, ctx.options.prepared_generation,
+                                   static_cast<uint16_t>(ctx.prepared_slot++));
     command.resource = prepared_id;
     if (ctx.options.scale_to_device)
         command.transform = device_transform(command.transform, ctx.frame_info.pixel_scale);
@@ -679,7 +686,7 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
     auto *layout = resolve_retained(nkcanvas_resource{command.resource.value},
                                     nkcanvas::ResourceKind::TextLayout);
     if (!layout || !layout->text || ctx.prepared_slot > std::numeric_limits<uint16_t>::max()) {
-        ctx.storage.invalid_reason = !layout ? "a text layout resource was destroyed"
+        ctx.storage.invalid_reason = !layout         ? "a text layout resource was destroyed"
                                      : !layout->text ? "a text layout has no text engine"
                                                      : "too many prepared resources in one frame";
         return false;
@@ -697,8 +704,8 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
     }
     const int32_t raster_scale_key = scale.key;
     const float raster_scale = scale.value;
-    const auto visible = visible_text_line_range(*layout, command, transform,
-                                                 ctx.frame_info, pass.target_descriptor);
+    const auto visible = visible_text_line_range(*layout, command, transform, ctx.frame_info,
+                                                 pass.target_descriptor);
     const uint32_t row_count = visible.second - visible.first;
     const auto base_window =
         visible_text_window(command, transform, ctx.frame_info, pass.target_descriptor);
@@ -764,24 +771,23 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
             row_command.content_generation = content_generation;
             if (ctx.options.custom_payload_only)
                 row_command.custom_payload = false;
-            if (!ctx.frame_resources.bind_text(row_command.resource, *row,
-                                               content_generation, {source_resource})) {
+            if (!ctx.frame_resources.bind_text(row_command.resource, *row, content_generation,
+                                               {source_resource})) {
                 valid = false;
                 break;
             }
             if (ctx.options.promote_row_rasters && stable_placement && stable_content &&
-                row_count > 1 && row_count <= 96 && transform[1] == 0.0f &&
-                transform[2] == 0.0f && transform[0] > 0.0f && transform[3] > 0.0f &&
-                !row->vertices.empty()) {
+                row_count > 1 && row_count <= 96 && transform[1] == 0.0f && transform[2] == 0.0f &&
+                transform[0] > 0.0f && transform[3] > 0.0f && !row->vertices.empty()) {
                 float min_y = INFINITY, max_y = -INFINITY;
                 for (const auto &vertex : row->vertices) {
                     min_y = std::min(min_y, vertex.y);
                     max_y = std::max(max_y, vertex.y);
                 }
-                const double top_value = std::floor(
-                    (min_y + row_command.y) * transform[3] + transform[5] - 2.0f);
-                const double bottom_value = std::ceil(
-                    (max_y + row_command.y) * transform[3] + transform[5] + 2.0f);
+                const double top_value =
+                    std::floor((min_y + row_command.y) * transform[3] + transform[5] - 2.0f);
+                const double bottom_value =
+                    std::ceil((max_y + row_command.y) * transform[3] + transform[5] + 2.0f);
                 const int target_width = pass.target_descriptor.width > 0
                                              ? pass.target_descriptor.width
                                              : ctx.frame_info.framebuffer_width;
@@ -801,7 +807,8 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
                         raster.cache_key = row_command.content_generation;
                         auto raster_command = row_command;
                         raster_command.transform[5] +=
-                            raster_command.y * raster_command.transform[3] - static_cast<float>(top);
+                            raster_command.y * raster_command.transform[3] -
+                            static_cast<float>(top);
                         raster_command.y = 0.0f;
                         raster_command.has_scissor = false;
                         raster_command.opacity = 1.0f;
@@ -838,17 +845,16 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
     }
 
     auto viewport_glyphs =
-        prepare_visible_text(*layout, command, transform, ctx.frame_info,
-                             pass.target_descriptor, raster_scale_key, raster_scale);
+        prepare_visible_text(*layout, command, transform, ctx.frame_info, pass.target_descriptor,
+                             raster_scale_key, raster_scale);
     if (!viewport_glyphs)
         return false;
     auto *glyphs = viewport_glyphs.get();
-    const auto prepared_id = nkcanvas::make_resource_id(
-        nkcanvas::ResourceKind::TextLayout, ctx.options.prepared_generation,
-        static_cast<uint16_t>(ctx.prepared_slot++));
+    const auto prepared_id = nkcanvas::make_resource_id(nkcanvas::ResourceKind::TextLayout,
+                                                        ctx.options.prepared_generation,
+                                                        static_cast<uint16_t>(ctx.prepared_slot++));
     const uint64_t content_generation =
-        (static_cast<uint64_t>(source_resource) << 32) ^
-        layout->text->layout_generation() ^
+        (static_cast<uint64_t>(source_resource) << 32) ^ layout->text->layout_generation() ^
         (layout->text->font_collection_generation() +
          layout->text_content_revision * UINT64_C(0x9e3779b97f4a7c15));
     ctx.storage.frame_stage = "glyph batch: bind glyphs";
@@ -879,29 +885,30 @@ bool prepare_composite_target_command(PlanPrepareContext &ctx, nkcanvas::RenderC
             return false;
         }
         if (ctx.options.on_dependency)
-            ctx.options.on_dependency(nkcanvas_resource{command.resource.value},
-                                      *surface_slot, ctx.options.on_dependency_user);
+            ctx.options.on_dependency(nkcanvas_resource{command.resource.value}, *surface_slot,
+                                      ctx.options.on_dependency_user);
         if (surface_slot->graphics_image.id) {
             ctx.storage.frame_stage = "composite target: bind graphics image";
             const uint64_t generation =
                 ctx.options.custom_payload_only
                     ? 0
                     : static_cast<uint64_t>(surface_slot->graphics_image.id);
-            if (!ctx.frame_resources.bind_graphics_image(
-                    command.resource, surface_slot->graphics_image, generation))
+            if (!ctx.frame_resources.bind_graphics_image(command.resource,
+                                                         surface_slot->graphics_image, generation))
                 return false;
-            if (!ctx.owned_resources.bind_graphics_image(
-                    command.resource, surface_slot->graphics_image, generation))
+            if (!ctx.owned_resources.bind_graphics_image(command.resource,
+                                                         surface_slot->graphics_image, generation))
                 ctx.storage.sealable = false;
         } else if (surface_slot->surface) {
             const nk_graphics_image published = surface_slot->surface->retained_image();
             if (published.id) {
-                const auto generation =
-                    static_cast<uint64_t>(surface_slot->surface->generation());
+                const auto generation = static_cast<uint64_t>(surface_slot->surface->generation());
                 ctx.storage.frame_stage = "composite target: bind published surface image";
-                if (!ctx.frame_resources.bind_graphics_image(command.resource, published, generation))
+                if (!ctx.frame_resources.bind_graphics_image(command.resource, published,
+                                                             generation))
                     return false;
-                if (!ctx.owned_resources.bind_graphics_image(command.resource, published, generation))
+                if (!ctx.owned_resources.bind_graphics_image(command.resource, published,
+                                                             generation))
                     ctx.storage.sealable = false;
             } else {
                 ctx.storage.frame_stage = "composite target: bind live surface";
@@ -910,11 +917,11 @@ bool prepare_composite_target_command(PlanPrepareContext &ctx, nkcanvas::RenderC
                     ctx.options.custom_payload_only
                         ? 0
                         : static_cast<uint64_t>(surface_slot->surface->generation());
-                if (!ctx.frame_resources.bind_surface(
-                        command.resource, *surface_slot->surface, generation, owner))
+                if (!ctx.frame_resources.bind_surface(command.resource, *surface_slot->surface,
+                                                      generation, owner))
                     return false;
-                if (!ctx.owned_resources.bind_surface_snapshot(
-                        command.resource, *surface_slot->surface, owner))
+                if (!ctx.owned_resources.bind_surface_snapshot(command.resource,
+                                                               *surface_slot->surface, owner))
                     ctx.storage.sealable = false;
             }
         } else if (!ctx.options.custom_payload_only) {
@@ -939,9 +946,9 @@ nkcanvas_result refresh_prepared_text_binds(PlanPrepareContext &ctx) {
         if (!bind.layout->text->prepared_glyphs_current(*bind.glyphs)) {
             auto refreshed = std::make_shared<nkcanvas::PreparedGlyphs>();
             const auto &old = *bind.glyphs;
-            if (!bind.layout->text->prepare_glyphs_for_lines(
-                    old.first_line, old.end_line, old.origin_x, old.origin_y, old.pixel_scale,
-                    old.mode, *refreshed))
+            if (!bind.layout->text->prepare_glyphs_for_lines(old.first_line, old.end_line,
+                                                             old.origin_x, old.origin_y,
+                                                             old.pixel_scale, old.mode, *refreshed))
                 return text_resource_failure(NKCANVAS_ERROR_RENDERING);
             tint_text_glyphs(*refreshed, bind.layout->text_color, bind.layout->text_color_ranges);
             bind.glyphs = std::move(refreshed);
@@ -980,13 +987,14 @@ nkcanvas_result refresh_prepared_text_binds(PlanPrepareContext &ctx) {
 
 } // namespace
 
-nkcanvas_result prepare_plan_resources(
-    RendererSlot &renderer_slot, nkcanvas::RenderPlan &plan,
-    const nkcanvas_frame_info &frame_info, nkcanvas::FrameResources &frame_resources,
-    nkcanvas::OwnedFrameResources &owned_resources, const PlanResourcePrepareOptions &options,
-    PlanResourceStorage &storage) {
-    PlanPrepareContext ctx{renderer_slot, frame_info, frame_resources, owned_resources,
-                           options,       storage};
+nkcanvas_result prepare_plan_resources(RendererSlot &renderer_slot, nkcanvas::RenderPlan &plan,
+                                       const nkcanvas_frame_info &frame_info,
+                                       nkcanvas::FrameResources &frame_resources,
+                                       nkcanvas::OwnedFrameResources &owned_resources,
+                                       const PlanResourcePrepareOptions &options,
+                                       PlanResourceStorage &storage) {
+    PlanPrepareContext ctx{renderer_slot,   frame_info, frame_resources,
+                           owned_resources, options,    storage};
     storage.invalid_reason = "a frame resource could not be prepared";
     storage.frame_stage = "start";
 
@@ -1005,8 +1013,7 @@ nkcanvas_result prepare_plan_resources(
     bool valid = true;
     for (auto &pass : plan.passes) {
         if (pass.kind == nkcanvas::RenderPassKind::Mask &&
-            pass.mask.kind == nkcanvas::MaskKind::Image &&
-            !prepare_mask_image(ctx, pass)) {
+            pass.mask.kind == nkcanvas::MaskKind::Image && !prepare_mask_image(ctx, pass)) {
             valid = false;
             break;
         }

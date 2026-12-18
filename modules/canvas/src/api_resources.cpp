@@ -1,4 +1,5 @@
-// Resources (paths, paints, images, graphics and mesh surfaces), display lists and font collections.
+// Resources (paths, paints, images, graphics and mesh surfaces), display lists and font
+// collections.
 
 #include "api_internal.h"
 
@@ -15,7 +16,7 @@ using namespace nkcanvas_api;
 namespace nkcanvas_api {
 
 nkcanvas_result allocate_resource(nkcanvas::ResourceKind kind, nkcanvas_resource *out,
-                              ResourceSlot **out_slot) {
+                                  ResourceSlot **out_slot) {
     if (!out)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     out->id = 0;
@@ -179,9 +180,9 @@ bool collect_display_resources(const uint8_t *data, size_t size,
         nkcanvas::CommandHeader header{};
         std::memcpy(&header, data + offset, sizeof(header));
         const auto append = [&](nkcanvas::ResourceId id) {
-            const auto found = std::find_if(out.begin(), out.end(), [id](nkcanvas::ResourceId value) {
-                return value.value == id.value;
-            });
+            const auto found =
+                std::find_if(out.begin(), out.end(),
+                             [id](nkcanvas::ResourceId value) { return value.value == id.value; });
             if (found == out.end())
                 out.push_back(id);
         };
@@ -190,7 +191,8 @@ bool collect_display_resources(const uint8_t *data, size_t size,
             append(reinterpret_cast<const nkcanvas::SetPaintCommand *>(data + offset)->paint);
             break;
         case nkcanvas::CommandOpcode::DrawPath:
-            append(reinterpret_cast<const nkcanvas::DrawResourceCommand *>(data + offset)->resource);
+            append(
+                reinterpret_cast<const nkcanvas::DrawResourceCommand *>(data + offset)->resource);
             break;
         case nkcanvas::CommandOpcode::StrokePath:
             append(reinterpret_cast<const nkcanvas::StrokePathCommand *>(data + offset)->path);
@@ -198,11 +200,12 @@ bool collect_display_resources(const uint8_t *data, size_t size,
         case nkcanvas::CommandOpcode::DrawImage:
         case nkcanvas::CommandOpcode::DrawTextLayout:
         case nkcanvas::CommandOpcode::DrawRenderTarget:
-            append(
-                reinterpret_cast<const nkcanvas::DrawRectResourceCommand *>(data + offset)->resource);
+            append(reinterpret_cast<const nkcanvas::DrawRectResourceCommand *>(data + offset)
+                       ->resource);
             break;
         case nkcanvas::CommandOpcode::BeginLayer: {
-            const auto *layer = reinterpret_cast<const nkcanvas::BeginLayerCommand *>(data + offset);
+            const auto *layer =
+                reinterpret_cast<const nkcanvas::BeginLayerCommand *>(data + offset);
             if (header.version == nkcanvas::kLayerCommandVersion &&
                 header.size >= sizeof(nkcanvas::BeginLayerCommand) &&
                 layer->mask.kind == nkcanvas::MaskKind::Image)
@@ -269,8 +272,9 @@ extern "C" nkcanvas_result nkcanvas_display_list_reset(nkcanvas_display_list lis
     return NKCANVAS_OK;
 }
 
-extern "C" nkcanvas_result nkcanvas_display_list_submit(nkcanvas_display_list list, const uint8_t *commands,
-                                                uint32_t command_bytes) {
+extern "C" nkcanvas_result nkcanvas_display_list_submit(nkcanvas_display_list list,
+                                                        const uint8_t *commands,
+                                                        uint32_t command_bytes) {
     if (!nkcanvas::validate_display_list(commands, command_bytes))
         return NKCANVAS_ERROR_INVALID_TRANSACTION;
     std::scoped_lock lock(lists_mutex, resources_mutex);
@@ -315,7 +319,7 @@ extern "C" nkcanvas_result nkcanvas_display_list_submit(nkcanvas_display_list li
 }
 
 extern "C" nkcanvas_result nkcanvas_display_list_get_info(nkcanvas_display_list list,
-                                                  nkcanvas_transaction_info *out_info) {
+                                                          nkcanvas_transaction_info *out_info) {
     if (!out_info)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(lists_mutex);
@@ -343,8 +347,10 @@ extern "C" nkcanvas_result nkcanvas_font_collection_create(nkcanvas_resource *ou
 }
 
 extern "C" nkcanvas_result nkcanvas_font_collection_add(nkcanvas_resource fonts, const char *path,
-                                                nkcanvas_font_family family) {
-    if (!path || !*path || (family != NKCANVAS_FONT_FAMILY_DEFAULT && family != NKCANVAS_FONT_FAMILY_EMOJI && family != NKCANVAS_FONT_FAMILY_MONOSPACE))
+                                                        nkcanvas_font_family family) {
+    if (!path || !*path ||
+        (family != NKCANVAS_FONT_FAMILY_DEFAULT && family != NKCANVAS_FONT_FAMILY_EMOJI &&
+         family != NKCANVAS_FONT_FAMILY_MONOSPACE))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(fonts, nkcanvas::ResourceKind::FontCollection);
@@ -354,8 +360,10 @@ extern "C" nkcanvas_result nkcanvas_font_collection_add(nkcanvas_resource fonts,
     if (mutable_result != NKCANVAS_OK)
         return mutable_result;
     {
-        slot->fonts.push_back({path, family == NKCANVAS_FONT_FAMILY_MONOSPACE ? nkcanvas::FontFamily::Monospace : family == NKCANVAS_FONT_FAMILY_EMOJI ? nkcanvas::FontFamily::Emoji
-                                                                      : nkcanvas::FontFamily::Default});
+        slot->fonts.push_back(
+            {path, family == NKCANVAS_FONT_FAMILY_MONOSPACE ? nkcanvas::FontFamily::Monospace
+                   : family == NKCANVAS_FONT_FAMILY_EMOJI   ? nkcanvas::FontFamily::Emoji
+                                                            : nkcanvas::FontFamily::Default});
         const auto &entry = slot->fonts.back();
         if (!slot->font_collection->add_font(entry.path.c_str(), entry.family)) {
             slot->fonts.pop_back();
@@ -365,11 +373,14 @@ extern "C" nkcanvas_result nkcanvas_font_collection_add(nkcanvas_resource fonts,
     return NKCANVAS_OK;
 }
 
-extern "C" nkcanvas_result nkcanvas_font_collection_add_data(nkcanvas_resource fonts, const char *name,
-                                                     const uint8_t *font_data, uint32_t font_bytes,
-                                                     nkcanvas_font_family family) {
+extern "C" nkcanvas_result nkcanvas_font_collection_add_data(nkcanvas_resource fonts,
+                                                             const char *name,
+                                                             const uint8_t *font_data,
+                                                             uint32_t font_bytes,
+                                                             nkcanvas_font_family family) {
     if (!name || !*name || !font_data || !font_bytes ||
-        (family != NKCANVAS_FONT_FAMILY_DEFAULT && family != NKCANVAS_FONT_FAMILY_EMOJI && family != NKCANVAS_FONT_FAMILY_MONOSPACE))
+        (family != NKCANVAS_FONT_FAMILY_DEFAULT && family != NKCANVAS_FONT_FAMILY_EMOJI &&
+         family != NKCANVAS_FONT_FAMILY_MONOSPACE))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(fonts, nkcanvas::ResourceKind::FontCollection);
@@ -382,7 +393,9 @@ extern "C" nkcanvas_result nkcanvas_font_collection_add_data(nkcanvas_resource f
         auto data = std::make_shared<std::vector<uint8_t>>(font_data, font_data + font_bytes);
         slot->fonts.push_back(
             {name,
-             family == NKCANVAS_FONT_FAMILY_MONOSPACE ? nkcanvas::FontFamily::Monospace : family == NKCANVAS_FONT_FAMILY_EMOJI ? nkcanvas::FontFamily::Emoji : nkcanvas::FontFamily::Default,
+             family == NKCANVAS_FONT_FAMILY_MONOSPACE ? nkcanvas::FontFamily::Monospace
+             : family == NKCANVAS_FONT_FAMILY_EMOJI   ? nkcanvas::FontFamily::Emoji
+                                                      : nkcanvas::FontFamily::Default,
              std::move(data)});
         const auto &entry = slot->fonts.back();
         if (!slot->font_collection->add_font_from_shared_data(entry.path.c_str(), entry.data,
@@ -397,7 +410,8 @@ extern "C" nkcanvas_result nkcanvas_font_collection_add_data(nkcanvas_resource f
 extern "C" nkcanvas_result nkcanvas_font_collection_add_default_fonts(nkcanvas_resource fonts) {
 #if defined(__EMSCRIPTEN__)
 #if defined(NKCANVAS_EMBED_DEFAULT_FONT)
-    return nkcanvas_font_collection_add(fonts, "/ui/fonts/IBMPlexSans-Regular.ttf", NKCANVAS_FONT_FAMILY_DEFAULT);
+    return nkcanvas_font_collection_add(fonts, "/ui/fonts/IBMPlexSans-Regular.ttf",
+                                        NKCANVAS_FONT_FAMILY_DEFAULT);
 #elif defined(NKCANVAS_WEB_CANVAS_TEXT)
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(fonts, nkcanvas::ResourceKind::FontCollection);
@@ -440,8 +454,8 @@ extern "C" nkcanvas_result nkcanvas_resource_destroy(nkcanvas_resource resource)
     return NKCANVAS_OK;
 }
 
-extern "C" nkcanvas_result nkcanvas_path_create(const nkcanvas_path_element *elements, uint32_t count,
-                                        nkcanvas_resource *out_path) {
+extern "C" nkcanvas_result nkcanvas_path_create(const nkcanvas_path_element *elements,
+                                                uint32_t count, nkcanvas_resource *out_path) {
     if (!elements || !count || !out_path)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     bool has_geometry = false;
@@ -495,7 +509,8 @@ extern "C" nkcanvas_result nkcanvas_path_create(const nkcanvas_path_element *ele
     return NKCANVAS_OK;
 }
 
-extern "C" nkcanvas_result nkcanvas_paint_create_solid(nkcanvas_color color, nkcanvas_resource *out_paint) {
+extern "C" nkcanvas_result nkcanvas_paint_create_solid(nkcanvas_color color,
+                                                       nkcanvas_resource *out_paint) {
     if (!out_paint || !std::isfinite(color.red) || !std::isfinite(color.green) ||
         !std::isfinite(color.blue) || !std::isfinite(color.alpha))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
@@ -507,11 +522,10 @@ extern "C" nkcanvas_result nkcanvas_paint_create_solid(nkcanvas_color color, nkc
     return result;
 }
 
-extern "C" nkcanvas_result nkcanvas_paint_create_linear_gradient(float start_x, float start_y, float end_x,
-                                                         float end_y,
-                                                         const nkcanvas_gradient_stop *stops,
-                                                         uint32_t stop_count,
-                                                         nkcanvas_resource *out_paint) {
+extern "C" nkcanvas_result
+nkcanvas_paint_create_linear_gradient(float start_x, float start_y, float end_x, float end_y,
+                                      const nkcanvas_gradient_stop *stops, uint32_t stop_count,
+                                      nkcanvas_resource *out_paint) {
     if (!out_paint || !stops || stop_count < 2 || stop_count > NKCANVAS_GRADIENT_MAX_STOPS ||
         !std::isfinite(start_x) || !std::isfinite(start_y) || !std::isfinite(end_x) ||
         !std::isfinite(end_y))
@@ -547,20 +561,21 @@ extern "C" nkcanvas_result nkcanvas_paint_create_linear_gradient(float start_x, 
     return NKCANVAS_OK;
 }
 
-extern "C" nkcanvas_result nkcanvas_image_create(uint32_t width, uint32_t height, nkcanvas_image_format format,
-                                         const uint8_t *pixels, uint32_t pixel_bytes,
-                                         nkcanvas_resource *out_image) {
+extern "C" nkcanvas_result nkcanvas_image_create(uint32_t width, uint32_t height,
+                                                 nkcanvas_image_format format,
+                                                 const uint8_t *pixels, uint32_t pixel_bytes,
+                                                 nkcanvas_resource *out_image) {
     return nkcanvas_image_create_filtered(width, height, format, pixels, pixel_bytes,
-                                      NKCANVAS_IMAGE_FILTER_LINEAR, out_image);
+                                          NKCANVAS_IMAGE_FILTER_LINEAR, out_image);
 }
 
-extern "C" nkcanvas_result nkcanvas_image_create_filtered(uint32_t width, uint32_t height,
-                                                  nkcanvas_image_format format, const uint8_t *pixels,
-                                                  uint32_t pixel_bytes, nkcanvas_image_filter filter,
-                                                  nkcanvas_resource *out_image) {
+extern "C" nkcanvas_result
+nkcanvas_image_create_filtered(uint32_t width, uint32_t height, nkcanvas_image_format format,
+                               const uint8_t *pixels, uint32_t pixel_bytes,
+                               nkcanvas_image_filter filter, nkcanvas_resource *out_image) {
     const uint32_t bytes_per_pixel = format == NKCANVAS_IMAGE_R8      ? 1
                                      : format == NKCANVAS_IMAGE_RGBA8 ? 4
-                                                                  : 0;
+                                                                      : 0;
     const uint64_t required = static_cast<uint64_t>(width) * height * bytes_per_pixel;
     if (!out_image || !pixels || !width || !height || !bytes_per_pixel || required != pixel_bytes ||
         required > UINT32_MAX ||
@@ -580,8 +595,8 @@ extern "C" nkcanvas_result nkcanvas_image_create_filtered(uint32_t width, uint32
 }
 
 extern "C" nkcanvas_result nkcanvas_image_load_file(const char *path, nkcanvas_image_filter filter,
-                                            uint32_t *out_width, uint32_t *out_height,
-                                            nkcanvas_resource *out_image) {
+                                                    uint32_t *out_width, uint32_t *out_height,
+                                                    nkcanvas_resource *out_image) {
     if (!path || !*path || !out_width || !out_height || !out_image ||
         (filter != NKCANVAS_IMAGE_FILTER_LINEAR && filter != NKCANVAS_IMAGE_FILTER_NEAREST))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
@@ -604,7 +619,7 @@ extern "C" nkcanvas_result nkcanvas_image_load_file(const char *path, nkcanvas_i
 }
 
 extern "C" nkcanvas_result nkcanvas_graphics_surface_create(nk_graphics_image image,
-                                                    nkcanvas_resource *out_surface) {
+                                                            nkcanvas_resource *out_surface) {
     if (!out_surface || !image.id)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     out_surface->id = 0;
@@ -626,10 +641,10 @@ extern "C" nkcanvas_result nkcanvas_graphics_surface_create(nk_graphics_image im
     return NKCANVAS_OK;
 }
 
-extern "C" nkcanvas_result nkcanvas_mesh_surface_create(const float *positions, uint32_t position_count,
-                                                const uint32_t *colors, uint32_t color_count,
-                                                const uint32_t *indices, uint32_t index_count,
-                                                nkcanvas_resource *out_surface) {
+extern "C" nkcanvas_result
+nkcanvas_mesh_surface_create(const float *positions, uint32_t position_count,
+                             const uint32_t *colors, uint32_t color_count, const uint32_t *indices,
+                             uint32_t index_count, nkcanvas_resource *out_surface) {
     if (!out_surface)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     out_surface->id = 0;
@@ -664,10 +679,11 @@ extern "C" nkcanvas_result nkcanvas_mesh_surface_create(const float *positions, 
     return NKCANVAS_OK;
 }
 
-extern "C" nkcanvas_result nkcanvas_mesh_surface_set_view(nkcanvas_resource surface, const float *model_view,
-                                                  uint32_t model_view_count,
-                                                  float vertical_field_of_view, float near_plane,
-                                                  float far_plane) {
+extern "C" nkcanvas_result nkcanvas_mesh_surface_set_view(nkcanvas_resource surface,
+                                                          const float *model_view,
+                                                          uint32_t model_view_count,
+                                                          float vertical_field_of_view,
+                                                          float near_plane, float far_plane) {
     if (!model_view || model_view_count != 16 || !(vertical_field_of_view > 0.0f) ||
         !(vertical_field_of_view < 3.14159265f) || !(near_plane > 0.0f) ||
         !(far_plane > near_plane) || !std::isfinite(far_plane))

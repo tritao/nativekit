@@ -97,8 +97,10 @@ bool supports_skribidi_color(const std::string &path) {
     // Skribidi paints vector COLR/CPAL glyphs, and the PNG images of bitmap
     // glyphs (CBDT/CBLC, sbix) through the text engine's image decoder.
     // SVG-only color fonts still draw nothing.
-    return (has_sfnt_table(path, SKB_TAG_STR("COLR")) && has_sfnt_table(path, SKB_TAG_STR("CPAL"))) ||
-           (has_sfnt_table(path, SKB_TAG_STR("CBDT")) && has_sfnt_table(path, SKB_TAG_STR("CBLC"))) ||
+    return (has_sfnt_table(path, SKB_TAG_STR("COLR")) &&
+            has_sfnt_table(path, SKB_TAG_STR("CPAL"))) ||
+           (has_sfnt_table(path, SKB_TAG_STR("CBDT")) &&
+            has_sfnt_table(path, SKB_TAG_STR("CBLC"))) ||
            has_sfnt_table(path, SKB_TAG_STR("sbix"));
 }
 
@@ -181,8 +183,9 @@ void append_core_text_match(std::vector<SystemFontFallback> &fonts, const char *
     CFStringRef text = CFStringCreateWithCString(nullptr, sample, kCFStringEncodingUTF8);
     if (!text)
         return;
-    CTFontRef current_font = monospace ? CTFontCreateWithName(CFSTR("Menlo"), 14, nullptr)
-                                      : CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 14, nullptr);
+    CTFontRef current_font = monospace
+                                 ? CTFontCreateWithName(CFSTR("Menlo"), 14, nullptr)
+                                 : CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 14, nullptr);
     if (!current_font) {
         CFRelease(text);
         return;
@@ -317,16 +320,18 @@ void append_windows_fonts(std::vector<SystemFontFallback> &fonts) {
 #endif
 
 #if defined(__ANDROID__)
-// Android has no Fontconfig. Its system fonts are plain files in /system/fonts; these cover what the UI's own text
-// uses beyond the bundled faces (arrows, geometric shapes and other symbols, then Roboto's wider Latin and
-// punctuation coverage). The caller checks each font's cmap for the character, so listing a font is not a claim that
-// it has the glyph. Collections (.ttc, CJK) are left out: the loader cannot select a face from them. The emoji font is
-// vector color (COLRv1) since Android 13 and bitmap color (CBDT) before; the rasterizer paints both.
+// Android has no Fontconfig. Its system fonts are plain files in /system/fonts; these cover what
+// the UI's own text uses beyond the bundled faces (arrows, geometric shapes and other symbols, then
+// Roboto's wider Latin and punctuation coverage). The caller checks each font's cmap for the
+// character, so listing a font is not a claim that it has the glyph. Collections (.ttc, CJK) are
+// left out: the loader cannot select a face from them. The emoji font is vector color (COLRv1)
+// since Android 13 and bitmap color (CBDT) before; the rasterizer paints both.
 void append_android_fonts(std::vector<SystemFontFallback> &fonts) {
     static const char *const names[] = {
         "NotoSansSymbols-Regular-Subsetted.ttf",
         "NotoSansSymbols-Regular-Subsetted2.ttf",
-        // Other Android releases and vendor images ship these instead of (or next to) the subsetted ones.
+        // Other Android releases and vendor images ship these instead of (or next to) the subsetted
+        // ones.
         "NotoSansSymbols-Regular.ttf",
         "NotoSansSymbols2-Regular.ttf",
         "NotoSansMath-Regular.ttf",
@@ -394,17 +399,20 @@ const std::vector<SystemFontFallback> &system_font_fallbacks() {
 }
 
 std::vector<SystemFontFallback> system_font_fallbacks_for_codepoint(uint32_t codepoint,
-                                                                  bool monospace, bool emoji) {
+                                                                    bool monospace, bool emoji) {
     std::vector<SystemFontFallback> fonts;
     if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff))
         return fonts;
 #if defined(NKCANVAS_HAS_FONTCONFIG)
-    if (!FcInit()) return fonts;
+    if (!FcInit())
+        return fonts;
     FcPattern *pattern = FcPatternCreate();
     FcCharSet *charset = FcCharSetCreate();
     if (!pattern || !charset) {
-        if (pattern) FcPatternDestroy(pattern);
-        if (charset) FcCharSetDestroy(charset);
+        if (pattern)
+            FcPatternDestroy(pattern);
+        if (charset)
+            FcCharSetDestroy(charset);
         return fonts;
     }
     FcCharSetAddChar(charset, codepoint);
@@ -423,28 +431,36 @@ std::vector<SystemFontFallback> system_font_fallbacks_for_codepoint(uint32_t cod
         for (int index = 0; index < matches->nfont; ++index) {
             FcChar8 *file = nullptr;
             FcCharSet *coverage = nullptr;
-            if (FcPatternGetString(matches->fonts[index], FC_FILE, 0, &file) != FcResultMatch || !file ||
-                FcPatternGetCharSet(matches->fonts[index], FC_CHARSET, 0, &coverage) != FcResultMatch ||
-                !coverage || !FcCharSetHasChar(coverage, codepoint)) continue;
+            if (FcPatternGetString(matches->fonts[index], FC_FILE, 0, &file) != FcResultMatch ||
+                !file ||
+                FcPatternGetCharSet(matches->fonts[index], FC_CHARSET, 0, &coverage) !=
+                    FcResultMatch ||
+                !coverage || !FcCharSetHasChar(coverage, codepoint))
+                continue;
             const std::string path(reinterpret_cast<const char *>(file));
             const bool outline = has_sfnt_table(path, SKB_TAG_STR("glyf")) ||
                                  has_sfnt_table(path, SKB_TAG_STR("CFF ")) ||
                                  has_sfnt_table(path, SKB_TAG_STR("CFF2"));
-            if (!outline && !(emoji && supports_skribidi_color(path))) continue;
+            if (!outline && !(emoji && supports_skribidi_color(path)))
+                continue;
             append_unique(fonts, path, emoji, 0);
         }
         FcFontSetDestroy(matches);
     }
     FcPatternDestroy(pattern);
     if (emoji)
-        std::stable_partition(fonts.begin(), fonts.end(), [](const auto &font) { return font.color; });
+        std::stable_partition(fonts.begin(), fonts.end(),
+                              [](const auto &font) { return font.color; });
 #elif defined(__APPLE__)
     std::string sample;
-    if (codepoint <= 0x7f) sample.push_back(static_cast<char>(codepoint));
+    if (codepoint <= 0x7f)
+        sample.push_back(static_cast<char>(codepoint));
     else {
         const int count = codepoint <= 0x7ff ? 2 : codepoint <= 0xffff ? 3 : 4;
-        sample.push_back(static_cast<char>((count == 2 ? 0xc0 : count == 3 ? 0xe0 : 0xf0) |
-                                          (codepoint >> (6 * (count - 1)))));
+        sample.push_back(static_cast<char>((count == 2   ? 0xc0
+                                            : count == 3 ? 0xe0
+                                                         : 0xf0) |
+                                           (codepoint >> (6 * (count - 1)))));
         for (int index = count - 2; index >= 0; --index)
             sample.push_back(static_cast<char>(0x80 | ((codepoint >> (6 * index)) & 0x3f)));
     }
@@ -453,12 +469,14 @@ std::vector<SystemFontFallback> system_font_fallbacks_for_codepoint(uint32_t cod
     // The registry supplies candidates; the caller verifies the loaded cmap.
     (void)monospace;
     for (const auto &font : system_font_fallbacks())
-        if (font.emoji == emoji) fonts.push_back(font);
+        if (font.emoji == emoji)
+            fonts.push_back(font);
 #elif defined(__ANDROID__)
     // The candidates are the fixed list above; the caller verifies the loaded cmap.
     (void)monospace;
     for (const auto &font : system_font_fallbacks())
-        if (font.emoji == emoji) fonts.push_back(font);
+        if (font.emoji == emoji)
+            fonts.push_back(font);
 #else
     (void)monospace;
     (void)emoji;

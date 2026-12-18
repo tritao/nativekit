@@ -21,7 +21,8 @@ static void apply_gpu_frame_timing(RendererSlot &slot);
 
 namespace {
 
-void accumulate_gpu_lifetime(nkcanvas::CanvasGpuStats &total, const nkcanvas::CanvasGpuStats &current) {
+void accumulate_gpu_lifetime(nkcanvas::CanvasGpuStats &total,
+                             const nkcanvas::CanvasGpuStats &current) {
     total.frames += current.frames;
     total.passes += current.passes;
     total.draw_calls += current.draw_calls;
@@ -38,7 +39,8 @@ void accumulate_gpu_lifetime(nkcanvas::CanvasGpuStats &total, const nkcanvas::Ca
 namespace nkcanvas_api {
 
 nkcanvas_result map_surface_status(nk_result status) {
-    return status == NK_ERROR_SURFACE_LOST ? NKCANVAS_ERROR_RESOURCE_LIMIT : NKCANVAS_ERROR_RENDERING;
+    return status == NK_ERROR_SURFACE_LOST ? NKCANVAS_ERROR_RESOURCE_LIMIT
+                                           : NKCANVAS_ERROR_RENDERING;
 }
 
 nkcanvas_result map_renderer_failure(const nkcanvas::CanvasRenderer *renderer) {
@@ -55,10 +57,9 @@ void discard_stale_renderer(RendererSlot &slot, const nk_surface_frame_target &t
     const bool device_changed = slot.backend_native_device && target.native_device
                                     ? slot.backend_native_device != target.native_device
                                     : slot.backend_device.id != target.device.id;
-    const bool context_changed =
-        (slot.backend_native_context && target.native_context &&
-         slot.backend_native_context != target.native_context) ||
-        slot.backend_context_generation != target.reserved[0];
+    const bool context_changed = (slot.backend_native_context && target.native_context &&
+                                  slot.backend_native_context != target.native_context) ||
+                                 slot.backend_context_generation != target.reserved[0];
     if (!was_lost && !api_changed && !device_changed && !context_changed)
         return;
     const nkcanvas::CanvasRendererStats old_stats = slot.renderer->stats();
@@ -75,8 +76,8 @@ void discard_stale_renderer(RendererSlot &slot, const nk_surface_frame_target &t
     slot.stats.text.atlas_rebuilds += old_stats.atlas_rebuilds;
     slot.stats.text.atlas_partial_updates += old_stats.atlas_partial_updates;
     slot.stats.text.atlas_dirty_upload_bytes += old_stats.atlas_dirty_upload_bytes;
-    slot.stats.text.atlas_scale_generation =
-        std::max<uint64_t>(slot.stats.text.atlas_scale_generation, old_stats.atlas_scale_generation);
+    slot.stats.text.atlas_scale_generation = std::max<uint64_t>(
+        slot.stats.text.atlas_scale_generation, old_stats.atlas_scale_generation);
     slot.stats.compositor.transient_target_pool.hits += old_stats.transient_target_pool_hits;
     slot.stats.compositor.transient_target_pool.misses += old_stats.transient_target_pool_misses;
     slot.stats.compositor.effect_cache.hits += old_stats.effect_cache_hits;
@@ -203,20 +204,19 @@ void run_after_render_work(std::unique_ptr<nkcanvas::CanvasRenderer> renderer) {
 
 bool render_sealed_submission(RenderSubmission &submission, bool target_bound = false) {
     nkcanvas::RenderCostFrame render_cost_frame(submission.frame);
-    nkcanvas::RenderCostProbe render_cost("worker", {"bind", "backend", "atlas_upload", "execute", "cleanup", "completion"});
+    nkcanvas::RenderCostProbe render_cost(
+        "worker", {"bind", "backend", "atlas_upload", "execute", "cleanup", "completion"});
     const uint64_t execution_started_at_ns = nk_time_now_ns();
-    record_render_submission_value(submission.renderer,
-                                   &nkcanvas_scheduler_stats::queue_latency_ns,
+    record_render_submission_value(submission.renderer, &nkcanvas_scheduler_stats::queue_latency_ns,
                                    elapsed_ns(submission.enqueued_at_ns, execution_started_at_ns));
-    record_render_submission_stat(submission.renderer,
-                                  &nkcanvas_scheduler_stats::executions);
+    record_render_submission_stat(submission.renderer, &nkcanvas_scheduler_stats::executions);
     bool success = false;
     /* The stage a failed submission stopped at; the plan's execution reports its own failures. */
     const char *failed_stage = "binding the frame target";
     const bool context_backend = submission.frame_target.api == NK_GRAPHICS_OPENGL ||
                                  submission.frame_target.api == NK_GRAPHICS_OPENGL_ES;
-    const bool bound =
-        target_bound || !context_backend || nkgpu_bind_frame_target(&submission.frame_target) == NKGPU_OK;
+    const bool bound = target_bound || !context_backend ||
+                       nkgpu_bind_frame_target(&submission.frame_target) == NKGPU_OK;
     if (!bound && context_backend && nk::core::render_executor_physical())
         /* A failed bind may follow a surface-destroy callback while a prior
            frame left the context current on this thread. */
@@ -243,8 +243,8 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
                     discard_stale_renderer(*slot, submission.frame_target);
                 }
                 if (!slot->renderer) {
-                    slot->renderer =
-                        nkcanvas::create_canvas_renderer(submission.surface, &submission.frame_target);
+                    slot->renderer = nkcanvas::create_canvas_renderer(submission.surface,
+                                                                      &submission.frame_target);
                     slot->backend_api = submission.frame_target.api;
                     slot->backend_device = submission.frame_target.device;
                     slot->backend_native_device = submission.frame_target.native_device;
@@ -261,7 +261,8 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
                     }
                     if (success)
                         renderer_impl = slot->renderer.get();
-                    /* The backend is created here, after the toggle was recorded, and again after device loss. */
+                    /* The backend is created here, after the toggle was recorded, and again after
+                     * device loss. */
                     if (renderer_impl)
                         apply_gpu_frame_timing(*slot);
                 }
@@ -338,16 +339,15 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
     render_cost.mark(4);
     render_cost.success = success;
     const uint64_t execution_finished_at_ns = nk_time_now_ns();
-    record_render_submission_value(submission.renderer,
-                                   &nkcanvas_scheduler_stats::execution_ns,
+    record_render_submission_value(submission.renderer, &nkcanvas_scheduler_stats::execution_ns,
                                    elapsed_ns(execution_started_at_ns, execution_finished_at_ns));
     if (!success) {
         if (failed_stage)
-            std::fprintf(stderr, "nativekit ui: render submission failed %s (renderer=%s, gpu=%s)\n",
+            std::fprintf(stderr,
+                         "nativekit ui: render submission failed %s (renderer=%s, gpu=%s)\n",
                          failed_stage, renderer_impl ? renderer_impl->lastError() : "none",
                          nkgpu_last_error());
-        record_render_submission_stat(submission.renderer,
-                                      &nkcanvas_scheduler_stats::failures);
+        record_render_submission_stat(submission.renderer, &nkcanvas_scheduler_stats::failures);
     }
     return success;
 }
@@ -364,7 +364,7 @@ void clear_path_cache(RendererSlot &renderer) {
 namespace nkcanvas_api {
 
 nkcanvas_result register_canvas_frame_step(std::unique_ptr<RenderSubmission> submission,
-                                  nk_surface_frame_step *out_step) {
+                                           nk_surface_frame_step *out_step) {
     submission->frame = submission->frame_target.frame;
     submission->enqueued_at_ns = nk_time_now_ns();
     auto release = [](RenderSubmission *data) noexcept {
@@ -381,7 +381,8 @@ nkcanvas_result register_canvas_frame_step(std::unique_ptr<RenderSubmission> sub
         return rendered ? NK_OK : NK_ERROR_UNKNOWN;
     };
     return nk::core::register_frame_step({std::move(retained), execute}, out_step) == NK_OK
-        ? NKCANVAS_OK : NKCANVAS_ERROR_RENDERING;
+               ? NKCANVAS_OK
+               : NKCANVAS_ERROR_RENDERING;
 }
 
 bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission) {
@@ -399,16 +400,18 @@ bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission) {
     auto complete = [](void *data, nk_result result) noexcept {
         const auto &submission = *static_cast<const RenderSubmission *>(data);
         if (result != NK_OK) {
-            record_render_submission_stat(submission.renderer, &nkcanvas_scheduler_stats::cancellations);
+            record_render_submission_stat(submission.renderer,
+                                          &nkcanvas_scheduler_stats::cancellations);
             if (result != NK_ERROR_CANCELLED && !submission.render_failed) {
                 std::fprintf(stderr, "nativekit ui: presenting a rendered frame failed: %d\n",
                              static_cast<int>(result));
-                record_render_submission_stat(submission.renderer, &nkcanvas_scheduler_stats::failures);
+                record_render_submission_stat(submission.renderer,
+                                              &nkcanvas_scheduler_stats::failures);
             }
         }
         record_render_submission_value(submission.renderer,
-            &nkcanvas_scheduler_stats::acquire_to_present_ns,
-            elapsed_ns(submission.acquired_at_ns, nk_time_now_ns()));
+                                       &nkcanvas_scheduler_stats::acquire_to_present_ns,
+                                       elapsed_ns(submission.acquired_at_ns, nk_time_now_ns()));
     };
     nk_surface_frame_step step = NK_INVALID_HANDLE;
     auto status = nk::core::register_frame_step(
@@ -463,7 +466,8 @@ extern "C" nkcanvas_result nkcanvas_renderer_create(nkcanvas_renderer *out_rende
     }
 }
 
-extern "C" nkcanvas_result nkcanvas_renderer_prepare(nkcanvas_renderer renderer, nk_surface surface) {
+extern "C" nkcanvas_result nkcanvas_renderer_prepare(nkcanvas_renderer renderer,
+                                                     nk_surface surface) {
     if (!surface)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     if (nk::core::render_executor_physical())
@@ -497,8 +501,8 @@ extern "C" nkcanvas_result nkcanvas_renderer_prepare(nkcanvas_renderer renderer,
     return register_custom_effects(*slot);
 }
 
-extern "C" nkcanvas_result nkcanvas_renderer_get_gpu_renderer(
-    nkcanvas_renderer renderer, uint32_t *out_gpu_renderer_id) {
+extern "C" nkcanvas_result nkcanvas_renderer_get_gpu_renderer(nkcanvas_renderer renderer,
+                                                              uint32_t *out_gpu_renderer_id) {
     if (!out_gpu_renderer_id)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     *out_gpu_renderer_id = 0;
@@ -515,8 +519,8 @@ extern "C" nkcanvas_result nkcanvas_renderer_get_gpu_renderer(
 }
 
 extern "C" nkcanvas_result nkcanvas_renderer_destroy(nkcanvas_renderer renderer) {
-    // A frame submitted before the destroy may not have run its steps yet. With a render thread it runs there, in
-    // order: wait for the work queued so far, outside the lock its execution takes.
+    // A frame submitted before the destroy may not have run its steps yet. With a render thread it
+    // runs there, in order: wait for the work queued so far, outside the lock its execution takes.
     if (nk::core::render_executor_physical() && !nk_executor_is_current(NK_EXECUTOR_RENDER)) {
         bool pending = false;
         {
@@ -564,7 +568,7 @@ extern "C" nkcanvas_result nkcanvas_renderer_destroy(nkcanvas_renderer renderer)
 
 extern "C" nkcanvas_result
 nkcanvas_renderer_register_custom_effect(nkcanvas_renderer renderer,
-                                     const nkcanvas_custom_effect_registration *registration) {
+                                         const nkcanvas_custom_effect_registration *registration) {
     if (!registration || registration->struct_size < sizeof(*registration) ||
         !registration->registration_id || !registration->name || !registration->name[0] ||
         registration->parameter_components > NKCANVAS_CUSTOM_EFFECT_PARAMETER_COMPONENTS ||
@@ -612,7 +616,7 @@ nkcanvas_renderer_register_custom_effect(nkcanvas_renderer renderer,
 }
 
 extern "C" nkcanvas_result nkcanvas_renderer_get_stats(nkcanvas_renderer renderer,
-                                               nkcanvas_renderer_stats *out_stats) {
+                                                       nkcanvas_renderer_stats *out_stats) {
     if (!out_stats)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(renderers_mutex);
@@ -675,14 +679,15 @@ extern "C" nkcanvas_result nkcanvas_renderer_get_stats(nkcanvas_renderer rendere
             slot->stats.text.atlas_partial_updates + ui_stats.atlas_partial_updates;
         out_stats->text.atlas_dirty_upload_bytes =
             slot->stats.text.atlas_dirty_upload_bytes + ui_stats.atlas_dirty_upload_bytes;
-        out_stats->text.atlas_scale_generation =
-            std::max<uint64_t>(slot->stats.text.atlas_scale_generation, ui_stats.atlas_scale_generation);
+        out_stats->text.atlas_scale_generation = std::max<uint64_t>(
+            slot->stats.text.atlas_scale_generation, ui_stats.atlas_scale_generation);
         out_stats->text.layout_cache_hits = ui_stats.text_layout_cache_hits;
         out_stats->text.layout_cache_misses = ui_stats.text_layout_cache_misses;
         out_stats->compositor.transient_target_pool.hits =
             slot->stats.compositor.transient_target_pool.hits + ui_stats.transient_target_pool_hits;
         out_stats->compositor.transient_target_pool.misses =
-            slot->stats.compositor.transient_target_pool.misses + ui_stats.transient_target_pool_misses;
+            slot->stats.compositor.transient_target_pool.misses +
+            ui_stats.transient_target_pool_misses;
         out_stats->compositor.transient_target_pool.entries = ui_stats.transient_target_pool_count;
         out_stats->compositor.transient_target_pool.bytes = ui_stats.transient_target_pool_bytes;
         out_stats->compositor.effect_cache.hits =
@@ -701,8 +706,8 @@ extern "C" nkcanvas_result nkcanvas_renderer_get_stats(nkcanvas_renderer rendere
     return NKCANVAS_OK;
 }
 
-/* Hands the slot's frame-timing choice to its current backend renderer, which a surface or device loss may have
-   replaced since it was set. Callers hold the renderer locks. */
+/* Hands the slot's frame-timing choice to its current backend renderer, which a surface or device
+   loss may have replaced since it was set. Callers hold the renderer locks. */
 static void apply_gpu_frame_timing(RendererSlot &slot) {
     if (!slot.renderer)
         return;
@@ -711,7 +716,8 @@ static void apply_gpu_frame_timing(RendererSlot &slot) {
         nkgpu_set_frame_timing(gpu, slot.gpu_frame_timing ? 1u : 0u);
 }
 
-extern "C" nkcanvas_result nkcanvas_renderer_set_gpu_frame_timing(nkcanvas_renderer renderer, uint8_t enabled) {
+extern "C" nkcanvas_result nkcanvas_renderer_set_gpu_frame_timing(nkcanvas_renderer renderer,
+                                                                  uint8_t enabled) {
     if (enabled > 1)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(renderers_mutex);
@@ -719,16 +725,16 @@ extern "C" nkcanvas_result nkcanvas_renderer_set_gpu_frame_timing(nkcanvas_rende
     if (!slot)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     slot->gpu_frame_timing = enabled != 0;
-    /* With a render thread the backend belongs to it, which applies the recorded state before its next frame; waiting
-       for the frame in flight here would stall the caller. */
+    /* With a render thread the backend belongs to it, which applies the recorded state before its
+       next frame; waiting for the frame in flight here would stall the caller. */
     if (!nk::core::render_executor_physical())
         apply_gpu_frame_timing(*slot);
     return NKCANVAS_OK;
 }
 
 extern "C" nkcanvas_result nkcanvas_renderer_get_gpu_frame_time(nkcanvas_renderer renderer,
-                                                        uint64_t *out_nanoseconds,
-                                                        uint64_t *out_timed_frames) {
+                                                                uint64_t *out_nanoseconds,
+                                                                uint64_t *out_timed_frames) {
     if (!out_nanoseconds || !out_timed_frames)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(renderers_mutex);
@@ -738,8 +744,9 @@ extern "C" nkcanvas_result nkcanvas_renderer_get_gpu_frame_time(nkcanvas_rendere
     *out_nanoseconds = 0;
     *out_timed_frames = 0;
     if (nk::core::render_executor_physical()) {
-        /* The render thread owns the backend and holds the execution lock while it draws; waiting for that lock would
-           make every poll wait for the frame in flight. It publishes the newest result after each frame instead. */
+        /* The render thread owns the backend and holds the execution lock while it draws; waiting
+           for that lock would make every poll wait for the frame in flight. It publishes the newest
+           result after each frame instead. */
         *out_nanoseconds = slot->gpu_last_frame_ns;
         *out_timed_frames = slot->gpu_timed_frames;
         return NKCANVAS_OK;

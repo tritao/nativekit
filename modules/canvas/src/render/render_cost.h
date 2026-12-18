@@ -47,8 +47,8 @@ inline bool render_verification_enabled() {
 }
 
 /**
- * Whether neighbouring kept meshes are drawn as one (ADR 0010, section 6): on, unless NKCANVAS_RENDER_BATCHING=0, which the
- * visual tests use to compare the two by pixel.
+ * Whether neighbouring kept meshes are drawn as one (ADR 0010, section 6): on, unless
+ * NKCANVAS_RENDER_BATCHING=0, which the visual tests use to compare the two by pixel.
  */
 inline bool render_batching_enabled() {
 #if defined(__EMSCRIPTEN__) && defined(NDEBUG)
@@ -67,8 +67,9 @@ inline bool render_batching_enabled() {
 
 inline double render_cost_time() {
     return render_cost_enabled()
-        ? std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count()
-        : 0.0;
+               ? std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+                     .count()
+               : 0.0;
 }
 
 inline uint64_t &render_cost_frame() {
@@ -76,7 +77,8 @@ inline uint64_t &render_cost_frame() {
     return frame;
 }
 
-/** Correlates an inline execution or a render-worker ticket without changing submission payloads. */
+/** Correlates an inline execution or a render-worker ticket without changing submission payloads.
+ */
 class RenderCostFrame {
   public:
     explicit RenderCostFrame(uint64_t frame = 0) : enabled_(render_cost_enabled()) {
@@ -108,7 +110,8 @@ class RenderCostProbe {
         if (!enabled_)
             return;
         for (const auto phase : phases)
-            if (count_ < names_.size()) names_[count_++] = phase;
+            if (count_ < names_.size())
+                names_[count_++] = phase;
         started_ = last_ = render_cost_time();
     }
 
@@ -121,7 +124,8 @@ class RenderCostProbe {
     }
 
     void add(std::size_t phase, double seconds) {
-        if (enabled_) values_[phase] += seconds;
+        if (enabled_)
+            values_[phase] += seconds;
     }
 
     ~RenderCostProbe() {
@@ -129,17 +133,24 @@ class RenderCostProbe {
             return;
         const auto total = render_cost_time() - started_;
         double measured = 0.0;
-        for (std::size_t index = 0; index < count_; ++index) measured += values_[index];
+        for (std::size_t index = 0; index < count_; ++index)
+            measured += values_[index];
         char line[2048];
-        auto used = std::snprintf(line, sizeof(line),
-            "render-cost %s id=%llu started=%.9f nodes=%zu primitives=%zu passes=%zu commands=%zu reused=%d success=%d segments_compiled=%zu segments_reused=%zu meshes_compiled=%zu meshes_reused=%zu mesh_cache_bytes=%zu total=%.9f other=%.9f",
-            stage_, static_cast<unsigned long long>(render_cost_frame()), started_,
-            nodes, primitives, passes, commands, reused, success, segments_compiled, segments_reused, meshes_compiled, meshes_reused, mesh_cache_bytes, total, total - measured);
-        for (std::size_t index = 0; index < count_ && used >= 0 &&
-                static_cast<std::size_t>(used) < sizeof(line); ++index) {
-            const auto wrote = std::snprintf(line + used, sizeof(line) - used,
-                " %s=%.9f", names_[index], values_[index]);
-            if (wrote < 0) return;
+        auto used = std::snprintf(
+            line, sizeof(line),
+            "render-cost %s id=%llu started=%.9f nodes=%zu primitives=%zu passes=%zu commands=%zu "
+            "reused=%d success=%d segments_compiled=%zu segments_reused=%zu meshes_compiled=%zu "
+            "meshes_reused=%zu mesh_cache_bytes=%zu total=%.9f other=%.9f",
+            stage_, static_cast<unsigned long long>(render_cost_frame()), started_, nodes,
+            primitives, passes, commands, reused, success, segments_compiled, segments_reused,
+            meshes_compiled, meshes_reused, mesh_cache_bytes, total, total - measured);
+        for (std::size_t index = 0;
+             index < count_ && used >= 0 && static_cast<std::size_t>(used) < sizeof(line);
+             ++index) {
+            const auto wrote = std::snprintf(line + used, sizeof(line) - used, " %s=%.9f",
+                                             names_[index], values_[index]);
+            if (wrote < 0)
+                return;
             used += wrote;
         }
         if (used >= 0 && static_cast<std::size_t>(used) < sizeof(line))
@@ -174,9 +185,11 @@ inline RenderCostProbe *&render_cost_mesh_probe() {
 class RenderCostMeshScope {
   public:
     explicit RenderCostMeshScope(RenderCostProbe &probe) : previous_(render_cost_mesh_probe()) {
-        if (probe.enabled()) render_cost_mesh_probe() = &probe;
+        if (probe.enabled())
+            render_cost_mesh_probe() = &probe;
     }
     ~RenderCostMeshScope() { render_cost_mesh_probe() = previous_; }
+
   private:
     RenderCostProbe *previous_;
 };

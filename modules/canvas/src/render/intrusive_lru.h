@@ -8,8 +8,7 @@ namespace nkcanvas {
  * `T` embeds a `Link` member named `lru`. Nodes must remain at stable addresses
  * while linked and be unlinked before destruction.
  */
-template <class T>
-class IntrusiveLru {
+template <class T> class IntrusiveLru {
   public:
     struct Link {
         T *prev = nullptr;
@@ -26,39 +25,52 @@ class IntrusiveLru {
     static bool contains(const T *node) { return node && node->lru.linked; }
 
     void unlink(T *node) {
-        if (!node) return;
+        if (!node)
+            return;
         Link &link = node->lru;
-        if (!link.linked) return;
-        if (link.prev) link.prev->lru.next = link.next;
-        else head_ = link.next;
-        if (link.next) link.next->lru.prev = link.prev;
-        else tail_ = link.prev;
+        if (!link.linked)
+            return;
+        if (link.prev)
+            link.prev->lru.next = link.next;
+        else
+            head_ = link.next;
+        if (link.next)
+            link.next->lru.prev = link.prev;
+        else
+            tail_ = link.prev;
         link.prev = nullptr;
         link.next = nullptr;
         link.linked = false;
     }
 
     void push_back(T *node) {
-        if (!node) return;
+        if (!node)
+            return;
         Link &link = node->lru;
-        if (link.linked) unlink(node);
+        if (link.linked)
+            unlink(node);
         link.prev = tail_;
         link.next = nullptr;
-        if (tail_) tail_->lru.next = node;
-        else head_ = node;
+        if (tail_)
+            tail_->lru.next = node;
+        else
+            head_ = node;
         tail_ = node;
         link.linked = true;
     }
 
     /** Moves `node` to the most-recently-used tail (inserting it if not yet linked). */
     void touch(T *node) {
-        if (!node) return;
-        if (node->lru.linked && node == tail_) return;
+        if (!node)
+            return;
+        if (node->lru.linked && node == tail_)
+            return;
         push_back(node);
     }
 
     void clear() {
-        while (head_) unlink(head_);
+        while (head_)
+            unlink(head_);
     }
 
   private:

@@ -20,8 +20,8 @@ AtlasTextureKey atlas_key(AtlasTextureId texture, uint32_t generation) {
 void copy_atlas_pixels(CanvasRendererImpl::State::AtlasImage &target, const AtlasUpload &upload,
                        bool full);
 
-bool create_atlas_image(CanvasRendererImpl::State &state, CanvasRendererImpl::State::AtlasImage &atlas,
-                        const AtlasUpload &upload) {
+bool create_atlas_image(CanvasRendererImpl::State &state,
+                        CanvasRendererImpl::State::AtlasImage &atlas, const AtlasUpload &upload) {
     const nkgpu_image_format format = upload.format == AtlasTextureFormat::Rgba8Premultiplied
                                           ? NKGPU_IMAGEFORMAT_RGBA8
                                           : NKGPU_IMAGEFORMAT_R8;
@@ -42,10 +42,13 @@ bool create_atlas_image(CanvasRendererImpl::State &state, CanvasRendererImpl::St
     return true;
 }
 
-// Retained geometry bakes glyph UVs for one atlas page: once the page is gone those versions can never be drawn.
+// Retained geometry bakes glyph UVs for one atlas page: once the page is gone those versions can
+// never be drawn.
 void drop_geometry_for_missing_atlases(CanvasRendererImpl::State &state) {
-    if (!state.geometry) return;
-    state.geometry->drop_stale_atlases([&state](const AtlasTextureKey &key) { return state.atlases.contains(key); });
+    if (!state.geometry)
+        return;
+    state.geometry->drop_stale_atlases(
+        [&state](const AtlasTextureKey &key) { return state.atlases.contains(key); });
 }
 
 void copy_atlas_pixels(CanvasRendererImpl::State::AtlasImage &target, const AtlasUpload &upload,
@@ -88,11 +91,12 @@ void retire_atlas_generations(CanvasRendererImpl::State &state, AtlasTextureId t
         iterator = state.atlases.erase(iterator);
         ++state.atlas_epoch;
     }
-    if (state.atlas_epoch != epoch) drop_geometry_for_missing_atlases(state);
+    if (state.atlas_epoch != epoch)
+        drop_geometry_for_missing_atlases(state);
 }
 
-void align_native_alpha_glyph(std::array<GlyphVertex, 4> &corners,
-                              int atlas_width, int atlas_height) {
+void align_native_alpha_glyph(std::array<GlyphVertex, 4> &corners, int atlas_width,
+                              int atlas_height) {
     const float texel_width = (corners[1].u - corners[0].u) * atlas_width;
     const float texel_height = (corners[3].v - corners[0].v) * atlas_height;
     if (std::abs(corners[1].x - corners[0].x - texel_width) >= kGlyphTexelTolerance ||
@@ -116,16 +120,21 @@ void align_native_alpha_glyph(std::array<GlyphVertex, 4> &corners,
 namespace canvas_renderer_detail {
 
 // Run after frame submission: queued uploads keep their source owner alive.
-// Geometry entries are created only against live atlases, so they go stale only when one is retired.
+// Geometry entries are created only against live atlases, so they go stale only when one is
+// retired.
 void trim_atlas_cache(CanvasRendererImpl::State &state) {
     const uint64_t epoch = state.atlas_epoch;
     for (auto it = state.atlases.begin(); it != state.atlases.end();) {
-        if (!it->second.owner.expired()) { ++it; continue; }
+        if (!it->second.owner.expired()) {
+            ++it;
+            continue;
+        }
         nkgpu_image_destroy(state.renderer, it->second.image);
         it = state.atlases.erase(it);
         ++state.atlas_epoch;
     }
-    if (state.atlas_epoch != epoch) drop_geometry_for_missing_atlases(state);
+    if (state.atlas_epoch != epoch)
+        drop_geometry_for_missing_atlases(state);
 }
 
 } // namespace canvas_renderer_detail
@@ -191,27 +200,25 @@ bool CanvasRendererImpl::uploadAtlases(TextEngine &engine, bool include_clean) {
                     found->second.pixels.data() +
                     (static_cast<size_t>(upload.y) * found->second.width + upload.x) *
                         found->second.bytes_per_pixel;
-                if (!gpu_result(*state_,
-                                nkgpu_image_update(state_->renderer, found->second.image,
-                                                   static_cast<uint32_t>(upload.x),
-                                                   static_cast<uint32_t>(upload.y),
-                                                   static_cast<uint32_t>(upload.width),
-                                                   static_cast<uint32_t>(upload.height),
-                                                   dirty_pixels, row_pitch)))
+                if (!gpu_result(*state_, nkgpu_image_update(state_->renderer, found->second.image,
+                                                            static_cast<uint32_t>(upload.x),
+                                                            static_cast<uint32_t>(upload.y),
+                                                            static_cast<uint32_t>(upload.width),
+                                                            static_cast<uint32_t>(upload.height),
+                                                            dirty_pixels, row_pitch)))
                     return false;
                 partial_upload = true;
             } else {
                 copy_atlas_pixels(found->second, upload, true);
-                if (!gpu_result(*state_, nkgpu_image_update(state_->renderer, found->second.image,
-                                                            0, 0,
-                                                            static_cast<uint32_t>(found->second.width),
-                                                            static_cast<uint32_t>(found->second.height),
-                                                            found->second.pixels.data(), row_pitch)))
+                if (!gpu_result(*state_,
+                                nkgpu_image_update(state_->renderer, found->second.image, 0, 0,
+                                                   static_cast<uint32_t>(found->second.width),
+                                                   static_cast<uint32_t>(found->second.height),
+                                                   found->second.pixels.data(), row_pitch)))
                     return false;
             }
         }
-        const uint64_t uploaded_bytes =
-            partial_upload ? dirty_bytes : found->second.pixels.size();
+        const uint64_t uploaded_bytes = partial_upload ? dirty_bytes : found->second.pixels.size();
         if (partial_upload) {
             ++state_->stats.atlas_subregion_uploads;
             ++state_->stats.atlas_partial_updates;
@@ -254,15 +261,16 @@ bool CanvasRendererImpl::drawGlyphs(const PreparedGlyphs &glyphs, float opacity)
 }
 
 bool CanvasRendererImpl::drawGlyphs(const PreparedGlyphs &glyphs, const float transform[6],
-                                float origin_x, float origin_y, float opacity) {
-    if ((!state_->in_pass && !state_->preparing) || !transform || !std::isfinite(opacity) || opacity < 0.0f ||
-        opacity > 1.0f || !std::isfinite(glyphs.pixel_scale) || glyphs.pixel_scale <= 0.0f)
+                                    float origin_x, float origin_y, float opacity) {
+    if ((!state_->in_pass && !state_->preparing) || !transform || !std::isfinite(opacity) ||
+        opacity < 0.0f || opacity > 1.0f || !std::isfinite(glyphs.pixel_scale) ||
+        glyphs.pixel_scale <= 0.0f)
         return fail(*state_, "invalid glyph draw");
     if (!std::isfinite(origin_x) || !std::isfinite(origin_y) ||
         !std::all_of(transform, transform + 6, [](float value) { return std::isfinite(value); }))
         return fail(*state_, "invalid glyph transform");
-    const bool axis_aligned = transform[1] == 0.0f && transform[2] == 0.0f &&
-                              transform[0] > 0.0f && transform[3] > 0.0f;
+    const bool axis_aligned =
+        transform[1] == 0.0f && transform[2] == 0.0f && transform[0] > 0.0f && transform[3] > 0.0f;
     for (const auto &batch : glyphs.batches) {
         const auto atlas = state_->atlases.find(atlas_key(batch.atlas, batch.atlas_generation));
         if (atlas == state_->atlases.end())
@@ -277,16 +285,19 @@ bool CanvasRendererImpl::drawGlyphs(const PreparedGlyphs &glyphs, const float tr
         const float mode = batch.mode == GlyphMode::Color ? kQuadColorGlyph
                            : batch.mode == GlyphMode::Sdf ? kQuadSdfGlyph
                                                           : kQuadAlphaGlyph;
-        // One instance a glyph: its corners as its quad's vertices, its color as its first's (a glyph's vertices
-        // share one).
+        // One instance a glyph: its corners as its quad's vertices, its color as its first's (a
+        // glyph's vertices share one).
         const auto quad_instance = [mode](const std::array<GlyphVertex, 4> &corners) {
             QuadInstance quad{};
             for (std::size_t corner = 0; corner < 4; ++corner) {
-                quad.corners[corner * 2] = corners[corner].x; quad.corners[corner * 2 + 1] = corners[corner].y;
-                quad.uv[corner * 2] = corners[corner].u; quad.uv[corner * 2 + 1] = corners[corner].v;
+                quad.corners[corner * 2] = corners[corner].x;
+                quad.corners[corner * 2 + 1] = corners[corner].y;
+                quad.uv[corner * 2] = corners[corner].u;
+                quad.uv[corner * 2 + 1] = corners[corner].v;
             }
             const auto &first = corners[0];
-            quad.color = {first.red / 255.0f, first.green / 255.0f, first.blue / 255.0f, first.alpha / 255.0f};
+            quad.color = {first.red / 255.0f, first.green / 255.0f, first.blue / 255.0f,
+                          first.alpha / 255.0f};
             quad.params = {0.0f, 0.0f, mode, 0.0f};
             quad.clip = kNoClip;
             return quad;
@@ -335,8 +346,10 @@ bool CanvasRendererImpl::drawGlyphs(const PreparedGlyphs &glyphs, const float tr
         }
         // Linear sampling is exact at aligned texel centers and also handles
         // transformed glyphs correctly; integer zoom alone cannot choose it.
-        if (state_->preparing) state_->prepare_atlas = {batch.atlas, batch.atlas_generation};
-        if (!draw_quads(*state_, state_->ui_glyph_pipeline, quads, atlas->second.image, state_->glyph_sampler))
+        if (state_->preparing)
+            state_->prepare_atlas = {batch.atlas, batch.atlas_generation};
+        if (!draw_quads(*state_, state_->ui_glyph_pipeline, quads, atlas->second.image,
+                        state_->glyph_sampler))
             return false;
     }
     return true;

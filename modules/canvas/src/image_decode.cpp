@@ -45,7 +45,8 @@ class StbImageDecoder final : public ImageDecoder {
         int width = 0;
         int height = 0;
         int channels = 0;
-        stbi_uc *decoded = stbi_load_from_memory(data, static_cast<int>(size), &width, &height, &channels, 4);
+        stbi_uc *decoded =
+            stbi_load_from_memory(data, static_cast<int>(size), &width, &height, &channels, 4);
         return take(decoded, width, height, out_image);
     }
 

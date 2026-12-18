@@ -23,14 +23,16 @@ static_assert(sizeof(nkcanvas_composite_command) == sizeof(nkcanvas::SetComposit
 static_assert(sizeof(nkcanvas_rect_command) == sizeof(nkcanvas::ClipRectCommand));
 static_assert(sizeof(nkcanvas_draw_rect_command) == sizeof(nkcanvas::DrawRectResourceCommand));
 static_assert(sizeof(nkcanvas_layer_command) == sizeof(nkcanvas::BeginLayerCommand));
-static_assert(sizeof(nkcanvas_custom_effect_descriptor) == sizeof(nkcanvas::CustomEffectDescriptor));
+static_assert(sizeof(nkcanvas_custom_effect_descriptor) ==
+              sizeof(nkcanvas::CustomEffectDescriptor));
 static_assert(sizeof(nkcanvas_effect_op_command) == sizeof(nkcanvas::EffectOpCommand));
 static_assert(sizeof(nkcanvas_stroke_path_command) == sizeof(nkcanvas::StrokePathCommand));
 
 namespace nkcanvas_api {
 
-// The handle tables are never destroyed. A program may exit with handles still live, and their teardown then would
-// call into NativeKit GPU after its own statics are gone; the operating system reclaims everything at exit anyway.
+// The handle tables are never destroyed. A program may exit with handles still live, and their
+// teardown then would call into NativeKit GPU after its own statics are gone; the operating system
+// reclaims everything at exit anyway.
 std::mutex lists_mutex;
 std::vector<DisplayListSlot> &lists = *new std::vector<DisplayListSlot>();
 std::mutex resources_mutex;

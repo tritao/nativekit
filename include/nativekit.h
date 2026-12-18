@@ -37,7 +37,8 @@
 #define NK_OUT_BUFFER(size_parameter) __attribute__((annotate("hxi:out_buffer")))
 #define NK_IN_ARRAY(count_parameter) __attribute__((annotate("hxi:in_array")))
 #define NK_OUT_ARRAY(count_parameter) __attribute__((annotate("hxi:out_array")))
-/* An output buffer or array's first size: one call fills it, and a second follows only when it is too small. */
+/* An output buffer or array's first size: one call fills it, and a second follows only when it is
+ * too small. */
 #define NK_INITIAL_CAPACITY(count) __attribute__((annotate("hxi:initial_capacity=" #count)))
 #define NK_RETAINED __attribute__((annotate("hxi:retained")))
 #define NK_IN_UTF8_ARRAY(count_parameter)                                                          \

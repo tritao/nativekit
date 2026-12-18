@@ -20,9 +20,9 @@ namespace nkcanvas {
 enum class GlyphPreparation { Rasterize, PreparedAtlas };
 
 /**
- * Horizontal extent, in the coordinates of the published geometry, that a line's glyphs must cover. Only very long
- * lines honor it: their snapshot holds the glyphs of the chunks overlapping the extent
- * instead of every glyph of the line. Shorter lines ignore it and publish whole.
+ * Horizontal extent, in the coordinates of the published geometry, that a line's glyphs must cover.
+ * Only very long lines honor it: their snapshot holds the glyphs of the chunks overlapping the
+ * extent instead of every glyph of the line. Shorter lines ignore it and publish whole.
  */
 struct GlyphWindow {
     float min_x = -std::numeric_limits<float>::infinity();
@@ -200,7 +200,8 @@ struct TextEngineStats {
     uint64_t prepared_batch_count = 0;
     uint64_t text_layout_cache_hits = 0;
     uint64_t text_layout_cache_misses = 0;
-    /** Misses laid out again from a cached layout's shaping (skb_layout_create_reflowed) instead of shaped. */
+    /** Misses laid out again from a cached layout's shaping (skb_layout_create_reflowed) instead of
+     * shaped. */
     uint64_t text_layout_reflows = 0;
     uint64_t incremental_ascii_edits = 0;
     uint64_t edit_layout_fallbacks = 0;
@@ -231,11 +232,12 @@ class NKCANVAS_INTERNAL_API FontCollection {
     friend class TextEngine;
 };
 
-/** Whether an engine's layouts can change once made: editing text in place and setting grid positions change them. */
+/** Whether an engine's layouts can change once made: editing text in place and setting grid
+ * positions change them. */
 enum class TextLayoutMutability : uint8_t {
     Editable,
-    /** Each layout keeps what it was made with until it is dropped, so glyphs prepared from it stay current while the
-        atlas does; edits are refused. */
+    /** Each layout keeps what it was made with until it is dropped, so glyphs prepared from it stay
+       current while the atlas does; edits are refused. */
     Immutable,
 };
 
@@ -254,7 +256,8 @@ class NKCANVAS_INTERNAL_API TextEngine {
     /** Changes when atlas pages are created or their glyph coordinates change. */
     uint64_t atlas_generation_key() const;
     /** Rasterize a layout, or one line, without publishing geometry or UVs. */
-    bool prepare_glyph_atlas(TextLayoutId id, int32_t line_index, float pixel_scale, GlyphMode mode);
+    bool prepare_glyph_atlas(TextLayoutId id, int32_t line_index, float pixel_scale,
+                             GlyphMode mode);
     bool add_font(const char *path, FontFamily family = FontFamily::Default);
     bool add_font_from_data(const char *name, const void *data, std::size_t bytes,
                             FontFamily family = FontFamily::Default);
@@ -269,18 +272,18 @@ class NKCANVAS_INTERNAL_API TextEngine {
     bool layout_utf8(const char *text, float width, const TextLayoutOptions &options,
                      TextLayoutResult *result);
     /** Replaces a codepoint range in the active layout, retaining its style and width. */
-    bool edit_utf8(int32_t start, int32_t end, const char *replacement,
-                   TextLayoutResult *result);
+    bool edit_utf8(int32_t start, int32_t end, const char *replacement, TextLayoutResult *result);
     /**
-     * Keeps the layout `id` while it is held. Holds are counted, so a layout two holders share stays until both
-     * release it. A layout no one holds is kept, most recently used last, until `trim_layout_cache` drops it.
+     * Keeps the layout `id` while it is held. Holds are counted, so a layout two holders share
+     * stays until both release it. A layout no one holds is kept, most recently used last, until
+     * `trim_layout_cache` drops it.
      */
     void retain_layout(TextLayoutId id);
     void release_layout(TextLayoutId id);
     /**
-     * Drops the layouts no one holds that were made with fonts no longer current, then the least recently used of the
-     * rest beyond `max_unheld`; the active layout, which queries read, stays. Costs what it drops, and a pass over the
-     * unheld layouts when the fonts changed.
+     * Drops the layouts no one holds that were made with fonts no longer current, then the least
+     * recently used of the rest beyond `max_unheld`; the active layout, which queries read, stays.
+     * Costs what it drops, and a pass over the unheld layouts when the fonts changed.
      */
     void trim_layout_cache(std::size_t max_unheld);
     bool has_layout(TextLayoutId id) const;
@@ -290,14 +293,14 @@ class NKCANVAS_INTERNAL_API TextEngine {
     std::pair<uint32_t, uint32_t> visible_lines(float min_y, float max_y) const;
     TextRect line_bounds(uint32_t index) const;
     /** Logical line rectangles intersecting a codepoint and vertical range. */
-    std::vector<TextRect> line_rects(int32_t start, int32_t end, float min_y,
-                                     float max_y) const;
+    std::vector<TextRect> line_rects(int32_t start, int32_t end, float min_y, float max_y) const;
     bool prepare_glyphs_for_lines(uint32_t first, uint32_t end, float origin_x, float origin_y,
                                   float pixel_scale, GlyphMode mode, PreparedGlyphs &output);
-    std::shared_ptr<const PreparedGlyphs> published_glyphs_for_lines(
-        TextLayoutId id, uint32_t first, uint32_t end, float origin_x, float origin_y,
-        float pixel_scale, GlyphMode mode, GlyphTint tint = {},
-        const std::vector<GlyphColorRange> &ranges = {});
+    std::shared_ptr<const PreparedGlyphs>
+    published_glyphs_for_lines(TextLayoutId id, uint32_t first, uint32_t end, float origin_x,
+                               float origin_y, float pixel_scale, GlyphMode mode,
+                               GlyphTint tint = {},
+                               const std::vector<GlyphColorRange> &ranges = {});
     bool prepare_glyphs_for_line(uint32_t line_index, float origin_x, float origin_y,
                                  float pixel_scale, GlyphMode mode, PreparedGlyphs &output);
     bool prepare_glyphs_for_line(TextLayoutId id, uint32_t line_index, float origin_x,
@@ -315,17 +318,15 @@ class NKCANVAS_INTERNAL_API TextEngine {
      * copying glyph buffers. Returns null for an unknown layout, an out-of-range
      * line, or a non-positive scale.
      */
-    std::shared_ptr<const PreparedGlyphs> published_glyphs(TextLayoutId id, float origin_x,
-                                                           float origin_y, float pixel_scale,
-                                                           GlyphMode mode, GlyphTint tint = {},
-                                                           const std::vector<GlyphColorRange> &ranges = {},
-                                                           GlyphPreparation preparation = GlyphPreparation::Rasterize);
     std::shared_ptr<const PreparedGlyphs>
-    published_glyphs_for_line(TextLayoutId id, uint32_t line_index, float origin_x, float origin_y,
-                              float pixel_scale, GlyphMode mode, GlyphTint tint = {},
-                              const std::vector<GlyphColorRange> &ranges = {},
-                              GlyphPreparation preparation = GlyphPreparation::Rasterize,
-                              GlyphWindow window = {});
+    published_glyphs(TextLayoutId id, float origin_x, float origin_y, float pixel_scale,
+                     GlyphMode mode, GlyphTint tint = {},
+                     const std::vector<GlyphColorRange> &ranges = {},
+                     GlyphPreparation preparation = GlyphPreparation::Rasterize);
+    std::shared_ptr<const PreparedGlyphs> published_glyphs_for_line(
+        TextLayoutId id, uint32_t line_index, float origin_x, float origin_y, float pixel_scale,
+        GlyphMode mode, GlyphTint tint = {}, const std::vector<GlyphColorRange> &ranges = {},
+        GlyphPreparation preparation = GlyphPreparation::Rasterize, GlyphWindow window = {});
     bool prepared_glyphs_current(const PreparedGlyphs &glyphs) const;
     /** Optional physical x positions for every codepoint boundary of a single row. */
     bool set_grid_positions(const std::vector<float> &positions, bool *changed = nullptr);
@@ -360,16 +361,16 @@ class NKCANVAS_INTERNAL_API TextEngine {
     struct State;
 
   private:
-    std::shared_ptr<const PreparedGlyphs> publish_glyphs(TextLayoutId id, int32_t line_index,
-                                                         float origin_x, float origin_y,
-                                                         float pixel_scale, GlyphMode mode,
-                                                         GlyphTint tint,
-                                                         const std::vector<GlyphColorRange> &ranges, int32_t end_line = -1,
-                                                         GlyphPreparation preparation = GlyphPreparation::Rasterize,
-                                                         GlyphWindow window = {});
+    std::shared_ptr<const PreparedGlyphs>
+    publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, float origin_y,
+                   float pixel_scale, GlyphMode mode, GlyphTint tint,
+                   const std::vector<GlyphColorRange> &ranges, int32_t end_line = -1,
+                   GlyphPreparation preparation = GlyphPreparation::Rasterize,
+                   GlyphWindow window = {});
     bool prepare_glyphs_internal(TextLayoutId id, float origin_x, float origin_y, float pixel_scale,
                                  GlyphMode mode, PreparedGlyphs &output, int32_t line_start,
-                                 int32_t line_end, float line_x, float line_y, int32_t line_index = -1, int32_t end_line = -1,
+                                 int32_t line_end, float line_x, float line_y,
+                                 int32_t line_index = -1, int32_t end_line = -1,
                                  GlyphPreparation preparation = GlyphPreparation::Rasterize,
                                  GlyphWindow window = {});
 

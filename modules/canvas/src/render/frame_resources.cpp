@@ -35,9 +35,8 @@ bool FrameResources::bind_text(ResourceId id, const PreparedGlyphs &glyphs,
                                uint64_t content_generation, ResourceId source_identity) {
     if (!is_resource_id(id, ResourceKind::TextLayout))
         return false;
-    if (source_identity.value &&
-        (!is_resource_id(source_identity, ResourceKind::TextLayout) ||
-         (source_identity.value != id.value && !content_generation)))
+    if (source_identity.value && (!is_resource_id(source_identity, ResourceKind::TextLayout) ||
+                                  (source_identity.value != id.value && !content_generation)))
         return false;
     source_identities_.bind(id.value) = source_identity.value ? source_identity : id;
     texts_.bind(id.value) = &glyphs;
@@ -64,23 +63,34 @@ bool FrameResources::bind_graphics_image(ResourceId id, nk_graphics_image image,
     return true;
 }
 
-const PreparedPathRef *FrameResources::path(ResourceId id) const { return paths_.get(id.value); }
-const PreparedImageRef *FrameResources::image(ResourceId id) const { return images_.get(id.value); }
+const PreparedPathRef *FrameResources::path(ResourceId id) const {
+    return paths_.get(id.value);
+}
+const PreparedImageRef *FrameResources::image(ResourceId id) const {
+    return images_.get(id.value);
+}
 const PreparedGlyphs *FrameResources::text(ResourceId id) const {
-    const auto *value = texts_.get(id.value); return value ? *value : nullptr;
+    const auto *value = texts_.get(id.value);
+    return value ? *value : nullptr;
 }
 const SurfaceProducer *FrameResources::surface(ResourceId id) const {
-    const auto *value = surfaces_.get(id.value); return value ? *value : nullptr;
+    const auto *value = surfaces_.get(id.value);
+    return value ? *value : nullptr;
 }
 std::weak_ptr<const void> FrameResources::surface_owner(ResourceId id) const {
-    const auto *value = surface_owners_.get(id.value); return value ? *value : std::weak_ptr<const void>{};
+    const auto *value = surface_owners_.get(id.value);
+    return value ? *value : std::weak_ptr<const void>{};
 }
-const nk_graphics_image *FrameResources::graphics_image(ResourceId id) const { return graphics_images_.get(id.value); }
+const nk_graphics_image *FrameResources::graphics_image(ResourceId id) const {
+    return graphics_images_.get(id.value);
+}
 uint64_t FrameResources::content_generation(ResourceId id) const {
-    const auto *value = content_generations_.get(id.value); return value ? *value : 0;
+    const auto *value = content_generations_.get(id.value);
+    return value ? *value : 0;
 }
 ResourceId FrameResources::source_identity(ResourceId id) const {
-    const auto *value = source_identities_.get(id.value); return value ? *value : id;
+    const auto *value = source_identities_.get(id.value);
+    return value ? *value : id;
 }
 
 void FrameResources::reset() {
@@ -135,7 +145,8 @@ bool OwnedFrameResources::bind_graphics_image(ResourceId id, nk_graphics_image i
 bool OwnedFrameResources::bind_surface_snapshot(ResourceId id, const SurfaceProducer &producer,
                                                 std::weak_ptr<const void> owner) {
     auto snapshot = producer.snapshot_for_frame();
-    if (!snapshot || !FrameResources::bind_surface(id, *snapshot, snapshot->generation(), std::move(owner)))
+    if (!snapshot ||
+        !FrameResources::bind_surface(id, *snapshot, snapshot->generation(), std::move(owner)))
         return false;
     owners_.push_back(std::move(snapshot));
     return true;

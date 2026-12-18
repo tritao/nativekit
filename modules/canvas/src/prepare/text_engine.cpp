@@ -18,7 +18,8 @@ using namespace text_engine_detail;
 namespace {
 
 // Bitmap color glyphs (CBDT, sbix) carry PNG images; Skribidi leaves decoding to its embedder.
-uint8_t *decode_glyph_image(void *, const uint8_t *data, int32_t size, int32_t *out_width, int32_t *out_height) {
+uint8_t *decode_glyph_image(void *, const uint8_t *data, int32_t size, int32_t *out_width,
+                            int32_t *out_height) {
     DecodedImage image;
     if (size <= 0 || !default_image_decoder().decode_memory(data, static_cast<size_t>(size), image))
         return nullptr;
@@ -31,7 +32,9 @@ uint8_t *decode_glyph_image(void *, const uint8_t *data, int32_t size, int32_t *
     return pixels;
 }
 
-void free_glyph_image(void *, uint8_t *pixels) { std::free(pixels); }
+void free_glyph_image(void *, uint8_t *pixels) {
+    std::free(pixels);
+}
 
 bool trace_ascii_edit() {
     static const bool enabled = std::getenv("NKCANVAS_TRACE_ASCII_EDIT") != nullptr;
@@ -68,8 +71,8 @@ std::vector<std::size_t> utf8_codepoint_offsets(const char *text) {
     return offsets;
 }
 
-bool utf8_byte_range(const std::string &text, int32_t start, int32_t end,
-                     std::size_t &byte_start, std::size_t &byte_end) {
+bool utf8_byte_range(const std::string &text, int32_t start, int32_t end, std::size_t &byte_start,
+                     std::size_t &byte_end) {
     if (start < 0 || end < start)
         return false;
     const auto continuation = [](unsigned char value) { return (value & 0xC0u) == 0x80u; };
@@ -94,11 +97,9 @@ bool utf8_byte_range(const std::string &text, int32_t start, int32_t end,
             sequence_length = 4;
         if (sequence_length > 1 &&
             (index + sequence_length > text.size() ||
-             !std::all_of(text.data() + index + 1,
-                          text.data() + index + sequence_length,
-                          [&](char value) {
-                              return continuation(static_cast<unsigned char>(value));
-                          })))
+             !std::all_of(
+                 text.data() + index + 1, text.data() + index + sequence_length,
+                 [&](char value) { return continuation(static_cast<unsigned char>(value)); })))
             sequence_length = 1;
         index += sequence_length;
         ++offset;
@@ -108,8 +109,8 @@ bool utf8_byte_range(const std::string &text, int32_t start, int32_t end,
 
 } // namespace
 
-static std::shared_ptr<const skb_layout_t> own_native_layout(
-    skb_layout_t *layout, const std::shared_ptr<FontCollection> &fonts) {
+static std::shared_ptr<const skb_layout_t>
+own_native_layout(skb_layout_t *layout, const std::shared_ptr<FontCollection> &fonts) {
     if (!layout)
         return {};
     // The mutable constructor transfers ownership once; every retained reader
@@ -122,7 +123,8 @@ static std::shared_ptr<const skb_layout_t> own_native_layout(
 
 TextEngine::TextEngine() : TextEngine(std::make_shared<FontCollection>()) {}
 
-TextEngine::TextEngine(std::shared_ptr<FontCollection> fonts, TextLayoutMutability mutability) : state_(new State) {
+TextEngine::TextEngine(std::shared_ptr<FontCollection> fonts, TextLayoutMutability mutability)
+    : state_(new State) {
     state_->font_collection = std::move(fonts);
     state_->mutability = mutability;
     // Small paragraph engines grow on demand; avoid a half-megabyte floor per chunk.
@@ -164,7 +166,9 @@ bool TextEngine::valid() const {
            state_->rasterizer && state_->atlas;
 }
 
-bool TextEngine::resource_limited() const { return state_->atlas_identity_exhausted; }
+bool TextEngine::resource_limited() const {
+    return state_->atlas_identity_exhausted;
+}
 
 // Wide enough that no line of an unwrapped measurement is cut by the layout width.
 static constexpr float kIntrinsicLayoutWidth = 1000000.0f;
@@ -197,11 +201,13 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
             *result = cached->second;
         return true;
     }
-    // The unwrapped layout stays in the layout cache: a text laid out at a width its lines fit reuses it.
+    // The unwrapped layout stays in the layout cache: a text laid out at a width its lines fit
+    // reuses it.
     TextLayoutOptions unwrapped = options;
     unwrapped.wrap = TextWrapMode::None;
     unwrapped.alignment = TextAlignment::Start;
-    // Measuring leaves the active layout, which glyph preparation and caret queries read, as it was.
+    // Measuring leaves the active layout, which glyph preparation and caret queries read, as it
+    // was.
     const TextLayoutId active = state_->active_layout_id;
     TextLayoutResult shaped;
     const bool laid_out = layout_utf8(text, kIntrinsicLayoutWidth, unwrapped, &shaped);
@@ -212,9 +218,11 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
     if (retained == state_->layouts.end() || !retained->second->layout)
         return false;
     const skb_layout_t *layout = retained->second->layout.get();
-    const float advance_x = skb_layout_get_caret_info_at(layout,
-        {skb_layout_get_text_count(layout), SKB_AFFINITY_NONE}).x;
-    const TextIntrinsicMetrics metrics{shaped.bounds, advance_x, shaped.baseline, shaped.has_baseline};
+    const float advance_x =
+        skb_layout_get_caret_info_at(layout, {skb_layout_get_text_count(layout), SKB_AFFINITY_NONE})
+            .x;
+    const TextIntrinsicMetrics metrics{shaped.bounds, advance_x, shaped.baseline,
+                                       shaped.has_baseline};
     if (state_->intrinsic_cache.size() >= max_cached_measurements)
         state_->intrinsic_cache.clear();
     state_->intrinsic_cache.emplace(std::move(cache_key), metrics);
@@ -245,8 +253,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     const std::string_view key_text(text);
     auto [first_candidate, last_candidate] =
         state_->layout_index.equal_range(State::layout_key(key_text, options, font_generation));
-    // A layout of the same text shaped the same way, at another width, wrap mode or alignment: a miss lays it out
-    // again from its shaping instead of shaping the text again.
+    // A layout of the same text shaped the same way, at another width, wrap mode or alignment: a
+    // miss lays it out again from its shaping instead of shaping the text again.
     std::shared_ptr<const skb_layout_t> reflow_source;
     for (auto candidate = first_candidate; candidate != last_candidate; ++candidate) {
         const auto found = state_->layouts.find(candidate->second);
@@ -254,21 +262,25 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
             continue;
         auto &entry = *found;
         auto &cached = *entry.second;
-        const bool same_shaping = cached.font_generation == font_generation && cached.text == text &&
-            cached.options.font_size == options.font_size &&
-            cached.options.letter_spacing == options.letter_spacing &&
-            cached.options.line_height == options.line_height &&
-            cached.options.tab_width == options.tab_width && cached.options.family == options.family &&
-            cached.options.direction == options.direction;
+        const bool same_shaping = cached.font_generation == font_generation &&
+                                  cached.text == text &&
+                                  cached.options.font_size == options.font_size &&
+                                  cached.options.letter_spacing == options.letter_spacing &&
+                                  cached.options.line_height == options.line_height &&
+                                  cached.options.tab_width == options.tab_width &&
+                                  cached.options.family == options.family &&
+                                  cached.options.direction == options.direction;
         if (same_shaping && !reflow_source)
             reflow_source = cached.layout;
         const bool same_placement = cached.width == width && cached.options.wrap == options.wrap &&
-            cached.options.alignment == options.alignment;
-        // The same lines at another width or wrap mode; centered, end-aligned, RTL and wrapped layouts reflow.
+                                    cached.options.alignment == options.alignment;
+        // The same lines at another width or wrap mode; centered, end-aligned, RTL and wrapped
+        // layouts reflow.
         const bool fits = cached.fits_any_width && options.alignment == TextAlignment::Start &&
-            (options.wrap == TextWrapMode::None || cached.widest_line <= width);
+                          (options.wrap == TextWrapMode::None || cached.widest_line <= width);
         if (same_shaping && (same_placement || fits)) {
-            if (cached.fits_any_width) cached.place(width, options.wrap);
+            if (cached.fits_any_width)
+                cached.place(width, options.wrap);
             state_->touch(cached);
             state_->active_layout_id = entry.first;
             if (result)
@@ -279,14 +291,16 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     }
     ++state_->layout_cache_misses;
     float tab_increment = 0.0f;
-    if (options.tab_width > 0 &&
-        (state_->mutability != TextLayoutMutability::Immutable || std::memchr(key_text.data(), '\t', key_text.size()) != nullptr)) {
+    if (options.tab_width > 0 && (state_->mutability != TextLayoutMutability::Immutable ||
+                                  std::memchr(key_text.data(), '\t', key_text.size()) != nullptr)) {
         auto space_options = options;
         space_options.tab_width = 0;
         TextIntrinsicMetrics space;
-        if (!measure_intrinsic_utf8(" ", space_options, &space)) return false;
+        if (!measure_intrinsic_utf8(" ", space_options, &space))
+            return false;
         tab_increment = space.advance_x * options.tab_width;
-        if (!std::isfinite(tab_increment) || tab_increment <= 0.0f) return false;
+        if (!std::isfinite(tab_increment) || tab_increment <= 0.0f)
+            return false;
     }
     const skb_text_wrap_t wrap = options.wrap == TextWrapMode::None   ? SKB_WRAP_NONE
                                  : options.wrap == TextWrapMode::Word ? SKB_WRAP_WORD
@@ -311,15 +325,17 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
         skb_attribute_make_text_wrap(wrap), skb_attribute_make_horizontal_align(align),
         skb_attribute_make_text_base_direction(base_direction),
         skb_attribute_make_tab_stop_increment(tab_increment)};
-    // Every layout keeps its shaping, so a later width, wrap mode or alignment reflows it instead of shaping again.
+    // Every layout keeps its shaping, so a later width, wrap mode or alignment reflows it instead
+    // of shaping again.
     const skb_layout_params_t params = {.font_collection = state_->font_collection->state_->fonts,
                                         .layout_width = width,
                                         .flags = SKB_LAYOUT_PARAMS_KEEP_SHAPE,
                                         .layout_attributes =
                                             SKB_ATTRIBUTE_SET_FROM_STATIC_ARRAY(layout_attributes)};
     auto retained = std::make_unique<State::RetainedLayout>();
-    skb_layout_t *native = reflow_source
-        ? skb_layout_create_reflowed(reflow_source.get(), state_->temporary, &params) : nullptr;
+    skb_layout_t *native =
+        reflow_source ? skb_layout_create_reflowed(reflow_source.get(), state_->temporary, &params)
+                      : nullptr;
     if (native)
         ++state_->layout_reflows;
     else
@@ -343,7 +359,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
                             layout_bounds.height};
     const auto offsets = utf8_codepoint_offsets(text);
     const int32_t lines_count = skb_layout_get_lines_count(retained->layout.get());
-    const float native_baseline = lines_count > 0 ? skb_layout_get_line_at(retained->layout.get(), 0).baseline : 0.0f;
+    const float native_baseline =
+        lines_count > 0 ? skb_layout_get_line_at(retained->layout.get(), 0).baseline : 0.0f;
     layout_result.has_baseline = lines_count > 0 && std::isfinite(native_baseline);
     layout_result.baseline = layout_result.has_baseline ? native_baseline - layout_bounds.y : 0.0f;
     layout_result.lines.reserve(static_cast<std::size_t>(std::max(lines_count, 0)));
@@ -361,9 +378,9 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
         retained->line_revisions.push_back(++state_->line_revision_sequence);
         const float top = std::min(line.bounds.y, line.culling_bounds.y);
         const float bottom = std::max(line.bounds.y + line.bounds.height,
-                                       line.culling_bounds.y + line.culling_bounds.height);
-        retained->prefix_bottoms.push_back(index == 0 ? bottom
-            : std::max(bottom, retained->prefix_bottoms.back()));
+                                      line.culling_bounds.y + line.culling_bounds.height);
+        retained->prefix_bottoms.push_back(
+            index == 0 ? bottom : std::max(bottom, retained->prefix_bottoms.back()));
         retained->suffix_tops.push_back(top);
         layout_result.lines.push_back(
             {start,
@@ -378,8 +395,10 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
         hard_lines += *cursor == '\n';
         has_tab = has_tab || *cursor == '\t';
     }
-    // A line the text breaks only where it must; other mandatory breaks count as soft, which only loses reuse.
-    retained->fits_any_width = options.alignment == TextAlignment::Start && lines_count == hard_lines &&
+    // A line the text breaks only where it must; other mandatory breaks count as soft, which only
+    // loses reuse.
+    retained->fits_any_width =
+        options.alignment == TextAlignment::Start && lines_count == hard_lines &&
         !(has_tab && options.tab_width > 0) &&
         skb_layout_get_resolved_direction(retained->layout.get()) == SKB_DIRECTION_LTR;
     for (const TextLayoutLine &line : layout_result.lines)
@@ -407,9 +426,8 @@ static bool same_rendered_line(const skb_layout_t *previous, const skb_layout_t 
     // Require exact row-local geometry. Fractional origin subtraction can
     // differ after movement; those rows conservatively receive new revisions.
     const int32_t count = a.text_range.end - a.text_range.start;
-    if (count != b.text_range.end - b.text_range.start ||
-        a.bounds.width != b.bounds.width || a.bounds.height != b.bounds.height ||
-        a.baseline - a.bounds.y != b.baseline - b.bounds.y ||
+    if (count != b.text_range.end - b.text_range.start || a.bounds.width != b.bounds.width ||
+        a.bounds.height != b.bounds.height || a.baseline - a.bounds.y != b.baseline - b.bounds.y ||
         a.layout_run_range.end - a.layout_run_range.start !=
             b.layout_run_range.end - b.layout_run_range.start)
         return false;
@@ -440,9 +458,8 @@ static bool same_rendered_line(const skb_layout_t *previous, const skb_layout_t 
             const auto q = skb_layout_get_glyph_at(next, y.glyph_range.start + glyph);
             if (p.gid != q.gid || p.advance_x != q.advance_x ||
                 p.offset_x - a.bounds.x != q.offset_x - b.bounds.x ||
-                p.offset_y - a.bounds.y != q.offset_y - b.bounds.y ||
-                p.cluster_idx < 0 || q.cluster_idx < 0 ||
-                p.cluster_idx >= skb_layout_get_clusters_count(previous) ||
+                p.offset_y - a.bounds.y != q.offset_y - b.bounds.y || p.cluster_idx < 0 ||
+                q.cluster_idx < 0 || p.cluster_idx >= skb_layout_get_clusters_count(previous) ||
                 q.cluster_idx >= skb_layout_get_clusters_count(next))
                 return false;
             const auto pc = skb_layout_get_cluster_at(previous, p.cluster_idx);
@@ -472,13 +489,16 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
     edited.append(current->text, 0, byte_start);
     edited.append(replacement);
     edited.append(current->text, byte_end, std::string::npos);
-    // A layout reused at another width or wrap mode relays out in full: the edit would break lines as built.
-    const bool placed_as_built = current->width == current->native_width &&
-        current->options.wrap == current->native_wrap;
-    auto edited_layout = placed_as_built
-        ? own_native_layout(skb_layout_create_ascii_edit(current->layout.get(), state_->temporary,
-                                                         start, end, replacement, -1), state_->font_collection)
-        : nullptr;
+    // A layout reused at another width or wrap mode relays out in full: the edit would break lines
+    // as built.
+    const bool placed_as_built =
+        current->width == current->native_width && current->options.wrap == current->native_wrap;
+    auto edited_layout =
+        placed_as_built ? own_native_layout(skb_layout_create_ascii_edit(current->layout.get(),
+                                                                         state_->temporary, start,
+                                                                         end, replacement, -1),
+                                            state_->font_collection)
+                        : nullptr;
     const auto printable_ascii = [](const std::string &value) {
         for (const unsigned char ch : value)
             if (ch < 0x20 || ch > 0x7e)
@@ -499,7 +519,8 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
         const skb_rect2_t bounds = skb_layout_get_bounds(current->layout.get());
         layout_result.bounds = {bounds.x, bounds.y, bounds.width, bounds.height};
         const int32_t line_count = skb_layout_get_lines_count(current->layout.get());
-        const float native_baseline = line_count > 0 ? skb_layout_get_line_at(current->layout.get(), 0).baseline : 0.0f;
+        const float native_baseline =
+            line_count > 0 ? skb_layout_get_line_at(current->layout.get(), 0).baseline : 0.0f;
         layout_result.has_baseline = line_count > 0 && std::isfinite(native_baseline);
         layout_result.baseline = layout_result.has_baseline ? native_baseline - bounds.y : 0.0f;
         std::vector<uint64_t> next_line_revisions;
@@ -507,26 +528,28 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
         for (int32_t index = 0; index < line_count; ++index) {
             const auto line = skb_layout_get_line_at(current->layout.get(), index);
             const auto &old_range = index < static_cast<int32_t>(current->line_ranges.size())
-                ? current->line_ranges[index] : line.text_range;
-            const bool unchanged_text = line.text_range.start >= 0 &&
-                line.text_range.end >= line.text_range.start &&
+                                        ? current->line_ranges[index]
+                                        : line.text_range;
+            const bool unchanged_text =
+                line.text_range.start >= 0 && line.text_range.end >= line.text_range.start &&
                 old_range.start >= 0 && old_range.end >= old_range.start &&
                 line.text_range.end - line.text_range.start == old_range.end - old_range.start &&
                 static_cast<std::size_t>(old_range.end) <= previous_text.size() &&
                 static_cast<std::size_t>(line.text_range.end) <= current->text.size() &&
-                std::memcmp(previous_text.data() + old_range.start,
-                            current->text.data() + line.text_range.start,
-                            static_cast<std::size_t>(line.text_range.end - line.text_range.start)) == 0;
+                std::memcmp(
+                    previous_text.data() + old_range.start,
+                    current->text.data() + line.text_range.start,
+                    static_cast<std::size_t>(line.text_range.end - line.text_range.start)) == 0;
             const bool reusable = index < static_cast<int32_t>(current->line_ranges.size()) &&
-                index < static_cast<int32_t>(current->line_revisions.size()) &&
-                index < static_cast<int32_t>(layout_result.lines.size()) &&
-                unchanged_text &&
-                line.bounds.x == layout_result.lines[index].bounds.x &&
-                line.bounds.y == layout_result.lines[index].bounds.y &&
-                line.bounds.width == layout_result.lines[index].bounds.width &&
-                line.bounds.height == layout_result.lines[index].bounds.height;
+                                  index < static_cast<int32_t>(current->line_revisions.size()) &&
+                                  index < static_cast<int32_t>(layout_result.lines.size()) &&
+                                  unchanged_text &&
+                                  line.bounds.x == layout_result.lines[index].bounds.x &&
+                                  line.bounds.y == layout_result.lines[index].bounds.y &&
+                                  line.bounds.width == layout_result.lines[index].bounds.width &&
+                                  line.bounds.height == layout_result.lines[index].bounds.height;
             next_line_revisions.push_back(reusable ? current->line_revisions[index]
-                : ++state_->line_revision_sequence);
+                                                   : ++state_->line_revision_sequence);
         }
         current->line_revisions = std::move(next_line_revisions);
         layout_result.lines.clear();
@@ -540,18 +563,19 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
             current->line_ranges.push_back(line.text_range);
             const float top = std::min(line.bounds.y, line.culling_bounds.y);
             const float bottom = std::max(line.bounds.y + line.bounds.height,
-                                           line.culling_bounds.y + line.culling_bounds.height);
-            current->prefix_bottoms.push_back(index == 0 ? bottom
-                : std::max(bottom, current->prefix_bottoms.back()));
+                                          line.culling_bounds.y + line.culling_bounds.height);
+            current->prefix_bottoms.push_back(
+                index == 0 ? bottom : std::max(bottom, current->prefix_bottoms.back()));
             current->suffix_tops.push_back(top);
             // The guarded native path accepts only one-byte printable ASCII.
-            layout_result.lines.push_back({static_cast<std::size_t>(line.text_range.start),
-                static_cast<std::size_t>(line.text_range.end - line.text_range.start),
-                {line.bounds.x, line.bounds.y, line.bounds.width, line.bounds.height}});
+            layout_result.lines.push_back(
+                {static_cast<std::size_t>(line.text_range.start),
+                 static_cast<std::size_t>(line.text_range.end - line.text_range.start),
+                 {line.bounds.x, line.bounds.y, line.bounds.width, line.bounds.height}});
         }
         for (int32_t index = line_count - 2; index >= 0; --index)
-            current->suffix_tops[index] = std::min(current->suffix_tops[index],
-                                                    current->suffix_tops[index + 1]);
+            current->suffix_tops[index] =
+                std::min(current->suffix_tops[index], current->suffix_tops[index + 1]);
         ++state_->incremental_ascii_edits;
         ++state_->layout_builds;
         if (trace_ascii_edit())
@@ -582,7 +606,8 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
         const float native_baseline =
             lines_count > 0 ? skb_layout_get_line_at(retained->layout.get(), 0).baseline : 0.0f;
         layout_result.has_baseline = lines_count > 0 && std::isfinite(native_baseline);
-        layout_result.baseline = layout_result.has_baseline ? native_baseline - layout_bounds.y : 0.0f;
+        layout_result.baseline =
+            layout_result.has_baseline ? native_baseline - layout_bounds.y : 0.0f;
         layout_result.lines.reserve(static_cast<std::size_t>(std::max(lines_count, 0)));
         retained->line_ranges.reserve(static_cast<std::size_t>(std::max(lines_count, 0)));
         const int32_t text_count = skb_layout_get_text_count(retained->layout.get());
@@ -598,16 +623,18 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
             retained->line_revisions.push_back(++state_->line_revision_sequence);
             const float top = std::min(line.bounds.y, line.culling_bounds.y);
             const float bottom = std::max(line.bounds.y + line.bounds.height,
-                                           line.culling_bounds.y + line.culling_bounds.height);
-            retained->prefix_bottoms.push_back(index == 0 ? bottom
-                : std::max(bottom, retained->prefix_bottoms.back()));
+                                          line.culling_bounds.y + line.culling_bounds.height);
+            retained->prefix_bottoms.push_back(
+                index == 0 ? bottom : std::max(bottom, retained->prefix_bottoms.back()));
             retained->suffix_tops.push_back(top);
             layout_result.lines.push_back(
-                {line_start, line_end - line_start,
+                {line_start,
+                 line_end - line_start,
                  {line.bounds.x, line.bounds.y, line.bounds.width, line.bounds.height}});
         }
         for (int32_t i = lines_count - 2; i >= 0; --i)
-            retained->suffix_tops[i] = std::min(retained->suffix_tops[i], retained->suffix_tops[i + 1]);
+            retained->suffix_tops[i] =
+                std::min(retained->suffix_tops[i], retained->suffix_tops[i + 1]);
         retained->fits_any_width = false;
         for (const TextLayoutLine &line : layout_result.lines)
             retained->widest_line = std::max(retained->widest_line, line.bounds.width);
@@ -624,8 +651,8 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
                 continue;
             const int32_t shift = prefix ? 0 : delta;
             const int32_t old_start = range.start - shift;
-            const auto found = std::lower_bound(current->line_ranges.begin(),
-                current->line_ranges.end(), old_start,
+            const auto found = std::lower_bound(
+                current->line_ranges.begin(), current->line_ranges.end(), old_start,
                 [](skb_range_t line, int32_t offset) { return line.start < offset; });
             if (found == current->line_ranges.end() || found->start != old_start ||
                 found->end != range.end - shift)
@@ -662,8 +689,8 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
                 continue;
             const int32_t shift = prefix ? 0 : delta;
             const int32_t old_start = range.start - shift;
-            const auto found = std::lower_bound(current->line_ranges.begin(),
-                current->line_ranges.end(), old_start,
+            const auto found = std::lower_bound(
+                current->line_ranges.begin(), current->line_ranges.end(), old_start,
                 [](skb_range_t line, int32_t offset) { return line.start < offset; });
             if (found == current->line_ranges.end() || found->start != old_start ||
                 found->end != range.end - shift)
@@ -679,16 +706,20 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
 
 void TextEngine::retain_layout(TextLayoutId id) {
     const auto found = state_->layouts.find(id);
-    if (found == state_->layouts.end()) return;
+    if (found == state_->layouts.end())
+        return;
     auto &layout = *found->second;
-    if (!layout.holds++) state_->unheld.erase(layout.unheld_at);
+    if (!layout.holds++)
+        state_->unheld.erase(layout.unheld_at);
 }
 
 void TextEngine::release_layout(TextLayoutId id) {
     const auto found = state_->layouts.find(id);
-    if (found == state_->layouts.end() || !found->second->holds) return;
+    if (found == state_->layouts.end() || !found->second->holds)
+        return;
     auto &layout = *found->second;
-    if (!--layout.holds) layout.unheld_at = state_->unheld.insert(state_->unheld.end(), id);
+    if (!--layout.holds)
+        layout.unheld_at = state_->unheld.insert(state_->unheld.end(), id);
 }
 
 void TextEngine::trim_layout_cache(std::size_t max_unheld) {
@@ -698,7 +729,8 @@ void TextEngine::trim_layout_cache(std::size_t max_unheld) {
         for (auto at = state_->unheld.begin(); at != state_->unheld.end();) {
             const auto found = state_->layouts.find(*at);
             if (found != state_->layouts.end() &&
-                (found->second->font_generation == font_generation || *at == state_->active_layout_id)) {
+                (found->second->font_generation == font_generation ||
+                 *at == state_->active_layout_id)) {
                 ++at;
                 continue;
             }
@@ -709,10 +741,13 @@ void TextEngine::trim_layout_cache(std::size_t max_unheld) {
     }
     // The active layout, which queries read, is kept as if held.
     auto at = state_->unheld.begin();
-    for (std::size_t over = state_->unheld.size() > max_unheld ? state_->unheld.size() - max_unheld : 0;
+    for (std::size_t over = state_->unheld.size() > max_unheld ? state_->unheld.size() - max_unheld
+                                                               : 0;
          over && at != state_->unheld.end(); --over) {
-        if (*at == state_->active_layout_id) ++at;
-        if (at == state_->unheld.end()) break;
+        if (*at == state_->active_layout_id)
+            ++at;
+        if (at == state_->unheld.end())
+            break;
         const TextLayoutId id = *at;
         at = state_->unheld.erase(at);
         state_->drop(id);
@@ -731,13 +766,13 @@ std::pair<uint32_t, uint32_t> TextEngine::visible_lines(float min_y, float max_y
     const auto *layout = active_layout(*state_);
     if (!layout || max_y <= min_y)
         return {0, 0};
-    const auto first = std::upper_bound(layout->prefix_bottoms.begin(),
-                                         layout->prefix_bottoms.end(), min_y);
-    const auto end = std::lower_bound(layout->suffix_tops.begin(),
-                                       layout->suffix_tops.end(), max_y);
+    const auto first =
+        std::upper_bound(layout->prefix_bottoms.begin(), layout->prefix_bottoms.end(), min_y);
+    const auto end =
+        std::lower_bound(layout->suffix_tops.begin(), layout->suffix_tops.end(), max_y);
     const auto begin_index = static_cast<uint32_t>(first - layout->prefix_bottoms.begin());
-    return {begin_index, std::max(begin_index,
-        static_cast<uint32_t>(end - layout->suffix_tops.begin()))};
+    return {begin_index,
+            std::max(begin_index, static_cast<uint32_t>(end - layout->suffix_tops.begin()))};
 }
 
 std::vector<TextRect> TextEngine::line_rects(int32_t start, int32_t end, float min_y,
@@ -759,8 +794,8 @@ std::vector<TextRect> TextEngine::line_rects(int32_t start, int32_t end, float m
 
 TextRect TextEngine::line_bounds(uint32_t index) const {
     const auto *layout = active_layout(*state_);
-    return layout && index < layout->result.lines.size()
-        ? layout->result.lines[index].bounds : TextRect{};
+    return layout && index < layout->result.lines.size() ? layout->result.lines[index].bounds
+                                                         : TextRect{};
 }
 
 int32_t TextEngine::text_count() const {
@@ -775,25 +810,31 @@ TextRect TextEngine::bounds() const {
     // The stored bounds, which follow the placement a reused layout was last asked for.
     const TextRect value = layout->result.bounds;
     return {layout->grid_positions.empty() ? value.x : 0.0f, value.y,
-            layout->grid_positions.empty() ? value.width : layout->grid_positions.back(), value.height};
+            layout->grid_positions.empty() ? value.width : layout->grid_positions.back(),
+            value.height};
 }
 
 bool TextEngine::set_grid_positions(const std::vector<float> &positions, bool *changed) {
-    if (changed) *changed = false;
+    if (changed)
+        *changed = false;
     if (state_->mutability == TextLayoutMutability::Immutable)
         return false;
     auto *layout = active_layout(*state_);
-    if (!layout) return false;
+    if (!layout)
+        return false;
     if (!positions.empty()) {
-        if (layout->result.lines.size() > 1 || positions.size() != static_cast<size_t>(text_count()) + 1)
+        if (layout->result.lines.size() > 1 ||
+            positions.size() != static_cast<size_t>(text_count()) + 1)
             return false;
         float previous = 0;
         for (float x : positions) {
-            if (!std::isfinite(x) || x < previous) return false;
+            if (!std::isfinite(x) || x < previous)
+                return false;
             previous = x;
         }
     }
-    if (positions == layout->grid_positions) return true;
+    if (positions == layout->grid_positions)
+        return true;
     layout->grid_positions = positions;
     layout->grid_source_positions.assign(positions.size(), 0.0f);
     if (!positions.empty()) {
@@ -803,7 +844,8 @@ bool TextEngine::set_grid_positions(const std::vector<float> &positions, bool *c
         skb_caret_iterator_result_t left{}, right{};
         while (skb_caret_iterator_next(&iterator, &x, &advance, &midpoint, &left, &right)) {
             for (const auto &candidate : {left, right}) {
-                if (candidate.layout_run_idx == SKB_INVALID_INDEX) continue;
+                if (candidate.layout_run_idx == SKB_INVALID_INDEX)
+                    continue;
                 const auto offset = static_cast<size_t>(skb_layout_get_offset_from_text_position(
                     layout->layout.get(), candidate.text_position));
                 if (offset < positions.size() && !assigned[offset]) {
@@ -813,12 +855,14 @@ bool TextEngine::set_grid_positions(const std::vector<float> &positions, bool *c
             }
         }
         for (size_t offset = 1; offset < positions.size(); ++offset)
-            if (!assigned[offset]) layout->grid_source_positions[offset] = layout->grid_source_positions[offset - 1];
+            if (!assigned[offset])
+                layout->grid_source_positions[offset] = layout->grid_source_positions[offset - 1];
     }
     layout->grid_revision = ++state_->line_revision_sequence;
     state_->published_glyphs.clear();
     state_->selection_layout_id = 0;
-    if (changed) *changed = true;
+    if (changed)
+        *changed = true;
     return true;
 }
 

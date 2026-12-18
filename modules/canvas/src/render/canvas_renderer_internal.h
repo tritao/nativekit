@@ -1,8 +1,8 @@
 #pragma once
 
-// Private to the UI renderer's translation units: the implementation class and its state, the vertex
-// layouts its pipelines are built for, and the command emission every draw goes through. Emission,
-// stream reservation and draw_mesh stay inline here because every draw calls them.
+// Private to the UI renderer's translation units: the implementation class and its state, the
+// vertex layouts its pipelines are built for, and the command emission every draw goes through.
+// Emission, stream reservation and draw_mesh stay inline here because every draw calls them.
 
 #include "canvas_renderer.h"
 #include "compositor/render_plan.h"
@@ -34,7 +34,7 @@ class CanvasRendererImpl final : public CanvasRenderer {
   public:
     explicit CanvasRendererImpl(nk_surface surface);
     CanvasRendererImpl(nk_surface surface, const nk_surface_frame_target *frame_target,
-                   const UiStreamBufferConfig &streams = {});
+                       const UiStreamBufferConfig &streams = {});
     ~CanvasRendererImpl() override;
     bool initialize() override;
     bool valid() const override;
@@ -107,10 +107,11 @@ class CanvasRendererImpl final : public CanvasRenderer {
 namespace canvas_renderer_detail {
 
 /*
- * canvas_quad.glsl's instance: one primitive, the two triangles (c0, c1, c2) and (c0, c2, c3) of its corners, with its
- * color, shadow parameters and clip carried once instead of with each vertex (ADR 0010, section 6). A shadow's `uv`
- * is its uv rectangle (left, top, right, bottom) and then its casting box. `clip` is whole pixels as signed
- * normalized 16-bit values, which the vertex stage rounds back exactly.
+ * canvas_quad.glsl's instance: one primitive, the two triangles (c0, c1, c2) and (c0, c2, c3) of
+ * its corners, with its color, shadow parameters and clip carried once instead of with each vertex
+ * (ADR 0010, section 6). A shadow's `uv` is its uv rectangle (left, top, right, bottom) and then
+ * its casting box. `clip` is whole pixels as signed normalized 16-bit values, which the vertex
+ * stage rounds back exactly.
  */
 struct QuadInstance {
     std::array<float, 8> corners;
@@ -213,9 +214,9 @@ struct CanvasRendererImpl::State {
 
     std::unique_ptr<RetainedGeometry> geometry;
     /*
-     * A kept mesh as a batch draws it (ADR 0010, sections 6 and 7): its bindings, its interned uniforms, where its
-     * vertices and indices are, its scissor and the shift it is drawn with. `generic`, when not negative, names instead
-     * a command of its run that is drawn directly.
+     * A kept mesh as a batch draws it (ADR 0010, sections 6 and 7): its bindings, its interned
+     * uniforms, where its vertices and indices are, its scissor and the shift it is drawn with.
+     * `generic`, when not negative, names instead a command of its run that is drawn directly.
      */
     struct DrawMesh {
         nkgpu_pipeline pipeline{};
@@ -226,60 +227,69 @@ struct CanvasRendererImpl::State {
         const uint32_t *indices = nullptr;
         uint32_t vertex_block = 0, fragment_block = 0;
         bool placed = false;
-        /* Drawn as ui_quad instances: `count` and `vertex_count` are its instances, and it has no indices. */
+        /* Drawn as ui_quad instances: `count` and `vertex_count` are its instances, and it has no
+         * indices. */
         bool instanced = false;
-        /* What it paints depends on its vertices' positions alone, so a copy moved by whole pixels draws it moved. */
+        /* What it paints depends on its vertices' positions alone, so a copy moved by whole pixels
+         * draws it moved. */
         bool movable = false;
-        /* A ui_quad mesh whose instances carry what its scissor lets through of it (or which its scissor does not cut):
-           drawn under any scissor that lets through all it paints, so batches need no scissor of their own. */
+        /* A ui_quad mesh whose instances carry what its scissor lets through of it (or which its
+           scissor does not cut): drawn under any scissor that lets through all it paints, so
+           batches need no scissor of their own. */
         bool clipped = false;
         std::array<int32_t, 5> scissor{};
         std::array<float, 2> shift{};
-        /* Before its shift, the edges of the whole pixels it can paint, and of those it leaves as they are (none when
-           empty). */
+        /* Before its shift, the edges of the whole pixels it can paint, and of those it leaves as
+           they are (none when empty). */
         std::array<float, 4> cover{}, inside{};
         /* Which version of which kept mesh it is: the entry's serial and the mesh's place in it. */
         uint64_t identity = 0;
         int32_t generic = -1;
     };
     /*
-     * What a run draws, kept with the run's item (ADR 0010, section 7): a run's commands never change, so what it
-     * draws holds while the pass's size, the part of its anchor's offset within a pixel and the atlas images do. Its
-     * meshes are held, so none is evicted under it.
+     * What a run draws, kept with the run's item (ADR 0010, section 7): a run's commands never
+     * change, so what it draws holds while the pass's size, the part of its anchor's offset within
+     * a pixel and the atlas images do. Its meshes are held, so none is evicted under it.
      */
     struct KeptRun {
         bool valid = false;
         std::array<float, 2> within{};
-        /* Per command, its kept mesh entry (null for one drawn directly) and the entry's version. */
+        /* Per command, its kept mesh entry (null for one drawn directly) and the entry's version.
+         */
         std::vector<RetainedGeometry::Entry *> entries;
         std::vector<uint64_t> serials;
         /* What it draws in order, shifted beyond its anchor's whole pixels. */
         std::vector<DrawMesh> meshes;
-        /* Its meshes drawn from kept entries, as a geometry cache hit each when it is drawn as kept. */
+        /* Its meshes drawn from kept entries, as a geometry cache hit each when it is drawn as
+         * kept. */
         uint32_t kept_meshes = 0;
-        /* Whether every mesh is placed and none drawn directly, so `reach` bounds all it can paint: the union of the
-           meshes' covers moved by their shifts, before its anchor's whole pixels. A run whose reach falls outside the
-           target paints nothing, and is passed over without visiting its meshes. */
+        /* Whether every mesh is placed and none drawn directly, so `reach` bounds all it can paint:
+           the union of the meshes' covers moved by their shifts, before its anchor's whole pixels.
+           A run whose reach falls outside the target paints nothing, and is passed over without
+           visiting its meshes. */
         bool bounded = false;
         std::array<double, 4> reach{};
     };
-    /* An item of a prepared pass: its run, or none for the pass's own commands, and what the run draws. */
+    /* An item of a prepared pass: its run, or none for the pass's own commands, and what the run
+     * draws. */
     struct ItemRecord {
         std::shared_ptr<const RenderRun> run;
         KeptRun kept;
     };
     /*
-     * Meshes drawn as one (ADR 0010, section 6): from the one mesh's own indices, or from indices joined over its
-     * members' vertices in place, or over a copy of their vertices moved by their own whole pixels; the joined
-     * indices, and a copy, kept in pages or streamed. ui_quad meshes have no indices: their instances are drawn in
-     * place when the members follow one another in a page, and from a copy otherwise. `head` holds the bindings,
-     * uniforms, scissor and the shift it is drawn with, and where its vertices and indices are.
+     * Meshes drawn as one (ADR 0010, section 6): from the one mesh's own indices, or from indices
+     * joined over its members' vertices in place, or over a copy of their vertices moved by their
+     * own whole pixels; the joined indices, and a copy, kept in pages or streamed. ui_quad meshes
+     * have no indices: their instances are drawn in place when the members follow one another in a
+     * page, and from a copy otherwise. `head` holds the bindings, uniforms, scissor and the shift
+     * it is drawn with, and where its vertices and indices are.
      */
     struct Batch {
         DrawMesh head;
         /* Its indices, or for ui_quad its instances. */
         uint32_t count = 0;
-        /* Streamed this frame: where its joined indices, and a copy's vertices, are in its pass's streamed bytes. */
+        /* Streamed this frame: where its joined indices, and a copy's vertices, are in its pass's
+         * streamed bytes. */
         bool streamed = false;
         std::size_t streamed_indices = 0, streamed_vertices = 0, streamed_vertex_bytes = 0;
         /* Anchor ID if every member came from a single anchor (0 when unanchored). */
@@ -294,9 +304,9 @@ struct CanvasRendererImpl::State {
         uint32_t command_index = 0;
     };
     /*
-     * Kept ui_quad meshes a scissor cuts, copied with that scissor's pixels in each instance's clip, by the mesh's
-     * identity and those pixels: a scroll moves the mesh, not its scissor, so the copy stays what it was. Given back
-     * after a few frames undrawn, as kept batches are.
+     * Kept ui_quad meshes a scissor cuts, copied with that scissor's pixels in each instance's
+     * clip, by the mesh's identity and those pixels: a scroll moves the mesh, not its scissor, so
+     * the copy stays what it was. Given back after a few frames undrawn, as kept batches are.
      */
     struct ClipKey {
         uint64_t identity = 0;
@@ -306,27 +316,29 @@ struct CanvasRendererImpl::State {
     struct ClipKeyHash {
         std::size_t operator()(const ClipKey &key) const {
             uint64_t hash = key.identity * UINT64_C(0x9e3779b97f4a7c15);
-            for (const auto value : key.clip) hash = (hash ^ static_cast<uint32_t>(value)) * UINT64_C(1099511628211);
+            for (const auto value : key.clip)
+                hash = (hash ^ static_cast<uint32_t>(value)) * UINT64_C(1099511628211);
             return hash;
         }
     };
     struct ClippedMesh {
         RetainedGeometry::Range vertices{};
-        /* Its identity as a batch member: apart from every kept mesh's, and new for each copy made. */
+        /* Its identity as a batch member: apart from every kept mesh's, and new for each copy made.
+         */
         uint64_t identity = 0;
         uint64_t used = 0;
     };
     /*
-     * Where a draw can paint, in whole pixels (left, top, right, bottom, right and bottom exclusive), less a hole it
-     * leaves as it is.
+     * Where a draw can paint, in whole pixels (left, top, right, bottom, right and bottom
+     * exclusive), less a hole it leaves as it is.
      */
     struct Area {
         std::array<int32_t, 4> rect{}, hole{};
     };
     /*
-     * A step being gathered (ADR 0010, section 6): a command drawn directly, or a batch of meshes, each a member with
-     * its own whole pixels beyond the batch's shift, what it paints and its place in paint order. A step's areas are
-     * its draws', and `bounds` holds them all.
+     * A step being gathered (ADR 0010, section 6): a command drawn directly, or a batch of meshes,
+     * each a member with its own whole pixels beyond the batch's shift, what it paints and its
+     * place in paint order. A step's areas are its draws', and `bounds` holds them all.
      */
     struct Member {
         DrawMesh mesh;
@@ -339,7 +351,8 @@ struct CanvasRendererImpl::State {
         std::array<float, 2> offset{};
         uint32_t command_index = 0, order = 0;
         DrawMesh head;
-        /* The batch's shift, its scissor as pixels in its target, and whether its vertices are copied. */
+        /* The batch's shift, its scissor as pixels in its target, and whether its vertices are
+         * copied. */
         std::array<float, 2> shift{};
         std::array<int32_t, 4> clip{};
         bool copied = false;
@@ -351,9 +364,10 @@ struct CanvasRendererImpl::State {
         std::vector<Area> areas;
     };
     /*
-     * Cached prefix of a continuing pass (`items[0 .. item_count - 1]`): steps before the lookback window are
-     * finalized into `steps`/`batches`/`kept_keys`, while the last `<= lookback` steps stay in `tail_gathered` so
-     * items from `item_count` onward see the exact same lookback window and merge/overlap identically.
+     * Cached prefix of a continuing pass (`items[0 .. item_count - 1]`): steps before the lookback
+     * window are finalized into `steps`/`batches`/`kept_keys`, while the last `<= lookback` steps
+     * stay in `tail_gathered` so items from `item_count` onward see the exact same lookback window
+     * and merge/overlap identically.
      */
     struct PreparedPrefix {
         std::size_t item_count = 0;
@@ -393,7 +407,8 @@ struct CanvasRendererImpl::State {
         std::vector<uint8_t> streamed_vertices;
         /* The kept batch each of its batches drew from, by place, as last prepared (0 for none). */
         std::vector<uint64_t> kept_keys;
-        /* Its items as last prepared: the revision the plan gave them, with what they were made for. */
+        /* Its items as last prepared: the revision the plan gave them, with what they were made
+         * for. */
         uint64_t revision = 0;
         int width = 0, height = 0;
         uint64_t atlas_epoch = 0;
@@ -406,8 +421,9 @@ struct CanvasRendererImpl::State {
     };
     std::vector<PreparedPass> prepared_passes;
     /*
-     * The batches of more than one mesh drawn in recent frames, by a hash of the meshes they join: one drawn again
-     * within a few frames is given its indices (and a copy, its vertices) kept in pages, so drawing it uploads nothing.
+     * The batches of more than one mesh drawn in recent frames, by a hash of the meshes they join:
+     * one drawn again within a few frames is given its indices (and a copy, its vertices) kept in
+     * pages, so drawing it uploads nothing.
      */
     struct KeptBatch {
         /* Its members' identities, and for a copy each member's own whole pixels, as bits. */
@@ -415,7 +431,8 @@ struct CanvasRendererImpl::State {
         RetainedGeometry::Range range{}, vertices{};
         bool stored = false, copied = false;
         uint64_t used = 0;
-        /* A copy of instances: each member's count, so a member replaced by one of as many is rewritten in place. */
+        /* A copy of instances: each member's count, so a member replaced by one of as many is
+         * rewritten in place. */
         std::vector<uint32_t> counts;
         // Byte offset of the live instances inside a reserved range for a translated batch.
         uint32_t start = 0, stride = 0;
@@ -449,7 +466,8 @@ struct CanvasRendererImpl::State {
     nkgpu_shader mask_shader{};
     nkgpu_shader surface_mesh_shader{};
     nkgpu_pipeline solid_pipeline{};
-    /* Writes its color without blending: an offscreen target's clear on GL (see begin_target_pass). */
+    /* Writes its color without blending: an offscreen target's clear on GL (see begin_target_pass).
+     */
     nkgpu_pipeline clear_pipeline{};
     nkgpu_pipeline fill_stencil_pipeline{};
     nkgpu_pipeline fill_stencil_even_odd_pipeline{};
@@ -489,12 +507,13 @@ struct CanvasRendererImpl::State {
     uint64_t stream_bytes = 0;
     bool resource_limited = false;
     std::unordered_map<AtlasTextureKey, AtlasImage, AtlasTextureKeyHash> atlases;
-    /* Moves whenever an atlas image comes or goes, so what was looked up in `atlases` before is known to be stale. */
+    /* Moves whenever an atlas image comes or goes, so what was looked up in `atlases` before is
+     * known to be stale. */
     uint64_t atlas_epoch = 1;
     std::unordered_map<uint32_t, Target> targets;
     /*
-     * Depth and stencil contents never outlive a pass (begin_target_pass clears and discards them), so targets keep only
-     * their color image and borrow depth by extent.
+     * Depth and stencil contents never outlive a pass (begin_target_pass clears and discards them),
+     * so targets keep only their color image and borrow depth by extent.
      */
     std::unordered_map<TargetPoolKey, DepthScratch, TargetPoolKeyHash> depth_scratch;
     std::unordered_map<TargetPoolKey, std::vector<Target>, TargetPoolKeyHash> transient_target_pool;
@@ -527,7 +546,8 @@ struct CanvasRendererImpl::State {
     bool supports_base_instance = false;
     bool in_frame = false;
     bool in_pass = false;
-    /* Last GPU state emitted in the active pass so identical state is not re-emitted between batches. */
+    /* Last GPU state emitted in the active pass so identical state is not re-emitted between
+     * batches. */
     struct PassEmitState {
         bool scissor_known = false;
         std::array<int32_t, 5> scissor{};
@@ -572,8 +592,8 @@ extern bool (*ensure_blur)(CanvasRendererImpl::State &);
 extern bool (*ensure_drop_shadow)(CanvasRendererImpl::State &);
 extern bool (*ensure_mask)(CanvasRendererImpl::State &);
 extern bool (*ensure_surface_mesh)(CanvasRendererImpl::State &);
-extern bool (*apply_effect_region)(CanvasRendererImpl &, ResourceId, const EffectDescriptor &, float,
-                                   float, float, float);
+extern bool (*apply_effect_region)(CanvasRendererImpl &, ResourceId, const EffectDescriptor &,
+                                   float, float, float, float);
 extern bool (*apply_custom_effect_region)(CanvasRendererImpl &, ResourceId,
                                           const CustomEffectDescriptor &, float, float, float,
                                           float);
@@ -623,12 +643,13 @@ struct PathVertex {
 inline constexpr float kQuadAlphaGlyph = -2.0f, kQuadSdfGlyph = -3.0f, kQuadColorGlyph = -4.0f;
 
 /*
- * A clip no target reaches: what a mesh carries when nothing but a scissor, if any, clips it. Targets are narrower
- * than the 16-bit range, so every pixel a target has is inside it.
+ * A clip no target reaches: what a mesh carries when nothing but a scissor, if any, clips it.
+ * Targets are narrower than the 16-bit range, so every pixel a target has is inside it.
  */
 inline constexpr std::array<int16_t, 4> kNoClip{-32767, -32767, 32767, 32767};
 
-/* A clip's pixel edges (left, top, right, bottom) as an instance carries them; edges of a target's pixels fit. */
+/* A clip's pixel edges (left, top, right, bottom) as an instance carries them; edges of a target's
+ * pixels fit. */
 inline std::array<int16_t, 4> quad_clip(const std::array<int32_t, 4> &pixels) {
     std::array<int16_t, 4> clip{};
     for (std::size_t index = 0; index < 4; ++index)
@@ -669,19 +690,23 @@ inline uint8_t *write_u32(uint8_t *out, uint32_t value) {
 }
 
 inline void append_record(std::vector<uint8_t> &bytes, uint32_t opcode,
-                   std::initializer_list<uint32_t> payload) {
+                          std::initializer_list<uint32_t> payload) {
     const auto size = static_cast<uint32_t>(8 + payload.size() * sizeof(uint32_t));
     uint8_t *out = write_u32(write_u32(append_bytes(bytes, size), opcode), size);
     for (const uint32_t word : payload)
         out = write_u32(out, word);
 }
 
-inline std::vector<uint8_t> &command_bytes(CanvasRendererImpl::State &state) { return state.record_commands; }
+inline std::vector<uint8_t> &command_bytes(CanvasRendererImpl::State &state) {
+    return state.record_commands;
+}
 
 inline bool emit_pipeline(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline) {
-    if (state.emit_state.pipeline.id == pipeline.id) return true;
+    if (state.emit_state.pipeline.id == pipeline.id)
+        return true;
     state.emit_state.pipeline = pipeline;
-    // Uniforms belong to the bound pipeline's shader program, so a pipeline switch invalidates them.
+    // Uniforms belong to the bound pipeline's shader program, so a pipeline switch invalidates
+    // them.
     state.emit_state.vertex_uniform_size = 0;
     state.emit_state.fragment_uniform_size = 0;
     if (state.recording || state.encoding_pass) {
@@ -692,7 +717,7 @@ inline bool emit_pipeline(CanvasRendererImpl::State &state, nkgpu_pipeline pipel
 }
 
 inline bool emit_vertex_buffer(CanvasRendererImpl::State &state, uint32_t slot, nkgpu_buffer buffer,
-                        uint32_t offset) {
+                               uint32_t offset) {
     if (slot == 0) {
         if (state.emit_state.vertex_buffer0_known &&
             state.emit_state.vertex_buffer0.id == buffer.id &&
@@ -710,7 +735,8 @@ inline bool emit_vertex_buffer(CanvasRendererImpl::State &state, uint32_t slot, 
     return gpu_result(state, nkgpu_apply_vertex_buffer(state.renderer, slot, buffer, offset));
 }
 
-inline bool emit_index_buffer(CanvasRendererImpl::State &state, nkgpu_buffer buffer, uint32_t offset) {
+inline bool emit_index_buffer(CanvasRendererImpl::State &state, nkgpu_buffer buffer,
+                              uint32_t offset) {
     if (state.recording || state.encoding_pass) {
         append_record(command_bytes(state), NKGPU_COMMAND_APPLY_INDEX_BUFFER, {buffer.id, offset});
         return true;
@@ -720,7 +746,8 @@ inline bool emit_index_buffer(CanvasRendererImpl::State &state, nkgpu_buffer buf
 
 inline bool emit_image(CanvasRendererImpl::State &state, uint32_t slot, nkgpu_image image) {
     if (slot < 2) {
-        if (state.emit_state.images[slot].id == image.id && !state.emit_state.graphics_images[slot].id)
+        if (state.emit_state.images[slot].id == image.id &&
+            !state.emit_state.graphics_images[slot].id)
             return true;
         state.emit_state.images[slot] = image;
         state.emit_state.graphics_images[slot] = {};
@@ -732,9 +759,11 @@ inline bool emit_image(CanvasRendererImpl::State &state, uint32_t slot, nkgpu_im
     return gpu_result(state, nkgpu_apply_image(state.renderer, slot, image));
 }
 
-inline bool emit_graphics_image(CanvasRendererImpl::State &state, uint32_t slot, nk_graphics_image image) {
+inline bool emit_graphics_image(CanvasRendererImpl::State &state, uint32_t slot,
+                                nk_graphics_image image) {
     if (slot < 2) {
-        if (state.emit_state.graphics_images[slot].id == image.id && !state.emit_state.images[slot].id)
+        if (state.emit_state.graphics_images[slot].id == image.id &&
+            !state.emit_state.images[slot].id)
             return true;
         state.emit_state.graphics_images[slot] = image;
         state.emit_state.images[slot] = {};
@@ -748,7 +777,8 @@ inline bool emit_graphics_image(CanvasRendererImpl::State &state, uint32_t slot,
 
 inline bool emit_sampler(CanvasRendererImpl::State &state, uint32_t slot, nkgpu_sampler sampler) {
     if (slot < 2) {
-        if (state.emit_state.samplers[slot].id == sampler.id) return true;
+        if (state.emit_state.samplers[slot].id == sampler.id)
+            return true;
         state.emit_state.samplers[slot] = sampler;
     }
     if (state.recording || state.encoding_pass) {
@@ -759,19 +789,21 @@ inline bool emit_sampler(CanvasRendererImpl::State &state, uint32_t slot, nkgpu_
 }
 
 inline bool emit_uniforms(CanvasRendererImpl::State &state, uint32_t slot, const uint8_t *data,
-                   uint32_t size) {
+                          uint32_t size) {
     if (slot == 0 && size <= state.emit_state.vertex_uniforms.size()) {
         if (state.emit_state.vertex_uniform_size == size &&
             (size == 0 || std::memcmp(state.emit_state.vertex_uniforms.data(), data, size) == 0))
             return true;
         state.emit_state.vertex_uniform_size = size;
-        if (size) std::memcpy(state.emit_state.vertex_uniforms.data(), data, size);
+        if (size)
+            std::memcpy(state.emit_state.vertex_uniforms.data(), data, size);
     } else if (slot == 1 && size <= state.emit_state.fragment_uniforms.size()) {
         if (state.emit_state.fragment_uniform_size == size &&
             (size == 0 || std::memcmp(state.emit_state.fragment_uniforms.data(), data, size) == 0))
             return true;
         state.emit_state.fragment_uniform_size = size;
-        if (size) std::memcpy(state.emit_state.fragment_uniforms.data(), data, size);
+        if (size)
+            std::memcpy(state.emit_state.fragment_uniforms.data(), data, size);
     } else if (slot == 0) {
         state.emit_state.vertex_uniform_size = 0;
     } else if (slot == 1) {
@@ -782,16 +814,18 @@ inline bool emit_uniforms(CanvasRendererImpl::State &state, uint32_t slot, const
         out = write_u32(out, NKGPU_COMMAND_APPLY_UNIFORMS);
         out = write_u32(out, 8 + 8 + size);
         out = write_u32(write_u32(out, slot), size);
-        if (size) std::memcpy(out, data, size);
+        if (size)
+            std::memcpy(out, data, size);
         return true;
     }
     return gpu_result(state, nkgpu_apply_uniform_data(state.renderer, slot, data, size));
 }
 
 inline bool emit_scissor(CanvasRendererImpl::State &state, uint32_t enabled, int32_t x, int32_t y,
-                  int32_t width, int32_t height) {
+                         int32_t width, int32_t height) {
     const std::array<int32_t, 5> scissor{static_cast<int32_t>(enabled), x, y, width, height};
-    if (state.emit_state.scissor_known && state.emit_state.scissor == scissor) return true;
+    if (state.emit_state.scissor_known && state.emit_state.scissor == scissor)
+        return true;
     state.emit_state.scissor_known = true;
     state.emit_state.scissor = scissor;
     if (state.recording || state.encoding_pass) {
@@ -803,8 +837,10 @@ inline bool emit_scissor(CanvasRendererImpl::State &state, uint32_t enabled, int
     return gpu_result(state, nkgpu_apply_scissor(state.renderer, enabled, x, y, width, height));
 }
 
-inline bool emit_draw(CanvasRendererImpl::State &state, uint32_t base, uint32_t count, uint32_t instances) {
-    if (render_cost_enabled()) ++render_cost_draw_count();
+inline bool emit_draw(CanvasRendererImpl::State &state, uint32_t base, uint32_t count,
+                      uint32_t instances) {
+    if (render_cost_enabled())
+        ++render_cost_draw_count();
     if (state.recording || state.encoding_pass) {
         append_record(command_bytes(state), NKGPU_COMMAND_DRAW, {base, count, instances});
         return true;
@@ -812,22 +848,24 @@ inline bool emit_draw(CanvasRendererImpl::State &state, uint32_t base, uint32_t 
     return gpu_result(state, nkgpu_draw(state.renderer, base, count, instances));
 }
 
-inline bool emit_draw_ex(CanvasRendererImpl::State &state, uint32_t base, uint32_t count, uint32_t instances,
-                         uint32_t base_vertex, uint32_t base_instance) {
-    if (render_cost_enabled()) ++render_cost_draw_count();
+inline bool emit_draw_ex(CanvasRendererImpl::State &state, uint32_t base, uint32_t count,
+                         uint32_t instances, uint32_t base_vertex, uint32_t base_instance) {
+    if (render_cost_enabled())
+        ++render_cost_draw_count();
     if (state.recording || state.encoding_pass) {
         append_record(command_bytes(state), NKGPU_COMMAND_DRAW_EX,
                       {base, count, instances, base_vertex, base_instance});
         return true;
     }
-    return gpu_result(state, nkgpu_draw_ex(state.renderer, base, count, instances, base_vertex, base_instance));
+    return gpu_result(
+        state, nkgpu_draw_ex(state.renderer, base, count, instances, base_vertex, base_instance));
 }
 
 inline bool reserve_stream(CanvasRendererImpl::State &state, nkgpu_buffer base, uint32_t bytes,
-                    nkgpu_buffer &selected);
+                           nkgpu_buffer &selected);
 
 inline bool reserve_stream(CanvasRendererImpl::State &state, nkgpu_buffer base, uint32_t bytes,
-                    nkgpu_buffer &selected) {
+                           nkgpu_buffer &selected) {
     for (auto &pool : state.streams) {
         if (pool.pages.empty() || pool.pages.front().id != base.id)
             continue;
@@ -839,7 +877,7 @@ inline bool reserve_stream(CanvasRendererImpl::State &state, nkgpu_buffer base, 
             if (!pool.cursor_known) {
                 nkgpu_stream_buffer_info info{};
                 if (!gpu_result(state, nkgpu_buffer_get_stream_info(
-                        state.renderer, pool.pages[pool.cursor], &info)))
+                                           state.renderer, pool.pages[pool.cursor], &info)))
                     return false;
                 pool.cursor_remaining = info.remaining;
                 pool.cursor_known = true;
@@ -855,13 +893,13 @@ inline bool reserve_stream(CanvasRendererImpl::State &state, nkgpu_buffer base, 
         const uint64_t capacity = std::max<uint64_t>(pool.page_bytes, aligned);
         if (capacity > uint64_t{INT32_MAX} ||
             capacity > state.stream_config.memory_budget_bytes - state.stream_bytes -
-                (state.geometry ? state.geometry->size_bytes() : 0)) {
+                           (state.geometry ? state.geometry->size_bytes() : 0)) {
             state.resource_limited = true;
             return fail(state, "UI stream buffer memory budget exceeded");
         }
         nkgpu_buffer page{};
-        const auto result = nkgpu_buffer_create_stream(state.renderer,
-            static_cast<uint32_t>(capacity), pool.usage, &page);
+        const auto result = nkgpu_buffer_create_stream(
+            state.renderer, static_cast<uint32_t>(capacity), pool.usage, &page);
         if (result == NKGPU_ERROR_OUT_OF_MEMORY)
             state.resource_limited = true;
         if (!gpu_result(state, result))
@@ -881,22 +919,26 @@ inline constexpr std::array<uint32_t, 6> kQuadIndices{0, 1, 2, 0, 2, 3};
 
 /** Streams one mesh; `vertices` is any contiguous range, so fixed quads stay on the stack. */
 template <class Vertices>
-bool draw_mesh(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline,
-               const Vertices &vertices, std::span<const uint32_t> indices,
-               const void *fragment_uniforms, size_t fragment_uniform_size, nkgpu_image image = {},
-               nkgpu_sampler sampler = {}, nkgpu_buffer vertex_buffer = {},
-               nk_graphics_image external_image = {}, const void *vertex_uniforms = nullptr,
-               size_t vertex_uniform_size = 0, nkgpu_image second_image = {},
-               nkgpu_sampler second_sampler = {}, nk_graphics_image second_external_image = {}) {
+bool draw_mesh(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline, const Vertices &vertices,
+               std::span<const uint32_t> indices, const void *fragment_uniforms,
+               size_t fragment_uniform_size, nkgpu_image image = {}, nkgpu_sampler sampler = {},
+               nkgpu_buffer vertex_buffer = {}, nk_graphics_image external_image = {},
+               const void *vertex_uniforms = nullptr, size_t vertex_uniform_size = 0,
+               nkgpu_image second_image = {}, nkgpu_sampler second_sampler = {},
+               nk_graphics_image second_external_image = {}) {
     using Vertex = std::remove_cvref_t<decltype(*std::data(vertices))>;
     if (std::empty(vertices) || indices.empty())
         return true;
-    if ((!state.in_pass && !state.preparing) || indices.size() > UINT32_MAX || std::size(vertices) > UINT32_MAX)
+    if ((!state.in_pass && !state.preparing) || indices.size() > UINT32_MAX ||
+        std::size(vertices) > UINT32_MAX)
         return fail(state, "invalid UI mesh or pass state");
     if (state.preparing) {
         GeometryMesh mesh;
-        mesh.pipeline = pipeline; mesh.sampler = sampler; mesh.image = image;
-        mesh.atlas = state.prepare_atlas; mesh.stride = sizeof(Vertex);
+        mesh.pipeline = pipeline;
+        mesh.sampler = sampler;
+        mesh.image = image;
+        mesh.atlas = state.prepare_atlas;
+        mesh.stride = sizeof(Vertex);
         const auto *data = reinterpret_cast<const uint8_t *>(std::data(vertices));
         mesh.vertices.assign(data, data + std::size(vertices) * sizeof(Vertex));
         mesh.indices.assign(indices.begin(), indices.end());
@@ -905,8 +947,9 @@ bool draw_mesh(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline,
             mesh.fragment_uniforms.assign(data, data + fragment_uniform_size);
         }
         const std::array<float, 4> viewport{static_cast<float>(state.prepare_width),
-                                          static_cast<float>(state.prepare_height), 0, 0};
-        const auto *uniforms = static_cast<const uint8_t *>(vertex_uniforms ? vertex_uniforms : viewport.data());
+                                            static_cast<float>(state.prepare_height), 0, 0};
+        const auto *uniforms =
+            static_cast<const uint8_t *>(vertex_uniforms ? vertex_uniforms : viewport.data());
         const auto size = vertex_uniforms ? vertex_uniform_size : sizeof(viewport);
         mesh.vertex_uniforms.assign(uniforms, uniforms + size);
         mesh.placed = !vertex_uniforms;
@@ -916,7 +959,8 @@ bool draw_mesh(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline,
     auto *cost = render_cost_mesh_probe();
     double cost_started = cost ? render_cost_time() : 0;
     const auto mark = [&](std::size_t phase) {
-        if (!cost) return;
+        if (!cost)
+            return;
         const auto now = render_cost_time();
         cost->add(phase, now - cost_started);
         cost_started = now;
@@ -935,19 +979,21 @@ bool draw_mesh(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline,
         !reserve_stream(state, state.indices, static_cast<uint32_t>(index_bytes), indices_page))
         return false;
     mark(0);
-    if (!gpu_result(state, nkgpu_buffer_append(state.renderer, vertices_page,
-                        reinterpret_cast<const uint8_t *>(std::data(vertices)),
-                        static_cast<uint32_t>(vertex_bytes), &vertex_offset)) ||
+    if (!gpu_result(state,
+                    nkgpu_buffer_append(state.renderer, vertices_page,
+                                        reinterpret_cast<const uint8_t *>(std::data(vertices)),
+                                        static_cast<uint32_t>(vertex_bytes), &vertex_offset)) ||
         !gpu_result(state, nkgpu_buffer_append(state.renderer, indices_page,
-                        reinterpret_cast<const uint8_t *>(indices.data()),
-                        static_cast<uint32_t>(index_bytes), &index_offset)))
+                                               reinterpret_cast<const uint8_t *>(indices.data()),
+                                               static_cast<uint32_t>(index_bytes), &index_offset)))
         return false;
     mark(1);
     if (!emit_pipeline(state, pipeline) ||
         !emit_vertex_buffer(state, 0, vertices_page, vertex_offset) ||
         !emit_index_buffer(state, indices_page, index_offset))
         return false;
-    if (!state.encoding_pass) ++state.stats.pipeline_changes;
+    if (!state.encoding_pass)
+        ++state.stats.pipeline_changes;
     if ((image.id && !emit_image(state, 0, image)) ||
         (!image.id && external_image.id && !emit_graphics_image(state, 0, external_image)) ||
         (sampler.id && !emit_sampler(state, 0, sampler)) ||
@@ -956,7 +1002,8 @@ bool draw_mesh(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline,
          !emit_graphics_image(state, 1, second_external_image)) ||
         (second_sampler.id && !emit_sampler(state, 1, second_sampler)))
         return false;
-    if (!state.encoding_pass) ++state.stats.binding_changes;
+    if (!state.encoding_pass)
+        ++state.stats.binding_changes;
     mark(2);
     const std::array<float, 4> viewport = {static_cast<float>(state.width),
                                            static_cast<float>(state.height), 0.0f, 0.0f};
@@ -979,21 +1026,26 @@ bool draw_mesh(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline,
 }
 
 /**
- * Draws ui_quad primitives, one instance each, from one draw of the unit quad's six vertices; kept as an instanced
- * mesh while preparing. Only glyphs need an atlas binding.
+ * Draws ui_quad primitives, one instance each, from one draw of the unit quad's six vertices; kept
+ * as an instanced mesh while preparing. Only glyphs need an atlas binding.
  */
 inline bool draw_quads(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline,
                        std::span<const QuadInstance> quads, nkgpu_image image = {},
                        nkgpu_sampler sampler = {}) {
-    if (quads.empty()) return true;
+    if (quads.empty())
+        return true;
     if ((!state.in_pass && !state.preparing) || quads.size() > UINT32_MAX / sizeof(QuadInstance))
         return fail(state, "invalid UI mesh or pass state");
     const auto *data = reinterpret_cast<const uint8_t *>(quads.data());
     const auto bytes = static_cast<uint32_t>(quads.size_bytes());
     if (state.preparing) {
         GeometryMesh mesh;
-        mesh.pipeline = pipeline; mesh.sampler = sampler; mesh.image = image;
-        mesh.atlas = state.prepare_atlas; mesh.stride = sizeof(QuadInstance); mesh.instanced = true;
+        mesh.pipeline = pipeline;
+        mesh.sampler = sampler;
+        mesh.image = image;
+        mesh.atlas = state.prepare_atlas;
+        mesh.stride = sizeof(QuadInstance);
+        mesh.instanced = true;
         mesh.vertices.assign(data, data + bytes);
         const std::array<float, 4> viewport{static_cast<float>(state.prepare_width),
                                             static_cast<float>(state.prepare_height), 0, 0};
@@ -1008,10 +1060,13 @@ inline bool draw_quads(CanvasRendererImpl::State &state, nkgpu_pipeline pipeline
     if (!reserve_stream(state, state.solid_vertices, bytes, page) ||
         !gpu_result(state, nkgpu_buffer_append(state.renderer, page, data, bytes, &offset)))
         return false;
-    const std::array<float, 4> viewport{static_cast<float>(state.width), static_cast<float>(state.height), 0, 0};
+    const std::array<float, 4> viewport{static_cast<float>(state.width),
+                                        static_cast<float>(state.height), 0, 0};
     if (!emit_pipeline(state, pipeline) || !emit_vertex_buffer(state, 0, page, offset) ||
-        (image.id && !emit_image(state, 0, image)) || (sampler.id && !emit_sampler(state, 0, sampler)) ||
-        !emit_uniforms(state, 0, reinterpret_cast<const uint8_t *>(viewport.data()), sizeof(viewport)) ||
+        (image.id && !emit_image(state, 0, image)) ||
+        (sampler.id && !emit_sampler(state, 0, sampler)) ||
+        !emit_uniforms(state, 0, reinterpret_cast<const uint8_t *>(viewport.data()),
+                       sizeof(viewport)) ||
         !emit_draw(state, 0, 6, static_cast<uint32_t>(quads.size())))
         return false;
     if (!state.encoding_pass) {
@@ -1043,7 +1098,8 @@ void trim_depth_scratch(CanvasRendererImpl::State &state);
 uint64_t cache_resources(const CanvasRendererImpl::State &state);
 
 // ui_renderer_draw.cpp
-bool scissor_rect(bool enabled, float x, float y, float width, float height, std::array<int32_t, 5> &out);
+bool scissor_rect(bool enabled, float x, float y, float width, float height,
+                  std::array<int32_t, 5> &out);
 bool upload_texture(CanvasRendererImpl::State &state, const PreparedTexture &source,
                     CanvasRendererImpl::State::PaintImage &image);
 void trim_image_cache(CanvasRendererImpl::State &state);

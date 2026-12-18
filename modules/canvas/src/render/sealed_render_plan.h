@@ -39,15 +39,16 @@ class NKCANVAS_INTERNAL_API SealedRenderPlan {
     seal(RenderPlan plan, OwnedFrameResources resources, RenderPlanSealError *error = nullptr);
 
     /**
-     * Seals a copy of `plan`, made in `spent`'s storage when nothing else holds that plan any more, and then returns
-     * `spent` itself.
+     * Seals a copy of `plan`, made in `spent`'s storage when nothing else holds that plan any more,
+     * and then returns `spent` itself.
      *
-     * A frame sealed after the one `spent` was sealed from shares most of its runs: assigned over themselves, they
-     * keep their counts, so only what changed is counted and released. No one can see the reuse, since the plan had
-     * no other holder.
+     * A frame sealed after the one `spent` was sealed from shares most of its runs: assigned over
+     * themselves, they keep their counts, so only what changed is counted and released. No one can
+     * see the reuse, since the plan had no other holder.
      */
     static std::shared_ptr<const SealedRenderPlan>
-    seal(const RenderPlan &plan, OwnedFrameResources resources, const std::shared_ptr<const SealedRenderPlan> &spent,
+    seal(const RenderPlan &plan, OwnedFrameResources resources,
+         const std::shared_ptr<const SealedRenderPlan> &spent,
          RenderPlanSealError *error = nullptr);
 
     /**
@@ -57,8 +58,9 @@ class NKCANVAS_INTERNAL_API SealedRenderPlan {
      * the caller guarantees `plan` outlives all reads and calls `materialize()`
      * before mutating `plan` while any other holder shares the returned object.
      */
-    static std::shared_ptr<const SealedRenderPlan>
-    borrow(const RenderPlan &plan, OwnedFrameResources resources, RenderPlanSealError *error = nullptr);
+    static std::shared_ptr<const SealedRenderPlan> borrow(const RenderPlan &plan,
+                                                          OwnedFrameResources resources,
+                                                          RenderPlanSealError *error = nullptr);
 
     /**
      * Converts a borrowed plan into an owned copy in place so the borrowed

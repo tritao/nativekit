@@ -206,23 +206,26 @@ void append_path_range(PathMesh &mesh, const PreparedPathData &path, uint32_t of
     }
 }
 
-/* A paint ui_quad draws: one solid color, no image or gradient, its fringe covered as path.glsl covers it. */
+/* A paint ui_quad draws: one solid color, no image or gradient, its fringe covered as path.glsl
+ * covers it. */
 bool quad_paint(const PreparedPathOperation &operation) {
     const auto &paint = operation.paint;
     return operation.kind != PreparedPathKind::Triangles && !paint.image_token &&
-        paint.kind == PreparedPaintKind::Solid && paint.inner_color.r == paint.outer_color.r &&
-        paint.inner_color.g == paint.outer_color.g && paint.inner_color.b == paint.outer_color.b &&
-        paint.inner_color.a == paint.outer_color.a;
+           paint.kind == PreparedPaintKind::Solid && paint.inner_color.r == paint.outer_color.r &&
+           paint.inner_color.g == paint.outer_color.g &&
+           paint.inner_color.b == paint.outer_color.b && paint.inner_color.a == paint.outer_color.a;
 }
 
 /*
- * A fill-mode mesh as ui_quad instances: `color` premultiplied, fringe coverage `uv` scaled by `multiplier`. A triangle
- * and the next one, when that one is (its first corner, its third, another), make one instance, as a fan's and a
- * strip's neighbours do; any other is an instance alone, its last corner its third again, which covers nothing. Each
- * triangle keeps its corners in order, and the triangles theirs.
+ * A fill-mode mesh as ui_quad instances: `color` premultiplied, fringe coverage `uv` scaled by
+ * `multiplier`. A triangle and the next one, when that one is (its first corner, its third,
+ * another), make one instance, as a fan's and a strip's neighbours do; any other is an instance
+ * alone, its last corner its third again, which covers nothing. Each triangle keeps its corners in
+ * order, and the triangles theirs.
  */
 void append_fill_quads(std::vector<QuadInstance> &out, std::span<const PathVertex> vertices,
-                       std::span<const uint32_t> indices, const std::array<float, 4> &color, float multiplier) {
+                       std::span<const uint32_t> indices, const std::array<float, 4> &color,
+                       float multiplier) {
     for (std::size_t at = 0; at + 2 < indices.size();) {
         const uint32_t a = indices[at], b = indices[at + 1], c = indices[at + 2];
         uint32_t d = c;
@@ -235,8 +238,10 @@ void append_fill_quads(std::vector<QuadInstance> &out, std::span<const PathVerte
         const uint32_t corners[4] = {a, b, c, d};
         for (std::size_t corner = 0; corner < 4; ++corner) {
             const auto &vertex = vertices[corners[corner]];
-            quad.corners[corner * 2] = vertex.x; quad.corners[corner * 2 + 1] = vertex.y;
-            quad.uv[corner * 2] = vertex.u; quad.uv[corner * 2 + 1] = vertex.v;
+            quad.corners[corner * 2] = vertex.x;
+            quad.corners[corner * 2 + 1] = vertex.y;
+            quad.uv[corner * 2] = vertex.u;
+            quad.uv[corner * 2 + 1] = vertex.v;
         }
         quad.color = color;
         quad.params[0] = multiplier;
@@ -275,20 +280,25 @@ PathMesh make_paint_mesh(const PreparedPathData &path, const PreparedPathOperati
 
 namespace canvas_renderer_detail {
 
-/* A scissor rectangle in whole pixels: enabled, left, top, width, height; false when it is not a usable one. */
-bool scissor_rect(bool enabled, float x, float y, float width, float height, std::array<int32_t, 5> &out) {
+/* A scissor rectangle in whole pixels: enabled, left, top, width, height; false when it is not a
+ * usable one. */
+bool scissor_rect(bool enabled, float x, float y, float width, float height,
+                  std::array<int32_t, 5> &out) {
     out = {};
-    if (!enabled) return true;
+    if (!enabled)
+        return true;
     const double x_coordinate = static_cast<double>(x);
     const double y_coordinate = static_cast<double>(y);
     const double right_coordinate = x_coordinate + static_cast<double>(width);
     const double bottom_coordinate = y_coordinate + static_cast<double>(height);
     const double min_coordinate = static_cast<double>(std::numeric_limits<int32_t>::min());
     const double max_coordinate = static_cast<double>(std::numeric_limits<int32_t>::max());
-    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height) || width < 0.0f ||
-        height < 0.0f || x_coordinate < min_coordinate || x_coordinate > max_coordinate ||
-        y_coordinate < min_coordinate || y_coordinate > max_coordinate || right_coordinate < min_coordinate ||
-        right_coordinate > max_coordinate || bottom_coordinate < min_coordinate || bottom_coordinate > max_coordinate)
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height) ||
+        width < 0.0f || height < 0.0f || x_coordinate < min_coordinate ||
+        x_coordinate > max_coordinate || y_coordinate < min_coordinate ||
+        y_coordinate > max_coordinate || right_coordinate < min_coordinate ||
+        right_coordinate > max_coordinate || bottom_coordinate < min_coordinate ||
+        bottom_coordinate > max_coordinate)
         return false;
     const auto left = static_cast<int32_t>(std::floor(x));
     const auto top = static_cast<int32_t>(std::floor(y));
@@ -359,8 +369,10 @@ void trim_image_cache(CanvasRendererImpl::State &state) {
     constexpr uint64_t idle_frames = 120;
     using Image = CanvasRendererImpl::State::PaintImage;
     auto release = [&](Image &image) {
-        if (image.sampler.id) nkgpu_sampler_destroy(state.renderer, image.sampler);
-        if (image.image.id) nkgpu_image_destroy(state.renderer, image.image);
+        if (image.sampler.id)
+            nkgpu_sampler_destroy(state.renderer, image.sampler);
+        if (image.image.id)
+            nkgpu_image_destroy(state.renderer, image.image);
     };
     uint64_t bytes = 0;
     size_t count = 0;
@@ -377,32 +389,44 @@ void trim_image_cache(CanvasRendererImpl::State &state) {
         }
     };
     sweep(state.images);
-    for (auto &entry : state.paint_images) sweep(entry.second);
+    for (auto &entry : state.paint_images)
+        sweep(entry.second);
     while (bytes > budget || count > entry_limit) {
         Image *victim = nullptr;
         auto find = [&](auto &images) {
             for (auto &entry : images) {
                 auto &image = entry.second;
                 if (image.last_used_frame != state.frame_serial &&
-                    (!victim || image.last_used_frame < victim->last_used_frame)) victim = &image;
+                    (!victim || image.last_used_frame < victim->last_used_frame))
+                    victim = &image;
             }
         };
         find(state.images);
-        for (auto &entry : state.paint_images) find(entry.second);
-        if (!victim) break;
+        for (auto &entry : state.paint_images)
+            find(entry.second);
+        if (!victim)
+            break;
         bytes -= victim->bytes;
         --count;
         release(*victim);
         auto erase = [&](auto &images) {
             for (auto it = images.begin(); it != images.end(); ++it)
-                if (&it->second == victim) { images.erase(it); return true; }
+                if (&it->second == victim) {
+                    images.erase(it);
+                    return true;
+                }
             return false;
         };
         if (!erase(state.images))
-            for (auto &entry : state.paint_images) if (erase(entry.second)) break;
+            for (auto &entry : state.paint_images)
+                if (erase(entry.second))
+                    break;
     }
     for (auto it = state.paint_images.begin(); it != state.paint_images.end();)
-        if (it->second.empty()) it = state.paint_images.erase(it); else ++it;
+        if (it->second.empty())
+            it = state.paint_images.erase(it);
+        else
+            ++it;
 }
 
 bool draw_surface_mesh_impl(CanvasRendererImpl &renderer, const SurfaceMeshView &mesh) {
@@ -411,9 +435,9 @@ bool draw_surface_mesh_impl(CanvasRendererImpl &renderer, const SurfaceMeshView 
         return fail(*state_, "invalid surface mesh draw");
     if (!ensure_surface_mesh_pipeline(*state_))
         return false;
-    return draw_mesh(*state_, state_->surface_mesh_pipeline, mesh.vertices, mesh.indices, nullptr, 0, {}, {},
-                     state_->surface_mesh_vertices, {}, mesh.model_view_projection.data(),
-                     sizeof(mesh.model_view_projection));
+    return draw_mesh(*state_, state_->surface_mesh_pipeline, mesh.vertices, mesh.indices, nullptr,
+                     0, {}, {}, state_->surface_mesh_vertices, {},
+                     mesh.model_view_projection.data(), sizeof(mesh.model_view_projection));
 }
 
 } // namespace canvas_renderer_detail
@@ -427,32 +451,34 @@ bool CanvasRendererImpl::setScissor(bool enabled, float x, float y, float width,
     if (!state_->in_pass)
         return fail(*state_, "scissor outside UI pass");
     std::array<int32_t, 5> rect{};
-    if (!scissor_rect(enabled, x, y, width, height, rect)) return fail(*state_, "invalid UI scissor rectangle");
-    return emit_scissor(*state_, static_cast<uint32_t>(rect[0]), rect[1], rect[2], rect[3], rect[4]);
+    if (!scissor_rect(enabled, x, y, width, height, rect))
+        return fail(*state_, "invalid UI scissor rectangle");
+    return emit_scissor(*state_, static_cast<uint32_t>(rect[0]), rect[1], rect[2], rect[3],
+                        rect[4]);
 }
 
 bool CanvasRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_index,
-                              float opacity) {
+                                  float opacity) {
     static const float identity[6] = {1, 0, 0, 1, 0, 0};
     return drawPath(path, operation_index, identity, opacity);
 }
 
 bool CanvasRendererImpl::drawPath(const PreparedPathData &path, uint32_t operation_index,
-                              const float transform[6], float opacity) {
-    if ((!state_->in_pass && !state_->preparing) || !transform || operation_index >= path.operations().size() ||
-        !std::isfinite(opacity) || opacity < 0.0f || opacity > 1.0f)
+                                  const float transform[6], float opacity) {
+    if ((!state_->in_pass && !state_->preparing) || !transform ||
+        operation_index >= path.operations().size() || !std::isfinite(opacity) || opacity < 0.0f ||
+        opacity > 1.0f)
         return fail(*state_, "invalid path draw");
     for (int index = 0; index < 6; ++index)
         if (!std::isfinite(transform[index]))
             return fail(*state_, "path transform is not finite");
 
-
     const auto &operation = path.operations()[operation_index];
     // The layout compiler has already applied the linear transform. Keep the distance
     // coordinates local so the retained batch can translate the quad without repainting it.
     if (operation.analytical_rect && operation.kind == PreparedPathKind::Fill &&
-        operation.fringe > 0 && quad_paint(operation) &&
-        transform[0] == 1 && transform[1] == 0 && transform[2] == 0 && transform[3] == 1) {
+        operation.fringe > 0 && quad_paint(operation) && transform[0] == 1 && transform[1] == 0 &&
+        transform[2] == 0 && transform[3] == 1) {
         const auto &b = operation.bounds;
         const float half_width = (b[2] - b[0]) * 0.5f, half_height = (b[3] - b[1]) * 0.5f;
         const float pad = operation.fringe * 0.5f;
@@ -467,16 +493,17 @@ bool CanvasRendererImpl::drawPath(const PreparedPathData &path, uint32_t operati
                       operation.paint.inner_color.g * inner_alpha,
                       operation.paint.inner_color.b * inner_alpha, inner_alpha};
         // ui_fill_fs selects the distance-field branch on paint_params.y > 0. For an unrounded
-        // rectangle (radius == 0), FLT_MIN enters that branch without affecting half_extent - radius
-        // or the signed distance in float32, preserving exact subpixel AA on fractional edges.
+        // rectangle (radius == 0), FLT_MIN enters that branch without affecting half_extent -
+        // radius or the signed distance in float32, preserving exact subpixel AA on fractional
+        // edges.
         const float clamped_radius =
             std::min(operation.rounded_rect_radius, std::min(half_width, half_height));
-        const float shader_radius = clamped_radius > 0.0f
-                                        ? clamped_radius
-                                        : std::numeric_limits<float>::min();
+        const float shader_radius =
+            clamped_radius > 0.0f ? clamped_radius : std::numeric_limits<float>::min();
         quad.params = {1.0f / operation.fringe, shader_radius, half_width, half_height};
         quad.clip = kNoClip;
-        return draw_quads(*state_, state_->ui_fill_pipeline, std::span<const QuadInstance>(&quad, 1));
+        return draw_quads(*state_, state_->ui_fill_pipeline,
+                          std::span<const QuadInstance>(&quad, 1));
     }
     nkgpu_image paint_image{};
     nkgpu_sampler paint_sampler{};
@@ -521,9 +548,8 @@ bool CanvasRendererImpl::drawPath(const PreparedPathData &path, uint32_t operati
             const bool even_odd = operation.fill_rule == PathFillRule::EvenOdd;
             if (!ensure_fill_stencil_pipeline(*state_, even_odd))
                 return false;
-            const auto stencil_pipeline = even_odd
-                                              ? state_->fill_stencil_even_odd_pipeline
-                                              : state_->fill_stencil_pipeline;
+            const auto stencil_pipeline =
+                even_odd ? state_->fill_stencil_even_odd_pipeline : state_->fill_stencil_pipeline;
             if (!draw_mesh(*state_, stencil_pipeline, fan.vertices, fan.indices,
                            stencil_color.data(), sizeof(stencil_color), {}, {},
                            state_->solid_vertices))
@@ -548,15 +574,16 @@ bool CanvasRendererImpl::drawPath(const PreparedPathData &path, uint32_t operati
         paint.coverage[0] = 0.0f;
         if (!ensure_path_cover_pipeline(*state_))
             return false;
-        return draw_mesh(*state_, state_->path_cover_pipeline, cover, kQuadIndices,
-                         &paint, sizeof(paint), paint_image, paint_sampler, state_->solid_vertices);
+        return draw_mesh(*state_, state_->path_cover_pipeline, cover, kQuadIndices, &paint,
+                         sizeof(paint), paint_image, paint_sampler, state_->solid_vertices);
     }
 
     const PathMesh mesh = make_paint_mesh(path, operation, transform);
     if (mesh.indices.empty())
         return fail(*state_, "empty prepared path");
     if (quad_paint(operation)) {
-        // The path shader's solid paint is its color under the fringe coverage, which ui_quad computes the same way.
+        // The path shader's solid paint is its color under the fringe coverage, which ui_quad
+        // computes the same way.
         std::vector<QuadInstance> quads;
         quads.reserve(mesh.indices.size() / 6 + 1);
         append_fill_quads(quads, mesh.vertices, mesh.indices, paint.inner_color, paint.coverage[1]);
@@ -569,10 +596,11 @@ bool CanvasRendererImpl::drawPath(const PreparedPathData &path, uint32_t operati
 }
 
 bool CanvasRendererImpl::drawRectBorder(float x, float y, float width, float height,
-                                    const float transform[6], float opacity,
-                                    const RectBorderDescriptor &border) {
-    if ((!state_->in_pass && !state_->preparing) || !transform || !std::isfinite(opacity) || opacity < 0.0f ||
-        opacity > 1.0f || !valid_rect_border(x, y, width, height, border.width, border.color.data()) ||
+                                        const float transform[6], float opacity,
+                                        const RectBorderDescriptor &border) {
+    if ((!state_->in_pass && !state_->preparing) || !transform || !std::isfinite(opacity) ||
+        opacity < 0.0f || opacity > 1.0f ||
+        !valid_rect_border(x, y, width, height, border.width, border.color.data()) ||
         !std::all_of(transform, transform + 6, [](float value) { return std::isfinite(value); }))
         return fail(*state_, "invalid rectangular border draw");
 
@@ -584,7 +612,8 @@ bool CanvasRendererImpl::drawRectBorder(float x, float y, float width, float hei
         // is meaningful only when their edges follow the device pixel grid.
         const float scale = std::max(std::hypot(transform[0], transform[1]),
                                      std::hypot(transform[2], transform[3]));
-        if (scale == 0.0f) return true;
+        if (scale == 0.0f)
+            return true;
         const float logical_width = border.width == 0.0f ? 1.0f / scale : border.width;
         const float edge = std::min({logical_width, width * 0.5f, height * 0.5f});
         NanoVGPath path;
@@ -605,8 +634,8 @@ bool CanvasRendererImpl::drawRectBorder(float x, float y, float width, float hei
         PreparedPaint paint{};
         paint.transform[0] = paint.transform[3] = 1.0f;
         paint.feather = 1.0f;
-        paint.inner_color = paint.outer_color =
-            {border.color[0], border.color[1], border.color[2], border.color[3]};
+        paint.inner_color = paint.outer_color = {border.color[0], border.color[1], border.color[2],
+                                                 border.color[3]};
         PreparedPath prepared;
         return prepare_fill(path, params, geometry) &&
                prepared.set(PreparedPathKind::Fill, geometry, paint) &&
@@ -629,20 +658,27 @@ bool CanvasRendererImpl::drawRectBorder(float x, float y, float width, float hei
     const float bottom = std::floor(std::max(y0, y1));
     if (right <= left || bottom <= top)
         return true;
-    const float edge_x = std::min((right - left) * 0.5f,
-        std::max(1.0f, std::floor(border.width * std::abs(transform[0]) + 0.5f)));
-    const float edge_y = std::min((bottom - top) * 0.5f,
-        std::max(1.0f, std::floor(border.width * std::abs(transform[3]) + 0.5f)));
+    const float edge_x =
+        std::min((right - left) * 0.5f,
+                 std::max(1.0f, std::floor(border.width * std::abs(transform[0]) + 0.5f)));
+    const float edge_y =
+        std::min((bottom - top) * 0.5f,
+                 std::max(1.0f, std::floor(border.width * std::abs(transform[3]) + 0.5f)));
     const float inner_left = left + edge_x, inner_right = right - edge_x;
     const float inner_top = top + edge_y, inner_bottom = bottom - edge_y;
     const float alpha = border.color[3] * opacity;
     const std::array<float, 4> color{border.color[0] * alpha, border.color[1] * alpha,
-                                   border.color[2] * alpha, alpha};
-    // Fully covered: the fringe coordinate's center at full depth, so ui_quad paints the color as it is.
+                                     border.color[2] * alpha, alpha};
+    // Fully covered: the fringe coordinate's center at full depth, so ui_quad paints the color as
+    // it is.
     const auto corner = [&](float px, float py) { return PathVertex{px, py, 0.5f, 1.0f}; };
-    const std::array<PathVertex, 8> vertices{corner(left, top), corner(right, top), corner(right, bottom),
-                                             corner(left, bottom), corner(inner_left, inner_top),
-                                             corner(inner_right, inner_top), corner(inner_right, inner_bottom),
+    const std::array<PathVertex, 8> vertices{corner(left, top),
+                                             corner(right, top),
+                                             corner(right, bottom),
+                                             corner(left, bottom),
+                                             corner(inner_left, inner_top),
+                                             corner(inner_right, inner_top),
+                                             corner(inner_right, inner_bottom),
                                              corner(inner_left, inner_bottom)};
     // One nonoverlapping ring, a side an instance: translucent corners are shaded exactly once.
     static constexpr std::array<uint32_t, 24> ring{0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5,
@@ -650,15 +686,17 @@ bool CanvasRendererImpl::drawRectBorder(float x, float y, float width, float hei
     std::vector<QuadInstance> quads;
     quads.reserve(4);
     append_fill_quads(quads, vertices, ring, color, 1.0f);
-    if (!draw_quads(*state_, state_->ui_fill_pipeline, quads)) return false;
+    if (!draw_quads(*state_, state_->ui_fill_pipeline, quads))
+        return false;
     // Kept, the ring's inside is a hole: what it leaves as it is, which batching may draw across.
-    if (state_->preparing && !state_->preparing->empty() && inner_right > inner_left && inner_bottom > inner_top)
+    if (state_->preparing && !state_->preparing->empty() && inner_right > inner_left &&
+        inner_bottom > inner_top)
         state_->preparing->back().hole = {inner_left, inner_top, inner_right, inner_bottom};
     return true;
 }
 
 bool CanvasRendererImpl::drawImage(const PreparedTexture &image, float x, float y, float width,
-                               float height, const float transform[6], float opacity) {
+                                   float height, const float transform[6], float opacity) {
     if (!state_->in_pass || !transform || !std::isfinite(opacity) || opacity < 0.0f ||
         opacity > 1.0f || image.width <= 0 || image.height <= 0 ||
         image.type != PreparedTextureType::Rgba || image.pixels.empty())
@@ -681,11 +719,11 @@ bool CanvasRendererImpl::drawImage(const PreparedTexture &image, float x, float 
 }
 
 bool CanvasRendererImpl::drawBoxShadow(float x, float y, float width, float height,
-                                   const float transform[6], float opacity,
-                                   const BoxShadowDescriptor &shadow) {
-    if ((!state_->in_pass && !state_->preparing) || !transform || !std::isfinite(opacity) || opacity < 0.0f ||
-        opacity > 1.0f || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) ||
-        !std::isfinite(height) || width <= 0.0f || height <= 0.0f)
+                                       const float transform[6], float opacity,
+                                       const BoxShadowDescriptor &shadow) {
+    if ((!state_->in_pass && !state_->preparing) || !transform || !std::isfinite(opacity) ||
+        opacity < 0.0f || opacity > 1.0f || !std::isfinite(x) || !std::isfinite(y) ||
+        !std::isfinite(width) || !std::isfinite(height) || width <= 0.0f || height <= 0.0f)
         return fail(*state_, "invalid box-shadow geometry");
     for (const float value : shadow.radii)
         if (!std::isfinite(value) || value < 0.0f)
@@ -720,11 +758,12 @@ bool CanvasRendererImpl::drawBoxShadow(float x, float y, float width, float heig
     if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(right) ||
         !std::isfinite(bottom))
         return fail(*state_, "box-shadow bounds overflow");
-    // Shadow mode: uv is the position before the transform, in the frame of the casting box: the instance carries
-    // its rectangle, then the box.
+    // Shadow mode: uv is the position before the transform, in the frame of the casting box: the
+    // instance carries its rectangle, then the box.
     QuadInstance quad{};
     std::size_t at = 0;
-    for (const auto &[px, py] : {std::pair{left, top}, {right, top}, {right, bottom}, {left, bottom}}) {
+    for (const auto &[px, py] :
+         {std::pair{left, top}, {right, top}, {right, bottom}, {left, bottom}}) {
         quad.corners[at++] = px * transform[0] + py * transform[2] + transform[4];
         quad.corners[at++] = px * transform[1] + py * transform[3] + transform[5];
     }

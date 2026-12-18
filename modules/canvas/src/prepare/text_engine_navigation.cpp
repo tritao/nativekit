@@ -23,10 +23,11 @@ TextPosition TextEngine::hit_test(float x, float y) const {
         const size_t next = std::min(first + 1, grid.size() - 1);
         const float span = grid[next] - grid[first];
         const float fraction = span > 0 ? std::clamp((x - grid[first]) / span, 0.0f, 1.0f) : 0.0f;
-        x = layout->grid_source_positions[first] + fraction *
-            (layout->grid_source_positions[next] - layout->grid_source_positions[first]);
+        x = layout->grid_source_positions[first] +
+            fraction * (layout->grid_source_positions[next] - layout->grid_source_positions[first]);
     }
-    const skb_text_position_t value = skb_layout_hit_test(layout->layout.get(), SKB_MOVEMENT_CARET, x, y);
+    const skb_text_position_t value =
+        skb_layout_hit_test(layout->layout.get(), SKB_MOVEMENT_CARET, x, y);
     return {value.offset, static_cast<uint8_t>(value.affinity)};
 }
 
@@ -48,7 +49,9 @@ TextCaret TextEngine::caret(TextPosition position) const {
     const skb_caret_info_t result = skb_layout_get_caret_info_at(layout->layout.get(), value);
     const int32_t offset = skb_layout_get_offset_from_text_position(layout->layout.get(), value);
     const float x = !layout->grid_positions.empty() && offset >= 0 &&
-        static_cast<size_t>(offset) < layout->grid_positions.size() ? layout->grid_positions[offset] : result.x;
+                            static_cast<size_t>(offset) < layout->grid_positions.size()
+                        ? layout->grid_positions[offset]
+                        : result.x;
     return {x, result.y, result.ascender, result.descender, result.slope, result.direction};
 }
 
@@ -62,9 +65,10 @@ static CodeWordClass code_word_class(const skb_layout_t *layout, int32_t offset)
     if ((props.flags & SKB_TEXT_PROP_EMOJI) != 0)
         return CodeWordClass::AtomicSymbol;
     const auto category = SBCodepointGetGeneralCategory(scalar);
-    if (category == SBGeneralCategorySO) return CodeWordClass::AtomicSymbol;
-    if (SBGeneralCategoryIsSeparator(category) || scalar == '\t' || scalar == '\n' || scalar == '\r' ||
-        scalar == '\v' || scalar == '\f')
+    if (category == SBGeneralCategorySO)
+        return CodeWordClass::AtomicSymbol;
+    if (SBGeneralCategoryIsSeparator(category) || scalar == '\t' || scalar == '\n' ||
+        scalar == '\r' || scalar == '\v' || scalar == '\f')
         return CodeWordClass::Whitespace;
     if (SBGeneralCategoryIsLetter(category) || SBGeneralCategoryIsMark(category) ||
         SBGeneralCategoryIsNumber(category) || category == SBGeneralCategoryPC)
@@ -74,19 +78,23 @@ static CodeWordClass code_word_class(const skb_layout_t *layout, int32_t offset)
 
 static TextRange code_word_range(const skb_layout_t *layout, int32_t offset) {
     const int32_t count = skb_layout_get_text_count(layout);
-    if (count == 0) return {};
+    if (count == 0)
+        return {};
     int32_t start = std::clamp(offset, 0, count);
-    if (start == count) start = skb_layout_get_prev_grapheme_offset(layout, start);
+    if (start == count)
+        start = skb_layout_get_prev_grapheme_offset(layout, start);
     // Align to the containing grapheme, rather than rounding to its nearest edge.
     if (start > 0)
-        start = skb_layout_get_prev_grapheme_offset(layout,
-                    skb_layout_get_next_grapheme_offset(layout, start));
+        start = skb_layout_get_prev_grapheme_offset(
+            layout, skb_layout_get_next_grapheme_offset(layout, start));
     int32_t end = skb_layout_get_next_grapheme_offset(layout, start);
     const auto kind = code_word_class(layout, start);
-    if (kind == CodeWordClass::AtomicSymbol) return {start, end};
+    if (kind == CodeWordClass::AtomicSymbol)
+        return {start, end};
     while (start > 0) {
         const auto previous = skb_layout_get_prev_grapheme_offset(layout, start);
-        if (code_word_class(layout, previous) != kind) break;
+        if (code_word_class(layout, previous) != kind)
+            break;
         start = previous;
     }
     while (end < count && code_word_class(layout, end) == kind)
@@ -99,7 +107,8 @@ void TextEngine::set_code_word_boundaries(bool enabled) {
 }
 
 TextPosition TextEngine::word_start(TextPosition position) const {
-    if (state_->code_word_boundaries) return {word_range_at(position.offset).start, SKB_AFFINITY_TRAILING};
+    if (state_->code_word_boundaries)
+        return {word_range_at(position.offset).start, SKB_AFFINITY_TRAILING};
     const auto *layout = active_layout(*state_);
     if (!layout)
         return {};
@@ -110,7 +119,8 @@ TextPosition TextEngine::word_start(TextPosition position) const {
 }
 
 TextPosition TextEngine::word_end(TextPosition position) const {
-    if (state_->code_word_boundaries) return {word_range_at(position.offset).end, SKB_AFFINITY_TRAILING};
+    if (state_->code_word_boundaries)
+        return {word_range_at(position.offset).end, SKB_AFFINITY_TRAILING};
     const auto *layout = active_layout(*state_);
     if (!layout)
         return {};
@@ -144,7 +154,8 @@ TextRange TextEngine::word_range_at(int32_t offset) const {
     if (text_count <= 0)
         return {};
 
-    if (state_->code_word_boundaries) return code_word_range(layout, offset);
+    if (state_->code_word_boundaries)
+        return code_word_range(layout, offset);
     const int32_t safe_offset = std::clamp(offset, 0, text_count);
     const skb_text_position_t position{safe_offset, SKB_AFFINITY_LEADING};
     const skb_text_position_t start = skb_layout_get_word_start_at(layout, position);
@@ -194,18 +205,23 @@ int32_t TextEngine::move_word(int32_t offset, int32_t direction, bool mac_style)
     if (state_->code_word_boundaries) {
         if (direction > 0) {
             if (mac_style) {
-                while (next < text_count && code_word_class(layout, next) == CodeWordClass::Whitespace)
+                while (next < text_count &&
+                       code_word_class(layout, next) == CodeWordClass::Whitespace)
                     next = next_grapheme(next);
             }
-            if (next < text_count) next = code_word_range(layout, next).end;
+            if (next < text_count)
+                next = code_word_range(layout, next).end;
             if (!mac_style) {
-                while (next < text_count && code_word_class(layout, next) == CodeWordClass::Whitespace)
+                while (next < text_count &&
+                       code_word_class(layout, next) == CodeWordClass::Whitespace)
                     next = next_grapheme(next);
             }
         } else {
-            while (next > 0 && code_word_class(layout, previous_grapheme(next)) == CodeWordClass::Whitespace)
+            while (next > 0 &&
+                   code_word_class(layout, previous_grapheme(next)) == CodeWordClass::Whitespace)
                 next = previous_grapheme(next);
-            if (next > 0) next = code_word_range(layout, previous_grapheme(next)).start;
+            if (next > 0)
+                next = code_word_range(layout, previous_grapheme(next)).start;
         }
         return next;
     }
@@ -215,8 +231,8 @@ int32_t TextEngine::move_word(int32_t offset, int32_t direction, bool mac_style)
 
     if (direction > 0) {
         if (mac_style) {
-            while (next < text_count &&
-                   (skb_layout_get_text_property_at(layout, next).flags & (whitespace | punctuation)) != 0)
+            while (next < text_count && (skb_layout_get_text_property_at(layout, next).flags &
+                                         (whitespace | punctuation)) != 0)
                 next++;
             while (next < text_count) {
                 if ((skb_layout_get_text_property_at(layout, next).flags & word_break) != 0) {
@@ -230,7 +246,8 @@ int32_t TextEngine::move_word(int32_t offset, int32_t direction, bool mac_style)
                 if ((skb_layout_get_text_property_at(layout, next).flags & word_break) != 0) {
                     const int32_t after_boundary = next_grapheme(next);
                     if (after_boundary >= text_count ||
-                        (skb_layout_get_text_property_at(layout, after_boundary).flags & whitespace) == 0) {
+                        (skb_layout_get_text_property_at(layout, after_boundary).flags &
+                         whitespace) == 0) {
                         next = after_boundary;
                         break;
                     }
@@ -240,8 +257,8 @@ int32_t TextEngine::move_word(int32_t offset, int32_t direction, bool mac_style)
         }
     } else {
         if (mac_style) {
-            while (next > 0 &&
-                   (skb_layout_get_text_property_at(layout, next - 1).flags & (whitespace | punctuation)) != 0)
+            while (next > 0 && (skb_layout_get_text_property_at(layout, next - 1).flags &
+                                (whitespace | punctuation)) != 0)
                 next--;
         }
         if (next > 0)
@@ -250,7 +267,8 @@ int32_t TextEngine::move_word(int32_t offset, int32_t direction, bool mac_style)
             if ((skb_layout_get_text_property_at(layout, next - 1).flags & word_break) != 0) {
                 const int32_t after_boundary = next_grapheme(next - 1);
                 if (mac_style || after_boundary >= text_count ||
-                    (skb_layout_get_text_property_at(layout, after_boundary).flags & whitespace) == 0) {
+                    (skb_layout_get_text_property_at(layout, after_boundary).flags & whitespace) ==
+                        0) {
                     next = after_boundary;
                     break;
                 }
@@ -274,13 +292,15 @@ int32_t TextEngine::move_paragraph(int32_t offset, int32_t direction, bool mac_s
     const int32_t current = std::clamp(offset, 0, text_count);
     int32_t paragraph_start = 0;
     for (int32_t index = 0; index < current; ++index) {
-        if ((skb_layout_get_text_property_at(layout, index).flags & SKB_TEXT_PROP_MUST_LINE_BREAK) != 0)
+        if ((skb_layout_get_text_property_at(layout, index).flags &
+             SKB_TEXT_PROP_MUST_LINE_BREAK) != 0)
             paragraph_start = index + 1;
     }
 
     int32_t paragraph_end = text_count;
     for (int32_t index = current; index < text_count; ++index) {
-        if ((skb_layout_get_text_property_at(layout, index).flags & SKB_TEXT_PROP_MUST_LINE_BREAK) != 0) {
+        if ((skb_layout_get_text_property_at(layout, index).flags &
+             SKB_TEXT_PROP_MUST_LINE_BREAK) != 0) {
             paragraph_end = index;
             break;
         }
@@ -293,7 +313,8 @@ int32_t TextEngine::move_paragraph(int32_t offset, int32_t direction, bool mac_s
 
     int32_t previous_start = 0;
     for (int32_t index = 0; index + 1 < paragraph_start; ++index) {
-        if ((skb_layout_get_text_property_at(layout, index).flags & SKB_TEXT_PROP_MUST_LINE_BREAK) != 0)
+        if ((skb_layout_get_text_property_at(layout, index).flags &
+             SKB_TEXT_PROP_MUST_LINE_BREAK) != 0)
             previous_start = index + 1;
     }
     return previous_start;
@@ -342,38 +363,44 @@ std::vector<TextRect> TextEngine::selection_rects(TextPosition start, TextPositi
             glyph->text_range.start >= value.selected.end ||
             !is_line_break_glyph(value.layout, *glyph))
             return true;
-        const auto position = skb_text_position_t{glyph->text_range.start,
-                                                  static_cast<skb_caret_affinity_t>(0)};
-        const auto line = skb_layout_get_line_at(value.layout,
-                                                 skb_layout_get_line_index(value.layout, position));
+        const auto position =
+            skb_text_position_t{glyph->text_range.start, static_cast<skb_caret_affinity_t>(0)};
+        const auto line =
+            skb_layout_get_line_at(value.layout, skb_layout_get_line_index(value.layout, position));
         const float top = line.baseline + line.ascender;
         const float height = line.descender - line.ascender;
         const float left = glyph->offset_x;
         const float right = left + std::max(0.0f, glyph->advance_x);
         const float marker_width = std::max(1.0f, glyph->font_size * 0.25f);
-        const float marker_x = skb_is_rtl(static_cast<skb_text_direction_t>(glyph->direction)) ? right - marker_width : left;
+        const float marker_x = skb_is_rtl(static_cast<skb_text_direction_t>(glyph->direction))
+                                   ? right - marker_width
+                                   : left;
         value.spans->push_back({left, right, top, {marker_x, top, marker_width, height}});
         return true;
     };
     const int32_t first_line = skb_layout_get_line_index(layout->layout.get(), range.start);
     const int32_t last_line = skb_layout_get_line_index(layout->layout.get(), range.end);
-    skb_layout_iterate_render_glyphs_range(layout->layout.get(),
-        {std::min(first_line, last_line), std::max(first_line, last_line) + 1},
-        collect_break, &breaks);
+    skb_layout_iterate_render_glyphs_range(
+        layout->layout.get(),
+        {std::min(first_line, last_line), std::max(first_line, last_line) + 1}, collect_break,
+        &breaks);
     if (!break_spans.empty()) {
-        std::sort(break_spans.begin(), break_spans.end(), [](const BreakSpan &a, const BreakSpan &b) {
-            return a.top != b.top ? a.top < b.top : a.left < b.left;
-        });
+        std::sort(break_spans.begin(), break_spans.end(),
+                  [](const BreakSpan &a, const BreakSpan &b) {
+                      return a.top != b.top ? a.top < b.top : a.left < b.left;
+                  });
         std::vector<TextRect> text_rectangles;
         text_rectangles.reserve(rectangles.size() + break_spans.size());
         constexpr float epsilon = 0.01f;
         for (const auto &rect : rectangles) {
-            auto span = std::lower_bound(break_spans.begin(), break_spans.end(), rect.y - epsilon,
-                [](const BreakSpan &item, float top) { return item.top < top; });
+            auto span =
+                std::lower_bound(break_spans.begin(), break_spans.end(), rect.y - epsilon,
+                                 [](const BreakSpan &item, float top) { return item.top < top; });
             float cursor = rect.x;
             const float right = rect.x + rect.width;
             for (; span != break_spans.end() && span->top <= rect.y + epsilon; ++span) {
-                if (span->right <= cursor || span->left >= right) continue;
+                if (span->right <= cursor || span->left >= right)
+                    continue;
                 if (span->left > cursor)
                     text_rectangles.push_back({cursor, rect.y, span->left - cursor, rect.height});
                 cursor = std::min(right, std::max(cursor, span->right));
@@ -402,15 +429,16 @@ std::vector<TextRect> TextEngine::selection_rects(TextPosition start, TextPositi
     selection_rows.reserve(row_end - row_start);
     for (int32_t index = row_start; index < row_end; ++index) {
         const auto line = skb_layout_get_line_at(layout->layout.get(), index);
-        selection_rows.push_back({line.baseline + line.ascender,
-                                  line.bounds.y, line.bounds.height});
+        selection_rows.push_back(
+            {line.baseline + line.ascender, line.bounds.y, line.bounds.height});
     }
-    std::sort(selection_rows.begin(), selection_rows.end(),
+    std::sort(
+        selection_rows.begin(), selection_rows.end(),
         [](const SelectionRow &a, const SelectionRow &b) { return a.glyph_top < b.glyph_top; });
     constexpr float row_epsilon = 0.01f;
     for (auto &rect : rectangles) {
-        const auto row = std::lower_bound(selection_rows.begin(), selection_rows.end(),
-            rect.y - row_epsilon,
+        const auto row = std::lower_bound(
+            selection_rows.begin(), selection_rows.end(), rect.y - row_epsilon,
             [](const SelectionRow &item, float top) { return item.glyph_top < top; });
         if (row != selection_rows.end() && std::abs(row->glyph_top - rect.y) <= row_epsilon) {
             rect.y = row->top;

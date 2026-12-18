@@ -182,9 +182,10 @@ EM_BOOL mouse_callback(int event_type, const EmscriptenMouseEvent *event, void *
     return event_type != EMSCRIPTEN_EVENT_MOUSEDOWN;
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_dispatch_pointer_touch(
-    uint32_t route, uint32_t pointer_id, int action, int tool, uint32_t mods, double x, double y,
-    float pressure, float tilt_x, float tilt_y) {
+extern "C" EMSCRIPTEN_KEEPALIVE void
+nk_web_dispatch_pointer_touch(uint32_t route, uint32_t pointer_id, int action, int tool,
+                              uint32_t mods, double x, double y, float pressure, float tilt_x,
+                              float tilt_y) {
     auto found = host_states.find(route);
     if (found == host_states.end())
         return;

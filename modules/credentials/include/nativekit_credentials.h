@@ -42,10 +42,11 @@ NKC_API nk_result NK_CALL nk_credentials_set(const char *service NK_UTF8,
  * Bindings read into a 2048-byte buffer first, so a secret that fits takes one
  * call: on macOS each call may ask the user.
  */
-NKC_API nk_result NK_CALL nk_credentials_get(
-    const char *service NK_UTF8, const char *account NK_UTF8,
-    uint8_t *NK_NULLABLE secret NK_OUT_BUFFER(inout_size) NK_INITIAL_CAPACITY(2048),
-    uint32_t *inout_size NK_INOUT);
+NKC_API nk_result NK_CALL nk_credentials_get(const char *service NK_UTF8,
+                                             const char *account NK_UTF8,
+                                             uint8_t *NK_NULLABLE secret NK_OUT_BUFFER(inout_size)
+                                                 NK_INITIAL_CAPACITY(2048),
+                                             uint32_t *inout_size NK_INOUT);
 
 /**
  * Retrieve a secret like nk_credentials_get, but never show the user anything:

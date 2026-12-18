@@ -16,7 +16,7 @@ struct AtlasTextureId {
 
 /** Saturate on exhaustion rather than wrapping into an existing renderer key. */
 class AtlasTextureIdSequence {
-public:
+  public:
     explicit AtlasTextureIdSequence(uint64_t last = 0) : last_(last) {}
 
     AtlasTextureId allocate() {
@@ -28,7 +28,7 @@ public:
         return {};
     }
 
-private:
+  private:
     std::atomic<uint64_t> last_;
 };
 
@@ -45,8 +45,8 @@ struct AtlasTextureKey {
 struct AtlasTextureKeyHash {
     size_t operator()(const AtlasTextureKey &key) const {
         const auto hash = std::hash<uint64_t>{}(key.texture.value);
-        return hash ^ (std::hash<uint32_t>{}(key.generation) + size_t{0x9e3779b9} +
-                       (hash << 6) + (hash >> 2));
+        return hash ^ (std::hash<uint32_t>{}(key.generation) + size_t{0x9e3779b9} + (hash << 6) +
+                       (hash >> 2));
     }
 };
 

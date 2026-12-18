@@ -19,7 +19,6 @@ struct RenderPlan;
 struct RenderCommand;
 class FrameResources;
 
-
 struct SurfaceDescriptor;
 
 /** Native-owned shader sources and execution contract for one custom effect. */
@@ -60,7 +59,8 @@ struct CanvasGpuStats {
 struct CanvasRendererStats {
     uint32_t passes = 0;
     uint32_t draws = 0;
-    /** State records actually submitted: an encoded pass counts them after redundant-state removal. */
+    /** State records actually submitted: an encoded pass counts them after redundant-state removal.
+     */
     uint32_t pipeline_changes = 0;
     uint32_t binding_changes = 0;
     uint32_t uniform_changes = 0;
@@ -138,12 +138,18 @@ class CanvasRenderer {
     virtual ~CanvasRenderer() = default;
     /** Encode backend commands per pass while the executor exclusively owns the frame. */
     virtual bool encodePassCommands() { return true; }
-    virtual bool prepareCommands(const RenderPlan &, const FrameResources &, int, int) { return true; }
-    /** Draws a command of a prepared pass that is drawn directly: the command, its offset and its index in the pass. */
-    using PreparedCommandDraw = std::function<bool(const RenderCommand &, const std::array<float, 2> &, uint32_t)>;
-    /** Whether `prepareCommands` prepared pass `pass` of the plan, to be drawn by `drawPreparedPass`. */
+    virtual bool prepareCommands(const RenderPlan &, const FrameResources &, int, int) {
+        return true;
+    }
+    /** Draws a command of a prepared pass that is drawn directly: the command, its offset and its
+     * index in the pass. */
+    using PreparedCommandDraw =
+        std::function<bool(const RenderCommand &, const std::array<float, 2> &, uint32_t)>;
+    /** Whether `prepareCommands` prepared pass `pass` of the plan, to be drawn by
+     * `drawPreparedPass`. */
     virtual bool preparedPass(std::size_t) const { return false; }
-    /** Draws a prepared pass: its kept meshes in batches, and each command drawn directly through `draw`. */
+    /** Draws a prepared pass: its kept meshes in batches, and each command drawn directly through
+     * `draw`. */
     virtual bool drawPreparedPass(std::size_t, const PreparedCommandDraw &) { return false; }
     virtual std::array<uint64_t, 3> geometryCacheStats() const { return {}; }
 
@@ -172,7 +178,8 @@ class CanvasRenderer {
     virtual bool surfaceHasContent(ResourceId target) const = 0;
     virtual bool surfaceIsCurrent(ResourceId target, uint32_t generation,
                                   const SurfaceDescriptor &description) const = 0;
-    /* `owner` lives as long as the surface's resource: once it expires, the renderer releases the surface's target. */
+    /* `owner` lives as long as the surface's resource: once it expires, the renderer releases the
+     * surface's target. */
     virtual void markSurfaceCurrent(ResourceId target, uint32_t generation,
                                     const SurfaceDescriptor &description,
                                     std::weak_ptr<const void> owner) = 0;
@@ -191,7 +198,8 @@ class CanvasRenderer {
     /** Insets and aligns rectangular borders in final device space. */
     virtual bool drawRectBorder(float, float, float, float, const float[6], float,
                                 const RectBorderDescriptor &) = 0;
-    /** Uploads dirty atlas regions and any `(texture, generation)` pages missing from this renderer; `include_clean` forces re-uploading already-present clean pages. */
+    /** Uploads dirty atlas regions and any `(texture, generation)` pages missing from this
+     * renderer; `include_clean` forces re-uploading already-present clean pages. */
     virtual bool uploadAtlases(TextEngine &engine, bool include_clean = false) = 0;
     virtual bool drawGlyphs(const PreparedGlyphs &glyphs, float opacity = 1.0f) = 0;
     virtual bool drawGlyphs(const PreparedGlyphs &glyphs, const float transform[6], float origin_x,
@@ -247,9 +255,10 @@ class CanvasRenderer {
 
 std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface);
 std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface,
-                                               const nk_surface_frame_target *frame_target);
+                                                       const nk_surface_frame_target *frame_target);
 std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface,
-    const nk_surface_frame_target *frame_target, const UiStreamBufferConfig &streams);
+                                                       const nk_surface_frame_target *frame_target,
+                                                       const UiStreamBufferConfig &streams);
 
 } // namespace nkcanvas
 

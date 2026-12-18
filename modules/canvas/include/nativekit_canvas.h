@@ -75,8 +75,8 @@ typedef int32_t nkcanvas_result;
 enum NK_ENUM(nkcanvas_result) {
     /** The operation completed successfully. */
     NKCANVAS_OK = 0,
-    /** An argument was null, out of range, or otherwise invalid: the caller's mistake. A buffer that is merely too
-     * small is NKCANVAS_ERROR_BUFFER_TOO_SMALL instead. */
+    /** An argument was null, out of range, or otherwise invalid: the caller's mistake. A buffer
+     * that is merely too small is NKCANVAS_ERROR_BUFFER_TOO_SMALL instead. */
     NKCANVAS_ERROR_INVALID_ARGUMENT = -1,
     /** A handle is invalid, stale, or has already been destroyed. */
     NKCANVAS_ERROR_INVALID_HANDLE = -2,
@@ -255,7 +255,8 @@ typedef struct nkcanvas_gpu_stats {
     uint64_t device_losses;
     /** Failed GPU resource allocations. */
     uint64_t failed_allocations;
-    /** Targets kept for surface producers; each is released when its surface resource is destroyed. */
+    /** Targets kept for surface producers; each is released when its surface resource is destroyed.
+     */
     uint64_t surface_targets_live;
     /**
      * Live GPU resources held by the renderer's bounded caches (cached and pooled targets, shared
@@ -428,7 +429,8 @@ enum NK_ENUM(nkcanvas_mask_kind) {
 typedef struct nkcanvas_command_header {
     /** One of the NKCANVAS_COMMAND_* opcode values. */
     nkcanvas_command_opcode opcode;
-    /** Must match the opcode: NKCANVAS_COMMAND_VERSION, or NKCANVAS_LAYER_COMMAND_VERSION for BeginLayer.
+    /** Must match the opcode: NKCANVAS_COMMAND_VERSION, or NKCANVAS_LAYER_COMMAND_VERSION for
+     * BeginLayer.
      */
     uint16_t version;
     /** Total record size in bytes, including this header; must be 4-byte aligned. */
@@ -802,7 +804,10 @@ enum NK_ENUM(nkcanvas_image_format) {
 
 /** Sampling filter used when an image is scaled. */
 typedef uint32_t nkcanvas_image_filter;
-enum NK_ENUM(nkcanvas_image_filter) { NKCANVAS_IMAGE_FILTER_LINEAR = 1, NKCANVAS_IMAGE_FILTER_NEAREST = 2 };
+enum NK_ENUM(nkcanvas_image_filter) {
+    NKCANVAS_IMAGE_FILTER_LINEAR = 1,
+    NKCANVAS_IMAGE_FILTER_NEAREST = 2
+};
 
 /* ------------------------------------------------------------------------- */
 /* Display-list APIs                                                         */
@@ -818,7 +823,8 @@ NKCANVAS_API uint32_t nkcanvas_api_version(void);
  * until nkcanvas_display_list_destroy() and can be replaced repeatedly with
  * nkcanvas_display_list_submit().
  */
-NKCANVAS_API nkcanvas_result nkcanvas_display_list_create(nkcanvas_display_list *out_list NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result
+nkcanvas_display_list_create(nkcanvas_display_list *out_list NKCANVAS_OUT);
 
 /**
  * Destroys a display list and releases its retained resource references.
@@ -846,9 +852,9 @@ NKCANVAS_API nkcanvas_result nkcanvas_display_list_reset(nkcanvas_display_list l
  * list unchanged. The command bytes are copied, and referenced resources are
  * retained until the next successful replacement, reset, or destruction.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_display_list_submit(nkcanvas_display_list list,
-                                              const uint8_t *commands NKCANVAS_IN_ARRAY(command_bytes),
-                                              uint32_t command_bytes);
+NKCANVAS_API nkcanvas_result nkcanvas_display_list_submit(
+    nkcanvas_display_list list, const uint8_t *commands NKCANVAS_IN_ARRAY(command_bytes),
+    uint32_t command_bytes);
 
 /**
  * Returns the byte and command counts for a display list.
@@ -856,15 +862,16 @@ NKCANVAS_API nkcanvas_result nkcanvas_display_list_submit(nkcanvas_display_list 
  * On NKCANVAS_OK, writes a structure whose `struct_size` is set to
  * sizeof(nkcanvas_transaction_info) and whose `api_version` identifies the ABI.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_display_list_get_info(nkcanvas_display_list list,
-                                                nkcanvas_transaction_info *out_info NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_display_list_get_info(
+    nkcanvas_display_list list, nkcanvas_transaction_info *out_info NKCANVAS_OUT);
 
 /* ------------------------------------------------------------------------- */
 /* Fonts and text-layout APIs                                                */
 /* ------------------------------------------------------------------------- */
 
 /** Creates an empty font collection and writes its resource handle. */
-NKCANVAS_API nkcanvas_result nkcanvas_font_collection_create(nkcanvas_resource *out_fonts NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result
+nkcanvas_font_collection_create(nkcanvas_resource *out_fonts NKCANVAS_OUT);
 
 /**
  * Adds a font file to a collection.
@@ -873,14 +880,15 @@ NKCANVAS_API nkcanvas_result nkcanvas_font_collection_create(nkcanvas_resource *
  * one font before creating a layout; multiple fonts can provide fallback
  * glyphs, with emoji fonts selected using NKCANVAS_FONT_FAMILY_EMOJI.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_font_collection_add(nkcanvas_resource fonts, const char *path NKCANVAS_UTF8,
-                                              nkcanvas_font_family family);
+NKCANVAS_API nkcanvas_result nkcanvas_font_collection_add(nkcanvas_resource fonts,
+                                                          const char *path NKCANVAS_UTF8,
+                                                          nkcanvas_font_family family);
 
 /** Adds a copied TTF/OTF byte buffer, suitable for asynchronously fetched browser assets. */
 NKCANVAS_API nkcanvas_result
 nkcanvas_font_collection_add_data(nkcanvas_resource fonts, const char *name NKCANVAS_UTF8,
-                              const uint8_t *font_data NKCANVAS_IN_ARRAY(font_bytes),
-                              uint32_t font_bytes, nkcanvas_font_family family);
+                                  const uint8_t *font_data NKCANVAS_IN_ARRAY(font_bytes),
+                                  uint32_t font_bytes, nkcanvas_font_family family);
 
 /** Installs the bundled browser font or enables platform system-font fallback discovery. */
 NKCANVAS_API nkcanvas_result nkcanvas_font_collection_add_default_fonts(nkcanvas_resource fonts);
@@ -893,35 +901,34 @@ NKCANVAS_API nkcanvas_result nkcanvas_font_collection_add_default_fonts(nkcanvas
  * layout resource to `out_layout`; the input string is consumed while the
  * layout is built. A null text pointer represents an empty UTF-8 string.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_create(nkcanvas_resource fonts,
-                                             const char *text NKCANVAS_NULLABLE_UTF8, float width,
-                                             float font_size, nkcanvas_resource *out_layout NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_create(
+    nkcanvas_resource fonts, const char *text NKCANVAS_NULLABLE_UTF8, float width, float font_size,
+    nkcanvas_resource *out_layout NKCANVAS_OUT);
 
 /** Creates a text layout using the shared semantic text and paragraph styles; null text is empty.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_create_styled(nkcanvas_resource fonts,
-                                                    const char *text NKCANVAS_NULLABLE_UTF8,
-                                                    float width, const nkcanvas_text_style *text_style,
-                                                    const nkcanvas_paragraph_style *paragraph_style,
-                                                    nkcanvas_resource *out_layout NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_create_styled(
+    nkcanvas_resource fonts, const char *text NKCANVAS_NULLABLE_UTF8, float width,
+    const nkcanvas_text_style *text_style, const nkcanvas_paragraph_style *paragraph_style,
+    nkcanvas_resource *out_layout NKCANVAS_OUT);
 
 /** Re-shapes an existing layout while retaining its native resource handle; null text is empty. */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_update(nkcanvas_resource layout,
-                                             const char *text NKCANVAS_NULLABLE_UTF8, float width,
-                                             const nkcanvas_text_style *text_style,
-                                             const nkcanvas_paragraph_style *paragraph_style);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_update(
+    nkcanvas_resource layout, const char *text NKCANVAS_NULLABLE_UTF8, float width,
+    const nkcanvas_text_style *text_style, const nkcanvas_paragraph_style *paragraph_style);
 
 /** Replaces a half-open codepoint range using the layout's current width and style.
  * The replacement is UTF-8; null represents an empty string. Invalid ranges leave
  * the layout unchanged. Rendering and geometry use the resulting layout together.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_edit(nkcanvas_resource layout, int32_t start, int32_t end,
-                                           const char *replacement NKCANVAS_NULLABLE_UTF8);
+NKCANVAS_API nkcanvas_result
+nkcanvas_text_layout_edit(nkcanvas_resource layout, int32_t start, int32_t end,
+                          const char *replacement NKCANVAS_NULLABLE_UTF8);
 
 /** Re-shapes an existing layout with new UTF-8 text while retaining its handle and style; null text
  * is empty. */
 NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_text(nkcanvas_resource layout,
-                                               const char *text NKCANVAS_NULLABLE_UTF8);
+                                                           const char *text NKCANVAS_NULLABLE_UTF8);
 
 /** A half-open logical codepoint range with an overriding foreground color. */
 typedef struct nkcanvas_text_color_range {
@@ -938,8 +945,9 @@ typedef struct nkcanvas_text_color_range {
  * Invalid input leaves the previous ranges unchanged. Updating text or layout
  * clears ranges; changing the base color preserves overrides.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_color_ranges(nkcanvas_resource layout,
-    const nkcanvas_text_color_range *ranges NKCANVAS_IN_ARRAY(count), uint32_t count);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_color_ranges(
+    nkcanvas_resource layout, const nkcanvas_text_color_range *ranges NKCANVAS_IN_ARRAY(count),
+    uint32_t count);
 
 /** Projects a single-row layout onto supplied physical x positions, one float32
  * little-endian value per logical codepoint boundary (text length + 1).
@@ -947,15 +955,17 @@ NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_color_ranges(nkcanvas_reso
  * natural layout. Glyphs share the row's existing atlas and color ranges.
  * Updating text/layout clears the projection. Invalid input leaves it intact.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_grid_positions(nkcanvas_resource layout,
-    const uint8_t *positions NKCANVAS_IN_ARRAY(position_bytes), uint32_t position_bytes);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_grid_positions(
+    nkcanvas_resource layout, const uint8_t *positions NKCANVAS_IN_ARRAY(position_bytes),
+    uint32_t position_bytes);
 
 /** Sets the color used when this retained text layout is drawn. */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_color(nkcanvas_resource layout, nkcanvas_color color);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_color(nkcanvas_resource layout,
+                                                            nkcanvas_color color);
 
 /** Returns the layout bounds in `out_metrics`. */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_measure(nkcanvas_resource layout,
-                                              nkcanvas_text_metrics *out_metrics NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_measure(
+    nkcanvas_resource layout, nkcanvas_text_metrics *out_metrics NKCANVAS_OUT);
 
 /**
  * Converts a logical-space point into the nearest text caret position.
@@ -964,12 +974,12 @@ NKCANVAS_API nkcanvas_result nkcanvas_text_layout_measure(nkcanvas_resource layo
  * Coordinates are relative to the text layout's origin; pass the returned
  * position to nkcanvas_text_layout_caret() when its visual geometry is needed.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_hit_test(nkcanvas_resource layout, float x, float y,
-                                               nkcanvas_text_position *out_position NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_hit_test(
+    nkcanvas_resource layout, float x, float y, nkcanvas_text_position *out_position NKCANVAS_OUT);
 /** Converts a shaped text position to its affinity-aware code-point insertion offset. */
 NKCANVAS_API nkcanvas_result nkcanvas_text_layout_position_offset(nkcanvas_resource layout,
-                                                      nkcanvas_text_position position,
-                                                      int32_t *out_offset NKCANVAS_OUT);
+                                                                  nkcanvas_text_position position,
+                                                                  int32_t *out_offset NKCANVAS_OUT);
 
 /**
  * Returns visual caret geometry for a text position.
@@ -978,8 +988,9 @@ NKCANVAS_API nkcanvas_result nkcanvas_text_layout_position_offset(nkcanvas_resou
  * nkcanvas_text_layout_hit_test(). On NKCANVAS_OK, writes the caret geometry to
  * `out_caret`.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_caret(nkcanvas_resource layout, nkcanvas_text_position position,
-                                            nkcanvas_text_caret *out_caret NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result
+nkcanvas_text_layout_caret(nkcanvas_resource layout, nkcanvas_text_position position,
+                           nkcanvas_text_caret *out_caret NKCANVAS_OUT);
 
 /**
  * Returns the visual rectangles covered by a code-point selection.
@@ -1001,51 +1012,55 @@ NKCANVAS_API nkcanvas_result nkcanvas_text_layout_get_line_rects(
     uint8_t *out_buffer NKCANVAS_OUT_BUFFER(inout_bytes), uint32_t *inout_bytes NKCANVAS_INOUT);
 
 /** Returns the next grapheme boundary at or after `offset`. */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_next_grapheme(nkcanvas_resource layout, int32_t offset,
-                                                    int32_t *out_offset NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_next_grapheme(nkcanvas_resource layout,
+                                                                int32_t offset,
+                                                                int32_t *out_offset NKCANVAS_OUT);
 
 /** Returns the previous grapheme boundary at or before `offset`. */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_previous_grapheme(nkcanvas_resource layout, int32_t offset,
-                                                        int32_t *out_offset NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_previous_grapheme(
+    nkcanvas_resource layout, int32_t offset, int32_t *out_offset NKCANVAS_OUT);
 
 /** Returns the nearest grapheme boundary to `offset`. */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_align_grapheme(nkcanvas_resource layout, int32_t offset,
-                                                     int32_t *out_offset NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_align_grapheme(nkcanvas_resource layout,
+                                                                 int32_t offset,
+                                                                 int32_t *out_offset NKCANVAS_OUT);
 
 /** Opts into identifier, whitespace and punctuation runs for code editing.
  * Defaults to natural-language word boundaries. Does not change shaping.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_code_word_boundaries(nkcanvas_resource layout, uint8_t enabled);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_code_word_boundaries(nkcanvas_resource layout,
+                                                                           uint8_t enabled);
 
 /** Returns the word range containing the code-point `offset` under the selected policy. */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_word_range_at(nkcanvas_resource layout, int32_t offset,
-                                                    int32_t *out_start NKCANVAS_OUT,
-                                                    int32_t *out_end NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_word_range_at(nkcanvas_resource layout,
+                                                                int32_t offset,
+                                                                int32_t *out_start NKCANVAS_OUT,
+                                                                int32_t *out_end NKCANVAS_OUT);
 
 /** Returns the visual line range containing the code-point `offset`. */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_line_range_at(nkcanvas_resource layout, int32_t offset,
-                                                    int32_t *out_start NKCANVAS_OUT,
-                                                    int32_t *out_end NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_line_range_at(nkcanvas_resource layout,
+                                                                int32_t offset,
+                                                                int32_t *out_start NKCANVAS_OUT,
+                                                                int32_t *out_end NKCANVAS_OUT);
 
 /**
  * Moves to a word boundary. `direction` must be -1 or +1. The behavior selects
  * standard Control-arrow or macOS Option-arrow word movement.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_move_word(nkcanvas_resource layout, int32_t offset,
-                                                int32_t direction,
-                                                nkcanvas_text_navigation_behavior behavior,
-                                                int32_t *out_offset NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_move_word(
+    nkcanvas_resource layout, int32_t offset, int32_t direction,
+    nkcanvas_text_navigation_behavior behavior, int32_t *out_offset NKCANVAS_OUT);
 
 /** Moves to a paragraph boundary using Control-arrow or macOS Option-arrow conventions. */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_move_paragraph(nkcanvas_resource layout, int32_t offset,
-                                                     int32_t direction,
-                                                     nkcanvas_text_navigation_behavior behavior,
-                                                     int32_t *out_offset NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_move_paragraph(
+    nkcanvas_resource layout, int32_t offset, int32_t direction,
+    nkcanvas_text_navigation_behavior behavior, int32_t *out_offset NKCANVAS_OUT);
 
 /** Returns a half-open insertion-offset range for the word under a hit-tested position. */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_word_range(nkcanvas_resource layout, nkcanvas_text_position position,
-                                                 int32_t *out_start NKCANVAS_OUT,
-                                                 int32_t *out_end NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_word_range(nkcanvas_resource layout,
+                                                             nkcanvas_text_position position,
+                                                             int32_t *out_start NKCANVAS_OUT,
+                                                             int32_t *out_end NKCANVAS_OUT);
 
 /* ------------------------------------------------------------------------- */
 /* Path, paint, and image APIs                                                */
@@ -1058,11 +1073,13 @@ NKCANVAS_API nkcanvas_result nkcanvas_text_layout_word_range(nkcanvas_resource l
  * used by each operation must be finite. On NKCANVAS_OK, writes the path resource
  * to `out_path`.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_path_create(const nkcanvas_path_element *elements NKCANVAS_IN_ARRAY(count),
-                                      uint32_t count, nkcanvas_resource *out_path NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result
+nkcanvas_path_create(const nkcanvas_path_element *elements NKCANVAS_IN_ARRAY(count), uint32_t count,
+                     nkcanvas_resource *out_path NKCANVAS_OUT);
 
 /** Creates a solid paint from four finite RGBA components. */
-NKCANVAS_API nkcanvas_result nkcanvas_paint_create_solid(nkcanvas_color color, nkcanvas_resource *out_paint NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_paint_create_solid(nkcanvas_color color,
+                                                         nkcanvas_resource *out_paint NKCANVAS_OUT);
 
 /**
  * Creates an immutable linear gradient paint.
@@ -1074,10 +1091,10 @@ NKCANVAS_API nkcanvas_result nkcanvas_paint_create_solid(nkcanvas_color color, n
  * component must be finite and in the inclusive range 0..1. The colors and
  * stop array are copied on success.
  */
-NKCANVAS_API nkcanvas_result
-nkcanvas_paint_create_linear_gradient(float start_x, float start_y, float end_x, float end_y,
-                                  const nkcanvas_gradient_stop *stops NKCANVAS_IN_ARRAY(stop_count),
-                                  uint32_t stop_count, nkcanvas_resource *out_paint NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_paint_create_linear_gradient(
+    float start_x, float start_y, float end_x, float end_y,
+    const nkcanvas_gradient_stop *stops NKCANVAS_IN_ARRAY(stop_count), uint32_t stop_count,
+    nkcanvas_resource *out_paint NKCANVAS_OUT);
 
 /**
  * Creates an image by copying a tightly packed pixel array.
@@ -1086,26 +1103,27 @@ nkcanvas_paint_create_linear_gradient(float start_x, float start_y, float end_x,
  * NKCANVAS_IMAGE_RGBA8, it must equal width*height*4. Width and height must be
  * positive, and on NKCANVAS_OK the image resource is written to `out_image`.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_image_create(uint32_t width, uint32_t height, nkcanvas_image_format format,
-                                       const uint8_t *pixels NKCANVAS_IN_ARRAY(pixel_bytes),
-                                       uint32_t pixel_bytes, nkcanvas_resource *out_image NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result
+nkcanvas_image_create(uint32_t width, uint32_t height, nkcanvas_image_format format,
+                      const uint8_t *pixels NKCANVAS_IN_ARRAY(pixel_bytes), uint32_t pixel_bytes,
+                      nkcanvas_resource *out_image NKCANVAS_OUT);
 
 /** Creates an image with an explicit scaling filter. */
-NKCANVAS_API nkcanvas_result nkcanvas_image_create_filtered(uint32_t width, uint32_t height,
-                                                nkcanvas_image_format format,
-                                                const uint8_t *pixels NKCANVAS_IN_ARRAY(pixel_bytes),
-                                                uint32_t pixel_bytes, nkcanvas_image_filter filter,
-                                                nkcanvas_resource *out_image NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_image_create_filtered(
+    uint32_t width, uint32_t height, nkcanvas_image_format format,
+    const uint8_t *pixels NKCANVAS_IN_ARRAY(pixel_bytes), uint32_t pixel_bytes,
+    nkcanvas_image_filter filter, nkcanvas_resource *out_image NKCANVAS_OUT);
 
 /** Decodes a PNG, JPEG, BMP, TGA, GIF, PSD, HDR, PIC, or PNM file as RGBA8. */
-NKCANVAS_API nkcanvas_result nkcanvas_image_load_file(const char *path NKCANVAS_UTF8, nkcanvas_image_filter filter,
-                                          uint32_t *out_width NKCANVAS_OUT,
-                                          uint32_t *out_height NKCANVAS_OUT,
-                                          nkcanvas_resource *out_image NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_image_load_file(const char *path NKCANVAS_UTF8,
+                                                      nkcanvas_image_filter filter,
+                                                      uint32_t *out_width NKCANVAS_OUT,
+                                                      uint32_t *out_height NKCANVAS_OUT,
+                                                      nkcanvas_resource *out_image NKCANVAS_OUT);
 
 /** Imports a sampled NativeKit graphics image as a compositable Canvas surface. */
-NKCANVAS_API nkcanvas_result nkcanvas_graphics_surface_create(nk_graphics_image image,
-                                                  nkcanvas_resource *out_surface NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_graphics_surface_create(
+    nk_graphics_image image, nkcanvas_resource *out_surface NKCANVAS_OUT);
 
 /**
  * Creates a Canvas surface that draws a coloured, indexed triangle mesh with a depth test.
@@ -1113,24 +1131,20 @@ NKCANVAS_API nkcanvas_result nkcanvas_graphics_surface_create(nk_graphics_image 
  * and `indices` three vertex indices for each triangle. The arrays are copied. The camera starts
  * at the origin looking down -z; move it with nkcanvas_mesh_surface_set_view.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_mesh_surface_create(const float *positions NKCANVAS_IN_ARRAY(position_count),
-                                              uint32_t position_count,
-                                              const uint32_t *colors NKCANVAS_IN_ARRAY(color_count),
-                                              uint32_t color_count,
-                                              const uint32_t *indices NKCANVAS_IN_ARRAY(index_count),
-                                              uint32_t index_count,
-                                              nkcanvas_resource *out_surface NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_mesh_surface_create(
+    const float *positions NKCANVAS_IN_ARRAY(position_count), uint32_t position_count,
+    const uint32_t *colors NKCANVAS_IN_ARRAY(color_count), uint32_t color_count,
+    const uint32_t *indices NKCANVAS_IN_ARRAY(index_count), uint32_t index_count,
+    nkcanvas_resource *out_surface NKCANVAS_OUT);
 
 /**
  * Sets a mesh surface's camera: `model_view` is a column-major 4x4 matrix (16 values), and the
  * projection is a perspective one with this vertical field of view, in radians, fitted to the
  * aspect of the size the surface is drawn at. A change redraws the surface.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_mesh_surface_set_view(nkcanvas_resource surface,
-                                                const float *model_view NKCANVAS_IN_ARRAY(model_view_count),
-                                                uint32_t model_view_count,
-                                                float vertical_field_of_view, float near_plane,
-                                                float far_plane);
+NKCANVAS_API nkcanvas_result nkcanvas_mesh_surface_set_view(
+    nkcanvas_resource surface, const float *model_view NKCANVAS_IN_ARRAY(model_view_count),
+    uint32_t model_view_count, float vertical_field_of_view, float near_plane, float far_plane);
 
 /* ------------------------------------------------------------------------- */
 /* Renderer APIs                                                             */
@@ -1140,7 +1154,8 @@ NKCANVAS_API nkcanvas_result nkcanvas_mesh_surface_set_view(nkcanvas_resource su
 NKCANVAS_API nkcanvas_result nkcanvas_renderer_create(nkcanvas_renderer *out_renderer NKCANVAS_OUT);
 
 /** Initializes the renderer for a surface without beginning a frame. */
-NKCANVAS_API nkcanvas_result nkcanvas_renderer_prepare(nkcanvas_renderer renderer, nk_surface surface);
+NKCANVAS_API nkcanvas_result nkcanvas_renderer_prepare(nkcanvas_renderer renderer,
+                                                       nk_surface surface);
 
 /** Borrows the prepared renderer's opaque NativeKit GPU handle value. */
 NKCANVAS_API nkcanvas_result nkcanvas_renderer_get_gpu_renderer(
@@ -1161,20 +1176,23 @@ NKCANVAS_API nkcanvas_result nkcanvas_renderer_register_custom_effect(
 /** Destroys a renderer and releases its backend caches. */
 NKCANVAS_API nkcanvas_result nkcanvas_renderer_destroy(nkcanvas_renderer renderer);
 
-/** Measures the GPU time of the renderer's frames while enabled (nkgpu_set_frame_timing). Off by default. */
-NKCANVAS_API nkcanvas_result nkcanvas_renderer_set_gpu_frame_timing(nkcanvas_renderer renderer, uint8_t enabled);
+/** Measures the GPU time of the renderer's frames while enabled (nkgpu_set_frame_timing). Off by
+ * default. */
+NKCANVAS_API nkcanvas_result nkcanvas_renderer_set_gpu_frame_timing(nkcanvas_renderer renderer,
+                                                                    uint8_t enabled);
 
-/** Writes the GPU time of the newest measured frame and the number of frames measured by the current backend
- * renderer, both 0 before the first result. A result arrives a few frames after its frame. A recreated backend
- * renderer counts from 0 again, so a change in the count, not only a rise, means a new result.
+/** Writes the GPU time of the newest measured frame and the number of frames measured by the
+ * current backend renderer, both 0 before the first result. A result arrives a few frames after its
+ * frame. A recreated backend renderer counts from 0 again, so a change in the count, not only a
+ * rise, means a new result.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_renderer_get_gpu_frame_time(nkcanvas_renderer renderer,
-                                                      uint64_t *out_nanoseconds NKCANVAS_OUT,
-                                                      uint64_t *out_timed_frames NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_renderer_get_gpu_frame_time(
+    nkcanvas_renderer renderer, uint64_t *out_nanoseconds NKCANVAS_OUT,
+    uint64_t *out_timed_frames NKCANVAS_OUT);
 
 /** Returns grouped counters and live gauges for a renderer without stalling the render thread. */
-NKCANVAS_API nkcanvas_result nkcanvas_renderer_get_stats(nkcanvas_renderer renderer,
-                                             nkcanvas_renderer_stats *out_stats NKCANVAS_OUT);
+NKCANVAS_API nkcanvas_result nkcanvas_renderer_get_stats(
+    nkcanvas_renderer renderer, nkcanvas_renderer_stats *out_stats NKCANVAS_OUT);
 
 /**
  * Renders a display list using the surface's current framebuffer size.
@@ -1185,8 +1203,9 @@ NKCANVAS_API nkcanvas_result nkcanvas_renderer_get_stats(nkcanvas_renderer rende
  * nk_surface_present() after NKCANVAS_OK. Request subsequent frames with
  * nk_surface_request_frame() when state, input, or animation changes.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_renderer_render(nkcanvas_renderer renderer, nkcanvas_display_list list,
-                                          nk_surface surface);
+NKCANVAS_API nkcanvas_result nkcanvas_renderer_render(nkcanvas_renderer renderer,
+                                                      nkcanvas_display_list list,
+                                                      nk_surface surface);
 
 /**
  * Renders a display list with explicit logical and framebuffer dimensions.
@@ -1198,9 +1217,10 @@ NKCANVAS_API nkcanvas_result nkcanvas_renderer_render(nkcanvas_renderer renderer
  * nk_surface_present() after NKCANVAS_OK, then request later frames with
  * nk_surface_request_frame() when canvas state changes.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_renderer_render_frame(nkcanvas_renderer renderer, nkcanvas_display_list list,
-                                                nk_surface surface,
-                                                const nkcanvas_frame_info *frame_info);
+NKCANVAS_API nkcanvas_result nkcanvas_renderer_render_frame(nkcanvas_renderer renderer,
+                                                            nkcanvas_display_list list,
+                                                            nk_surface surface,
+                                                            const nkcanvas_frame_info *frame_info);
 
 /** Seals the display list as a step for this acquired frame on the platform executor. */
 NKCANVAS_API nkcanvas_result nkcanvas_frame_step_display_list(

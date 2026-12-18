@@ -28,10 +28,10 @@ constexpr uint16_t kFirstTransientRenderTargetSlot = 0x7000u;
 /** Compositor-owned layer targets use this range and above. */
 constexpr uint16_t kFirstCompositorRenderTargetSlot = 0x8000u;
 /** Rasterized custom content uses the reserved range immediately below compositor targets. */
-constexpr uint16_t kLastRasterContentRenderTargetSlot =
-    kFirstCompositorRenderTargetSlot - 1;
+constexpr uint16_t kLastRasterContentRenderTargetSlot = kFirstCompositorRenderTargetSlot - 1;
 
-NKCANVAS_INTERNAL_API ResourceId make_resource_id(ResourceKind kind, uint16_t generation, uint16_t slot);
+NKCANVAS_INTERNAL_API ResourceId make_resource_id(ResourceKind kind, uint16_t generation,
+                                                  uint16_t slot);
 NKCANVAS_INTERNAL_API bool is_resource_id(ResourceId id, ResourceKind kind);
 
 enum class CommandOpcode : uint16_t {
@@ -160,8 +160,8 @@ struct RectBorderDescriptor {
     std::array<float, 4> color{};
 };
 
-bool valid_rect_border(float x, float y, float width, float height,
-                       float border_width, const float color[4]);
+bool valid_rect_border(float x, float y, float width, float height, float border_width,
+                       const float color[4]);
 
 struct CommandHeader {
     CommandOpcode opcode{};

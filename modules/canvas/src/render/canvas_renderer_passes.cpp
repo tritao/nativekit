@@ -28,7 +28,8 @@ bool is_transient_target(ResourceId target) {
 
 constexpr size_t kMaxPooledTransientTargets = 4;
 
-void recycle_transient_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target target) {
+void recycle_transient_target(CanvasRendererImpl::State &state,
+                              CanvasRendererImpl::State::Target target) {
     if (!target.color.id)
         return;
     if (pooled_transient_target_count(state) >= kMaxPooledTransientTargets) {
@@ -41,11 +42,11 @@ void recycle_transient_target(CanvasRendererImpl::State &state, CanvasRendererIm
     state.transient_target_pool[key].push_back(std::move(target));
 }
 
-bool create_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target &target, int width,
-                   int height);
+bool create_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target &target,
+                   int width, int height);
 
-bool acquire_transient_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target &target,
-                              int width, int height) {
+bool acquire_transient_target(CanvasRendererImpl::State &state,
+                              CanvasRendererImpl::State::Target &target, int width, int height) {
     const CanvasRendererImpl::State::TargetPoolKey key{width, height};
     auto found = state.transient_target_pool.find(key);
     if (found != state.transient_target_pool.end() && !found->second.empty()) {
@@ -60,8 +61,8 @@ bool acquire_transient_target(CanvasRendererImpl::State &state, CanvasRendererIm
     return create_target(state, target, width, height);
 }
 
-bool create_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target &target, int width,
-                   int height) {
+bool create_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::Target &target,
+                   int width, int height) {
     nkgpu_image_desc color_desc{};
     color_desc.struct_size = sizeof(color_desc);
     color_desc.width = static_cast<uint32_t>(width);
@@ -70,7 +71,8 @@ bool create_target(CanvasRendererImpl::State &state, CanvasRendererImpl::State::
     // must use that same format; explicit backends use BGRA window targets.
     const auto backend = nkgpu_query_backend(state.renderer);
     color_desc.format = backend == NKGPU_BACKEND_D3D11 || backend == NKGPU_BACKEND_METAL
-                            ? NKGPU_IMAGEFORMAT_BGRA8 : NKGPU_IMAGEFORMAT_RGBA8;
+                            ? NKGPU_IMAGEFORMAT_BGRA8
+                            : NKGPU_IMAGEFORMAT_RGBA8;
     color_desc.usage = NKGPU_IMAGE_SAMPLED | NKGPU_IMAGE_RENDER_TARGET;
     if (!gpu_result(state, nkgpu_image_create_desc(state.renderer, &color_desc, &target.color)))
         return false;
@@ -220,7 +222,8 @@ bool make_raster_cache_room(CanvasRendererImpl::State &state, int width, int hei
     return true;
 }
 
-bool acquire_depth_scratch(CanvasRendererImpl::State &state, int width, int height, nkgpu_image &image) {
+bool acquire_depth_scratch(CanvasRendererImpl::State &state, int width, int height,
+                           nkgpu_image &image) {
     auto &scratch = state.depth_scratch[{width, height}];
     if (!scratch.image.id) {
         nkgpu_image_desc desc{};
@@ -247,10 +250,11 @@ bool begin_target_pass(CanvasRendererImpl::State &state, CanvasRendererImpl::Sta
     if (!acquire_depth_scratch(state, target.width, target.height, depth))
         return false;
     /*
-     * On GL a new pass's color is cleared by drawing, not by the pass's clear action. Mesa's Intel driver turns that
-     * action into a fast clear of the image's compression blocks, and when the image is cleared while the frame before,
-     * which drew and sampled it, is still on the GPU, some 8x4-pixel blocks miss the clear and keep that frame's pixels,
-     * which this pass then draws over again. A draw is ordinary rendering, which the driver orders.
+     * On GL a new pass's color is cleared by drawing, not by the pass's clear action. Mesa's Intel
+     * driver turns that action into a fast clear of the image's compression blocks, and when the
+     * image is cleared while the frame before, which drew and sampled it, is still on the GPU, some
+     * 8x4-pixel blocks miss the clear and keep that frame's pixels, which this pass then draws over
+     * again. A draw is ordinary rendering, which the driver orders.
      */
     const auto backend = nkgpu_query_backend(state.renderer);
     const bool clear_by_draw =
@@ -264,8 +268,9 @@ bool begin_target_pass(CanvasRendererImpl::State &state, CanvasRendererImpl::Sta
     render_pass.colors[0].action.store_action = NKGPU_STOREACTION_STORE;
     render_pass.colors[0].action.clear_color = {0.0f, 0.0f, 0.0f, 0.0f};
     /*
-     * Even a resumed pass starts from cleared depth and stencil: path fills return the stencil to zero as they cover, and
-     * surface meshes are depth-tested only within their producer's own pass.
+     * Even a resumed pass starts from cleared depth and stencil: path fills return the stencil to
+     * zero as they cover, and surface meshes are depth-tested only within their producer's own
+     * pass.
      */
     render_pass.depth_stencil = depth;
     render_pass.depth_stencil_action.load_action = NKGPU_LOADACTION_CLEAR;
@@ -289,11 +294,14 @@ bool begin_target_pass(CanvasRendererImpl::State &state, CanvasRendererImpl::Sta
     state.emit_state.reset();
     ++state.stats.passes;
     if (clear_by_draw) {
-        const auto width = static_cast<float>(target.width), height = static_cast<float>(target.height);
-        const std::array<SolidVertex, 4> corners{{{0, 0}, {width, 0}, {width, height}, {0, height}}};
+        const auto width = static_cast<float>(target.width),
+                   height = static_cast<float>(target.height);
+        const std::array<SolidVertex, 4> corners{
+            {{0, 0}, {width, 0}, {width, height}, {0, height}}};
         const std::array<float, 4> transparent{0, 0, 0, 0};
         if (!emit_scissor(state, 0, 0, 0, target.width, target.height) ||
-            !draw_mesh(state, state.clear_pipeline, corners, kQuadIndices, transparent.data(), sizeof(transparent)))
+            !draw_mesh(state, state.clear_pipeline, corners, kQuadIndices, transparent.data(),
+                       sizeof(transparent)))
             return false;
     }
     return true;
@@ -323,8 +331,9 @@ uint64_t pooled_transient_target_bytes(const CanvasRendererImpl::State &state) {
 }
 
 /*
- * A producer's target is kept under its resource's ID, which a destroyed resource never returns to. Once the owner the
- * surface was marked with is gone, nothing can draw the target again: release it with its surface state.
+ * A producer's target is kept under its resource's ID, which a destroyed resource never returns to.
+ * Once the owner the surface was marked with is gone, nothing can draw the target again: release it
+ * with its surface state.
  */
 void trim_surfaces(CanvasRendererImpl::State &state) {
     for (auto it = state.surfaces.begin(); it != state.surfaces.end();) {
@@ -406,7 +415,8 @@ CanvasRendererImpl::State::Target *resolve_target(CanvasRendererImpl::State &sta
     return found == state.targets.end() ? nullptr : &found->second;
 }
 
-/* An extent that stopped being drawn releases its depth image; one drawn now and then keeps it for a while. */
+/* An extent that stopped being drawn releases its depth image; one drawn now and then keeps it for
+ * a while. */
 void trim_depth_scratch(CanvasRendererImpl::State &state) {
     constexpr uint64_t idle_frames = 120;
     for (auto it = state.depth_scratch.begin(); it != state.depth_scratch.end();) {
@@ -472,7 +482,7 @@ bool CanvasRendererImpl::beginWindowPass(int width, int height, bool clear) {
 }
 
 bool CanvasRendererImpl::beginTargetPass(ResourceId target_id, int width, int height,
-                                     bool load_existing) {
+                                         bool load_existing) {
     if (!valid() || !state_->in_frame || state_->in_pass ||
         !is_resource_id(target_id, ResourceKind::RenderTarget) || width <= 0 || height <= 0)
         return fail(*state_, "invalid UI render-target pass");
@@ -506,7 +516,7 @@ bool CanvasRendererImpl::beginTargetPass(ResourceId target_id, int width, int he
 }
 
 bool CanvasRendererImpl::beginEffectPass(ResourceId target_id, uint64_t cache_key, int width,
-                                     int height, bool &cache_hit) {
+                                         int height, bool &cache_hit) {
     cache_hit = false;
     if (!valid() || !state_->in_frame || state_->in_pass ||
         !is_resource_id(target_id, ResourceKind::RenderTarget) || width <= 0 || height <= 0)
@@ -556,7 +566,7 @@ bool CanvasRendererImpl::beginEffectPass(ResourceId target_id, uint64_t cache_ke
 }
 
 bool CanvasRendererImpl::beginRasterPass(ResourceId target_id, uint64_t cache_key, int width,
-                                     int height, bool &cache_hit) {
+                                         int height, bool &cache_hit) {
     cache_hit = false;
     if (!valid() || !state_->in_frame || state_->in_pass ||
         !is_resource_id(target_id, ResourceKind::RenderTarget) || width <= 0 || height <= 0)
@@ -607,7 +617,7 @@ bool CanvasRendererImpl::beginRasterPass(ResourceId target_id, uint64_t cache_ke
 }
 
 bool CanvasRendererImpl::beginSurfacePass(ResourceId target, const SurfaceDescriptor &description,
-                                      bool load_existing) {
+                                          bool load_existing) {
     /*
      * A live producer renders through callbacks and cannot be recorded, so the
      * executor keeps frames that use one on the inline path.
@@ -633,7 +643,7 @@ bool CanvasRendererImpl::surfaceHasContent(ResourceId target) const {
 }
 
 bool CanvasRendererImpl::surfaceIsCurrent(ResourceId target, uint32_t generation,
-                                      const SurfaceDescriptor &description) const {
+                                          const SurfaceDescriptor &description) const {
     const auto found = state_->surfaces.find(target.value);
     if (found == state_->surfaces.end())
         return false;
@@ -645,12 +655,18 @@ bool CanvasRendererImpl::surfaceIsCurrent(ResourceId target, uint32_t generation
 }
 
 void CanvasRendererImpl::markSurfaceCurrent(ResourceId target, uint32_t generation,
-                                        const SurfaceDescriptor &description,
-                                        std::weak_ptr<const void> owner) {
+                                            const SurfaceDescriptor &description,
+                                            std::weak_ptr<const void> owner) {
     const bool owned = !owner.expired();
-    state_->surfaces[target.value] = {
-        generation,        description.width,  description.height,     description.format,
-        description.alpha, description.filter, description.color_space, std::move(owner), owned};
+    state_->surfaces[target.value] = {generation,
+                                      description.width,
+                                      description.height,
+                                      description.format,
+                                      description.alpha,
+                                      description.filter,
+                                      description.color_space,
+                                      std::move(owner),
+                                      owned};
 }
 
 bool CanvasRendererImpl::endPass() {
@@ -679,14 +695,18 @@ bool CanvasRendererImpl::endPass() {
             state_->stats.uniform_changes += counts.uniforms;
             state_->stats.submitted_command_bytes += state_->record_commands.size();
             submission_cost.mark(0);
-            const bool submitted = gpu_result(*state_, nkgpu_submit_commands(state_->renderer,
-                state_->record_commands.data(), static_cast<uint32_t>(state_->record_commands.size())));
+            const bool submitted = gpu_result(
+                *state_,
+                nkgpu_submit_commands(state_->renderer, state_->record_commands.data(),
+                                      static_cast<uint32_t>(state_->record_commands.size())));
             submission_cost.mark(1);
             submission_cost.success = submitted;
             state_->record_commands.clear();
-            if (!submitted) return false;
+            if (!submitted)
+                return false;
         }
-        if (!gpu_result(*state_, nkgpu_end_pass(state_->renderer))) return false;
+        if (!gpu_result(*state_, nkgpu_end_pass(state_->renderer)))
+            return false;
     }
     state_->in_pass = false;
     return true;

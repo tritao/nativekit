@@ -88,12 +88,13 @@ struct PreparedImageRef {
     const PreparedTexture *image = nullptr;
 };
 
-/** Reuses binding storage; reset expires values immediately and prunes unused slots one frame later. */
+/** Reuses binding storage; reset expires values immediately and prunes unused slots one frame
+ * later. */
 /*
- * A frame's bindings by resource id. A frame binds mostly transient ids whose slots (the id's low 16 bits) count up
- * from one, so a row is kept per slot and found by it, checked against the full id; an id whose slot another id holds
- * this frame goes to a map beside it. Rows of earlier frames are stale by their frame stamp, so a reset touches only
- * that map.
+ * A frame's bindings by resource id. A frame binds mostly transient ids whose slots (the id's low
+ * 16 bits) count up from one, so a row is kept per slot and found by it, checked against the full
+ * id; an id whose slot another id holds this frame goes to a map beside it. Rows of earlier frames
+ * are stale by their frame stamp, so a reset touches only that map.
  */
 template <class Value> class FrameBindings {
   public:
@@ -119,7 +120,8 @@ template <class Value> class FrameBindings {
         if (overflow_.empty())
             return nullptr;
         const auto found = overflow_.find(id);
-        return found == overflow_.end() || found->second.frame != frame_ ? nullptr : &found->second.value;
+        return found == overflow_.end() || found->second.frame != frame_ ? nullptr
+                                                                         : &found->second.value;
     }
     void reset() {
         overflow_.clear();
@@ -128,8 +130,13 @@ template <class Value> class FrameBindings {
             frame_ = 1;
         }
     }
+
   private:
-    struct Row { Value value{}; uint32_t id = 0; uint64_t frame = 0; };
+    struct Row {
+        Value value{};
+        uint32_t id = 0;
+        uint64_t frame = 0;
+    };
     uint64_t frame_ = 1;
     std::vector<Row> rows_;
     std::unordered_map<uint32_t, Row> overflow_;
@@ -153,7 +160,8 @@ class NKCANVAS_INTERNAL_API FrameResources {
     // Its generation must describe the complete bound paint; zero uses id itself.
     bool bind_text(ResourceId id, const PreparedGlyphs &glyphs, uint64_t content_generation = 0,
                    ResourceId source_identity = {});
-    // `owner` lives as long as the surface's resource: the renderer keeps the surface's target until it expires.
+    // `owner` lives as long as the surface's resource: the renderer keeps the surface's target
+    // until it expires.
     bool bind_surface(ResourceId id, const SurfaceProducer &producer, uint64_t content_generation,
                       std::weak_ptr<const void> owner);
     bool bind_graphics_image(ResourceId id, nk_graphics_image image,
@@ -200,14 +208,16 @@ class NKCANVAS_INTERNAL_API OwnedFrameResources final : public FrameResources {
     bool bind_graphics_image(ResourceId id, nk_graphics_image image,
                              uint64_t content_generation = 0);
 
-    bool bind_surface_snapshot(ResourceId id, const SurfaceProducer &producer, std::weak_ptr<const void> owner);
+    bool bind_surface_snapshot(ResourceId id, const SurfaceProducer &producer,
+                               std::weak_ptr<const void> owner);
 
     /* Borrowed bindings and live producers cannot belong to an owned set. */
     bool bind_path(ResourceId, const PreparedPathData &, uint32_t, uint64_t) = delete;
     bool bind_path(ResourceId, const PreparedPath &, uint32_t, uint64_t) = delete;
     bool bind_image(ResourceId, const PreparedTexture &, uint64_t) = delete;
     bool bind_text(ResourceId, const PreparedGlyphs &, uint64_t, ResourceId = {}) = delete;
-    bool bind_surface(ResourceId, const SurfaceProducer &, uint64_t, std::weak_ptr<const void>) = delete;
+    bool bind_surface(ResourceId, const SurfaceProducer &, uint64_t,
+                      std::weak_ptr<const void>) = delete;
 
     void reset();
 

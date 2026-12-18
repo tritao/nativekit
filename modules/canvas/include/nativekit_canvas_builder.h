@@ -55,7 +55,8 @@ static inline void nkcanvas_builder_destroy(nkcanvas_builder *builder) {
     builder->out_of_memory = 0;
 }
 
-static inline int nkcanvas_builder__append(nkcanvas_builder *builder, const void *bytes, size_t count) {
+static inline int nkcanvas_builder__append(nkcanvas_builder *builder, const void *bytes,
+                                           size_t count) {
     if (!builder || builder->out_of_memory)
         return 0;
     if (count == 0)
@@ -96,7 +97,8 @@ static inline nkcanvas_command_header nkcanvas_builder__header(nkcanvas_command_
     return header;
 }
 
-/** Submits the recorded commands to `list`, or returns NKCANVAS_ERROR_OUT_OF_MEMORY if allocation failed. */
+/** Submits the recorded commands to `list`, or returns NKCANVAS_ERROR_OUT_OF_MEMORY if allocation
+ * failed. */
 static inline nkcanvas_result nkcanvas_builder_submit(const nkcanvas_builder *builder,
                                                       nkcanvas_display_list list) {
     if (!builder)
@@ -123,8 +125,8 @@ static inline int nkcanvas_builder_pop_state(nkcanvas_builder *builder) {
 }
 
 /** Replaces the current 2D affine transform [a, b, c, d, tx, ty]. */
-static inline int nkcanvas_builder_set_transform(nkcanvas_builder *builder, float a, float b, float c,
-                                                 float d, float tx, float ty) {
+static inline int nkcanvas_builder_set_transform(nkcanvas_builder *builder, float a, float b,
+                                                 float c, float d, float tx, float ty) {
     nkcanvas_transform_command cmd;
     cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_SET_TRANSFORM, NKCANVAS_COMMAND_VERSION,
                                           (uint32_t)sizeof(cmd));
@@ -149,8 +151,8 @@ static inline int nkcanvas_builder_set_paint(nkcanvas_builder *builder, nkcanvas
 /** Sets the global alpha multiplier in the range 0..1. */
 static inline int nkcanvas_builder_set_global_alpha(nkcanvas_builder *builder, float alpha) {
     nkcanvas_scalar_command cmd;
-    cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_SET_GLOBAL_ALPHA, NKCANVAS_COMMAND_VERSION,
-                                          (uint32_t)sizeof(cmd));
+    cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_SET_GLOBAL_ALPHA,
+                                          NKCANVAS_COMMAND_VERSION, (uint32_t)sizeof(cmd));
     cmd.value = alpha;
     return nkcanvas_builder__append(builder, &cmd, sizeof(cmd));
 }
@@ -166,8 +168,8 @@ static inline int nkcanvas_builder_set_composite_mode(nkcanvas_builder *builder,
 }
 
 /** Intersects the current clip with a logical-space rectangle. */
-static inline int nkcanvas_builder_clip_rect(nkcanvas_builder *builder, float x, float y, float width,
-                                             float height) {
+static inline int nkcanvas_builder_clip_rect(nkcanvas_builder *builder, float x, float y,
+                                             float width, float height) {
     nkcanvas_rect_command cmd;
     cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_CLIP_RECT, NKCANVAS_COMMAND_VERSION,
                                           (uint32_t)sizeof(cmd));
@@ -190,7 +192,8 @@ static inline int nkcanvas_builder_draw_path(nkcanvas_builder *builder, nkcanvas
 /** Strokes a path resource with the current paint and stroke parameters. */
 static inline int nkcanvas_builder_stroke_path(nkcanvas_builder *builder, nkcanvas_resource path,
                                                float width, nkcanvas_path_line_cap line_cap,
-                                               nkcanvas_path_line_join line_join, float miter_limit) {
+                                               nkcanvas_path_line_join line_join,
+                                               float miter_limit) {
     nkcanvas_stroke_path_command cmd;
     cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_STROKE_PATH, NKCANVAS_COMMAND_VERSION,
                                           (uint32_t)sizeof(cmd));
@@ -218,10 +221,11 @@ static inline int nkcanvas_builder_draw_image(nkcanvas_builder *builder, nkcanva
 
 /** Draws a text-layout resource at a logical-space origin. */
 static inline int nkcanvas_builder_draw_text_layout(nkcanvas_builder *builder,
-                                                    nkcanvas_resource text_layout, float x, float y) {
+                                                    nkcanvas_resource text_layout, float x,
+                                                    float y) {
     nkcanvas_draw_rect_command cmd;
-    cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_DRAW_TEXT_LAYOUT, NKCANVAS_COMMAND_VERSION,
-                                          (uint32_t)sizeof(cmd));
+    cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_DRAW_TEXT_LAYOUT,
+                                          NKCANVAS_COMMAND_VERSION, (uint32_t)sizeof(cmd));
     cmd.resource = text_layout;
     cmd.x = x;
     cmd.y = y;
@@ -251,8 +255,8 @@ static inline int nkcanvas_builder_draw_box_shadow(nkcanvas_builder *builder, fl
                                                    float offset_y, float blur_sigma, float spread,
                                                    const float radii[4], nkcanvas_color color) {
     nkcanvas_draw_box_shadow_command cmd;
-    cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_DRAW_BOX_SHADOW, NKCANVAS_COMMAND_VERSION,
-                                          (uint32_t)sizeof(cmd));
+    cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_DRAW_BOX_SHADOW,
+                                          NKCANVAS_COMMAND_VERSION, (uint32_t)sizeof(cmd));
     cmd.x = x;
     cmd.y = y;
     cmd.width = width;
@@ -275,8 +279,8 @@ static inline int nkcanvas_builder_draw_rect_border(nkcanvas_builder *builder, f
                                                     float width, float height, float border_width,
                                                     nkcanvas_color color) {
     nkcanvas_draw_rect_border_command cmd;
-    cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_DRAW_RECT_BORDER, NKCANVAS_COMMAND_VERSION,
-                                          (uint32_t)sizeof(cmd));
+    cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_DRAW_RECT_BORDER,
+                                          NKCANVAS_COMMAND_VERSION, (uint32_t)sizeof(cmd));
     cmd.x = x;
     cmd.y = y;
     cmd.width = width;
@@ -290,20 +294,18 @@ static inline int nkcanvas_builder_draw_rect_border(nkcanvas_builder *builder, f
 }
 
 /** Begins a version-2 composited layer with optional foreground/backdrop effects and mask. */
-static inline int nkcanvas_builder_begin_layer(nkcanvas_builder *builder, float opacity,
-                                               nkcanvas_composite_mode mode,
-                                               nkcanvas_layer_flags flags, float x, float y,
-                                               float width, float height,
-                                               const nkcanvas_effect_op_command *foreground_ops,
-                                               uint32_t foreground_count,
-                                               const nkcanvas_effect_op_command *backdrop_ops,
-                                               uint32_t backdrop_count,
-                                               const nkcanvas_mask_descriptor *mask) {
+static inline int
+nkcanvas_builder_begin_layer(nkcanvas_builder *builder, float opacity, nkcanvas_composite_mode mode,
+                             nkcanvas_layer_flags flags, float x, float y, float width,
+                             float height, const nkcanvas_effect_op_command *foreground_ops,
+                             uint32_t foreground_count,
+                             const nkcanvas_effect_op_command *backdrop_ops,
+                             uint32_t backdrop_count, const nkcanvas_mask_descriptor *mask) {
     nkcanvas_layer_command cmd;
     memset(&cmd, 0, sizeof(cmd));
     const uint32_t total_size =
-        (uint32_t)(sizeof(cmd) +
-                   (size_t)(foreground_count + backdrop_count) * sizeof(nkcanvas_effect_op_command));
+        (uint32_t)(sizeof(cmd) + (size_t)(foreground_count + backdrop_count) *
+                                     sizeof(nkcanvas_effect_op_command));
     cmd.header = nkcanvas_builder__header(NKCANVAS_COMMAND_BEGIN_LAYER,
                                           NKCANVAS_LAYER_COMMAND_VERSION, total_size);
     cmd.opacity = opacity;

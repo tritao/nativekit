@@ -43,8 +43,8 @@ void hash_runtime_command_geometry(uint64_t &hash, const RenderCommand &command)
     hash_runtime_u32(hash, static_cast<uint32_t>(command.composite));
     hash_runtime_u32(hash, command.has_scissor ? 1u : 0u);
     if (command.has_scissor)
-        for (const float value : {command.scissor_x, command.scissor_y,
-                                  command.scissor_width, command.scissor_height})
+        for (const float value :
+             {command.scissor_x, command.scissor_y, command.scissor_width, command.scissor_height})
             hash_runtime_float(hash, value);
     hash_runtime_u32(hash, command.line_cap);
     hash_runtime_u32(hash, command.line_join);
@@ -143,7 +143,8 @@ uint64_t runtime_pass_hash(const RenderPass &pass, const FrameResources &resourc
             hash_runtime_float(hash, offset[0]);
             hash_runtime_float(hash, offset[1]);
             // A run's command draws what its content generation names.
-            if (!command.prepared) hash_runtime_command_source(hash, resources, target_hashes, command);
+            if (!command.prepared)
+                hash_runtime_command_source(hash, resources, target_hashes, command);
             return true;
         });
     } else if (pass.kind == RenderPassKind::Effect || pass.kind == RenderPassKind::Mask) {
@@ -167,7 +168,8 @@ uint64_t runtime_pass_hash(const RenderPass &pass, const FrameResources &resourc
             hash_runtime_float(hash, offset[0]);
             hash_runtime_float(hash, offset[1]);
             // A run's command draws what its content generation names.
-            if (!command.prepared) hash_runtime_command_source(hash, resources, target_hashes, command);
+            if (!command.prepared)
+                hash_runtime_command_source(hash, resources, target_hashes, command);
             return true;
         });
     }
@@ -175,9 +177,10 @@ uint64_t runtime_pass_hash(const RenderPass &pass, const FrameResources &resourc
 }
 
 /*
- * Which passes' runtime hashes are read: effect and raster passes key their caches on theirs, and a hash is read
- * where a pass run later samples the target (a composite of it, an effect's or mask's input) or draws on into it.
- * Found walking back from the last pass run, so the window pass, read by nothing, is not hashed.
+ * Which passes' runtime hashes are read: effect and raster passes key their caches on theirs, and a
+ * hash is read where a pass run later samples the target (a composite of it, an effect's or mask's
+ * input) or draws on into it. Found walking back from the last pass run, so the window pass, read
+ * by nothing, is not hashed.
  */
 std::vector<bool> runtime_hashes_read(const RenderPlan &plan, const std::vector<uint32_t> &order) {
     std::vector<bool> read(plan.passes.size(), false);
@@ -185,7 +188,8 @@ std::vector<bool> runtime_hashes_read(const RenderPlan &plan, const std::vector<
     for (std::size_t scheduled = order.size(); scheduled-- > 0;) {
         const uint32_t index = order[scheduled];
         const auto &pass = plan.passes[index];
-        const bool needed = pass.kind == RenderPassKind::Effect || pass.kind == RenderPassKind::Raster ||
+        const bool needed = pass.kind == RenderPassKind::Effect ||
+                            pass.kind == RenderPassKind::Raster ||
                             targets.contains(pass.target.value);
         targets.erase(pass.target.value);
         if (!needed)
@@ -197,7 +201,8 @@ std::vector<bool> runtime_hashes_read(const RenderPlan &plan, const std::vector<
         }
         targets.insert(pass.target.value);
         visit_commands(pass, [&](const RenderCommand &command, const std::array<float, 2> &) {
-            if (command.kind == RenderCommandKind::CompositeTarget) targets.insert(command.resource.value);
+            if (command.kind == RenderCommandKind::CompositeTarget)
+                targets.insert(command.resource.value);
             return true;
         });
     }
@@ -253,14 +258,17 @@ std::pair<int, int> surface_request_size(const RenderPlan &plan, ResourceId surf
 bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
                          const FrameResources &resources, const WindowTarget &window,
                          RenderExecutionError *error) {
-    RenderCostProbe render_cost("executor", {"schedule", "begin", "dependencies", "prepare", "draw", "submit"});
-    RenderCostProbe draw_cost("draw", {"scissor", "paths", "glyphs", "images", "composites", "decorations"});
+    RenderCostProbe render_cost("executor",
+                                {"schedule", "begin", "dependencies", "prepare", "draw", "submit"});
+    RenderCostProbe draw_cost(
+        "draw", {"scissor", "paths", "glyphs", "images", "composites", "decorations"});
     RenderCostProbe mesh_cost("mesh", {"reserve", "upload", "bindings", "uniforms", "draw"});
     RenderCostMeshScope mesh_scope(mesh_cost);
     const auto draws_before = render_cost_draw_count();
     if (render_cost.enabled()) {
         render_cost.passes = plan.passes.size();
-        for (const auto &pass : plan.passes) render_cost.commands += command_count(pass);
+        for (const auto &pass : plan.passes)
+            render_cost.commands += command_count(pass);
     }
     if (!renderer.valid() || !is_resource_id(window.id, ResourceKind::RenderTarget) ||
         window.frame_target.struct_size < sizeof(window.frame_target) ||
@@ -339,15 +347,19 @@ bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
         rendered_producers.insert(dependency.producer.value);
     }
     render_cost.mark(2);
-    if (!renderer.prepareCommands(plan, resources, window.frame_target.width, window.frame_target.height))
+    if (!renderer.prepareCommands(plan, resources, window.frame_target.width,
+                                  window.frame_target.height))
         return fail(error, 0, 0, renderer.lastError());
     if (render_cost.enabled()) {
         const auto stats = renderer.geometryCacheStats();
-        render_cost.meshes_reused = stats[0]; render_cost.meshes_compiled = stats[1]; render_cost.mesh_cache_bytes = stats[2];
+        render_cost.meshes_reused = stats[0];
+        render_cost.meshes_compiled = stats[1];
+        render_cost.mesh_cache_bytes = stats[2];
     }
     render_cost.mark(3);
     // Live producers have finished; only plan commands remain in these passes.
-    if (!renderer.encodePassCommands()) return fail(error, 0, 0, renderer.lastError());
+    if (!renderer.encodePassCommands())
+        return fail(error, 0, 0, renderer.lastError());
     static std::atomic<uint64_t> next_execution_serial{1};
     const uint64_t execution_serial = next_execution_serial.fetch_add(1, std::memory_order_relaxed);
     std::unordered_map<uint32_t, uint64_t> target_runtime_hashes;
@@ -366,8 +378,10 @@ bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
                               ? static_cast<int>(std::ceil(pass.target_descriptor.logical_height))
                               : window.frame_target.height;
         const bool window_pass = pass.target.value == window.id.value;
-        const uint64_t runtime_hash = hashes_read[pass_index]
-            ? runtime_pass_hash(pass, resources, target_runtime_hashes, execution_serial) : 0;
+        const uint64_t runtime_hash =
+            hashes_read[pass_index]
+                ? runtime_pass_hash(pass, resources, target_runtime_hashes, execution_serial)
+                : 0;
         target_runtime_hashes[pass.target.value] = runtime_hash;
         bool effect_cache_hit = false;
         const bool began =
@@ -431,8 +445,8 @@ bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
         // A command drawn directly; one with a kept mesh is drawn by the renderer's prepared pass.
         bool command_failed = false;
         uint32_t last_command = 0;
-        const auto draw_command = [&](const RenderCommand &command, const std::array<float, 2> &offset,
-                                      uint32_t command_index) {
+        const auto draw_command = [&](const RenderCommand &command,
+                                      const std::array<float, 2> &offset, uint32_t command_index) {
             last_command = command_index;
             const auto transform = placed_transform(command, offset);
             const auto scissor_started = render_cost_time();
@@ -448,8 +462,9 @@ bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
             case RenderCommandKind::Path:
             case RenderCommandKind::StrokePath: {
                 if (command.prepared) {
-                    rendered = renderer.drawPath(static_cast<const PreparedPath *>(command.prepared)->data(), 0,
-                                                 transform.data(), command.opacity);
+                    rendered = renderer.drawPath(
+                        static_cast<const PreparedPath *>(command.prepared)->data(), 0,
+                        transform.data(), command.opacity);
                     break;
                 }
                 const auto *path = resources.path(command.resource);
@@ -458,8 +473,9 @@ bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
                 break;
             }
             case RenderCommandKind::GlyphBatch: {
-                const auto *text = command.prepared ? static_cast<const PreparedGlyphs *>(command.prepared)
-                                                    : resources.text(command.resource);
+                const auto *text = command.prepared
+                                       ? static_cast<const PreparedGlyphs *>(command.prepared)
+                                       : resources.text(command.resource);
                 rendered = text && renderer.drawGlyphs(*text, transform.data(), command.x,
                                                        command.y, command.opacity);
                 break;
@@ -470,33 +486,35 @@ bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
                                                        command.height, transform.data(),
                                                        command.opacity, command.source_uv_extent);
                 else
-                    rendered = renderer.compositeImage(command.resource, command.x, command.y,
-                                                       command.width, command.height,
-                                                       transform.data(), command.opacity,
-                                                       command.source_uv_extent);
+                    rendered = renderer.compositeImage(
+                        command.resource, command.x, command.y, command.width, command.height,
+                        transform.data(), command.opacity, command.source_uv_extent);
                 break;
             case RenderCommandKind::Image: {
                 const auto *image = resources.image(command.resource);
-                rendered = image && renderer.drawImage(*image->image, command.x, command.y,
-                                                       command.width, command.height,
-                                                       transform.data(), command.opacity);
+                rendered =
+                    image && renderer.drawImage(*image->image, command.x, command.y, command.width,
+                                                command.height, transform.data(), command.opacity);
             } break;
             case RenderCommandKind::BoxShadow:
-                rendered = renderer.drawBoxShadow(command.x, command.y, command.width,
-                                                  command.height, transform.data(),
-                                                  command.opacity, command.box_shadow);
+                rendered =
+                    renderer.drawBoxShadow(command.x, command.y, command.width, command.height,
+                                           transform.data(), command.opacity, command.box_shadow);
                 break;
             case RenderCommandKind::RectBorder:
-                rendered = renderer.drawRectBorder(command.x, command.y, command.width,
-                                                   command.height, transform.data(),
-                                                   command.opacity, command.rect_border);
+                rendered =
+                    renderer.drawRectBorder(command.x, command.y, command.width, command.height,
+                                            transform.data(), command.opacity, command.rect_border);
                 break;
             }
             if (draw_cost.enabled()) {
-                const std::size_t phase = command.kind == RenderCommandKind::GlyphBatch ? 2 :
-                    command.kind == RenderCommandKind::Image ? 3 :
-                    command.kind == RenderCommandKind::CompositeTarget ? 4 :
-                    (command.kind == RenderCommandKind::Path || command.kind == RenderCommandKind::StrokePath) ? 1 : 5;
+                const std::size_t phase = command.kind == RenderCommandKind::GlyphBatch        ? 2
+                                          : command.kind == RenderCommandKind::Image           ? 3
+                                          : command.kind == RenderCommandKind::CompositeTarget ? 4
+                                          : (command.kind == RenderCommandKind::Path ||
+                                             command.kind == RenderCommandKind::StrokePath)
+                                              ? 1
+                                              : 5;
                 draw_cost.add(phase, render_cost_time() - command_started);
             }
             if (!rendered) {
@@ -510,12 +528,14 @@ bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
             drawn = renderer.drawPreparedPass(pass_index, draw_command);
         } else {
             uint32_t command_index = 0;
-            drawn = visit_commands(pass, [&](const RenderCommand &command, const std::array<float, 2> &offset) {
-                return draw_command(command, offset, command_index++);
-            });
+            drawn = visit_commands(
+                pass, [&](const RenderCommand &command, const std::array<float, 2> &offset) {
+                    return draw_command(command, offset, command_index++);
+                });
         }
         if (!drawn) {
-            if (!command_failed) fail(error, pass_index, last_command, renderer.lastError());
+            if (!command_failed)
+                fail(error, pass_index, last_command, renderer.lastError());
             renderer.endPass();
             return false;
         }
@@ -529,7 +549,8 @@ bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
     render_cost.success = true;
     draw_cost.success = true;
     mesh_cost.success = true;
-    if (draw_cost.enabled()) draw_cost.commands = render_cost_draw_count() - draws_before;
+    if (draw_cost.enabled())
+        draw_cost.commands = render_cost_draw_count() - draws_before;
     frame_guard.complete = true;
     if (error)
         *error = {};

@@ -116,11 +116,12 @@ class NKCANVAS_INTERNAL_API NanoVGPath {
 
 /** Prepare fill geometry without beginning a frame or invoking a renderer. */
 NKCANVAS_INTERNAL_API bool prepare_fill(const NanoVGPath &path, const PathPreparationParams &params,
-                  PreparedGeometry &output);
+                                        PreparedGeometry &output);
 
 /** Prepare stroke geometry without beginning a frame or invoking a renderer. */
-NKCANVAS_INTERNAL_API bool prepare_stroke(const NanoVGPath &path, const PathPreparationParams &params,
-                    PreparedGeometry &output);
+NKCANVAS_INTERNAL_API bool prepare_stroke(const NanoVGPath &path,
+                                          const PathPreparationParams &params,
+                                          PreparedGeometry &output);
 
 } // namespace nkcanvas
 

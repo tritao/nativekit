@@ -509,7 +509,8 @@ bool Compositor::compile(const DisplayList &display_list, ResourceId main_target
                 {RenderCommandKind::RectBorder, {}, value.x, value.y, value.width, value.height});
             auto &command = pass->commands.back();
             command.rect_border.width = value.border_width;
-            std::copy(std::begin(value.color), std::end(value.color), command.rect_border.color.begin());
+            std::copy(std::begin(value.color), std::end(value.color),
+                      command.rect_border.color.begin());
             apply_state(command, state, current_origin_x, current_origin_y);
             break;
         }

@@ -1315,16 +1315,9 @@ void on_touch(const nk::web::TouchEvent &event, void *user_data) {
                                        : event.type == nk::web::TouchEventType::cancel
                                            ? NK_TOUCH_CANCEL
                                            : NK_TOUCH_MOVE;
-        const nk_touch_event payload{event.identifier,
-                                     action,
-                                     event.tool,
-                                     event.modifiers,
-                                     event.x,
-                                     event.y,
-                                     event.pressure,
-                                     event.tilt_x,
-                                     event.tilt_y,
-                                     0};
+        const nk_touch_event payload{event.identifier, action,  event.tool,     event.modifiers,
+                                     event.x,          event.y, event.pressure, event.tilt_x,
+                                     event.tilt_y,     0};
         nk::core::QueuedEvent queued;
         queued.kind = NK_EVENT_TOUCH;
         queued.source = window->handle;

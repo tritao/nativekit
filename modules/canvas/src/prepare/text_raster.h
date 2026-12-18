@@ -23,8 +23,8 @@ constexpr float kGlyphTexelTolerance = 0.01f;
 inline TextRasterScale text_raster_scale(float requested) {
     if (!std::isfinite(requested) || requested <= 0.0f)
         return {};
-    const double rounded = std::max(1.0, std::round(
-        static_cast<double>(requested) * kTextRasterPrecision));
+    const double rounded =
+        std::max(1.0, std::round(static_cast<double>(requested) * kTextRasterPrecision));
     if (rounded > std::numeric_limits<int32_t>::max())
         return {};
     const auto key = static_cast<int32_t>(rounded);
@@ -45,8 +45,9 @@ inline TextRasterScale text_raster_scale_for_transform(const float transform[6])
     const double dot = a * c + b * d;
     // Largest eigenvalue of transpose(M) * M, whose square root is the
     // maximum singular value (the maximum stretch of any unit direction).
-    const double largest = 0.5 * (first_length_squared + second_length_squared +
-        std::hypot(first_length_squared - second_length_squared, 2.0 * dot));
+    const double largest =
+        0.5 * (first_length_squared + second_length_squared +
+               std::hypot(first_length_squared - second_length_squared, 2.0 * dot));
     const float scale = static_cast<float>(std::sqrt(largest));
     // A collapsed transform has nothing to paint, but need not reject a frame.
     return text_raster_scale(scale == 0.0f ? 1.0f : scale);

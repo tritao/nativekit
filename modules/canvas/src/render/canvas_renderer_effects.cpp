@@ -1,5 +1,5 @@
-// UI renderer effects: target composites, color-matrix, blur and drop-shadow effects, custom effects
-// and masks.
+// UI renderer effects: target composites, color-matrix, blur and drop-shadow effects, custom
+// effects and masks.
 
 #include "canvas_renderer_internal.h"
 
@@ -40,11 +40,13 @@ static_assert(sizeof(MaskUniforms) == sizeof(float) * 12);
 float render_target_v(const CanvasRendererImpl::State &state, float top_fraction) {
     // GL render textures have a bottom-left origin; D3D/Metal use top-left.
     return state.graphics_api == NK_GRAPHICS_D3D11 || state.graphics_api == NK_GRAPHICS_METAL
-               ? top_fraction : 1.0f - top_fraction;
+               ? top_fraction
+               : 1.0f - top_fraction;
 }
 
 std::array<TextureVertex, 4> composite_vertices(float x, float y, float width, float height,
-                                              const float transform[6], float top_v, float bottom_v, float right_u = 1.0f) {
+                                                const float transform[6], float top_v,
+                                                float bottom_v, float right_u = 1.0f) {
     const auto point = [transform](float px, float py, float u, float v) {
         return TextureVertex{px * transform[0] + py * transform[2] + transform[4],
                              px * transform[1] + py * transform[3] + transform[5], u, v};
@@ -69,19 +71,21 @@ bool valid_composite(CanvasRendererImpl::State &state, const float transform[6],
 bool draw_composite(CanvasRendererImpl::State &state, float x, float y, float width, float height,
                     const float transform[6], float opacity, nkgpu_image image,
                     nk_graphics_image external_image, nkgpu_sampler sampler,
-                    const std::array<float, 2> &source_uv_extent,
-                    int source_width = 0, int source_height = 0) {
-    auto vertices = composite_vertices(x, y, width, height, transform,
-                                             render_target_v(state, 0.0f),
-                                             render_target_v(state, source_uv_extent[1]), source_uv_extent[0]);
+                    const std::array<float, 2> &source_uv_extent, int source_width = 0,
+                    int source_height = 0) {
+    auto vertices =
+        composite_vertices(x, y, width, height, transform, render_target_v(state, 0.0f),
+                           render_target_v(state, source_uv_extent[1]), source_uv_extent[0]);
     constexpr float texel_tolerance = 0.01f;
     // Native-size target texels need the same pixel phase through every
     // intermediate composite. Fractional translations otherwise accumulate
     // nearest-sampling ties and can duplicate a one-pixel edge.
-    if (source_width > 0 && source_height > 0 &&
-        transform[1] == 0 && transform[2] == 0 && transform[0] > 0 && transform[3] > 0 &&
-        std::abs(vertices[1].x - vertices[0].x - source_width * source_uv_extent[0]) <= texel_tolerance &&
-        std::abs(vertices[3].y - vertices[0].y - source_height * source_uv_extent[1]) <= texel_tolerance) {
+    if (source_width > 0 && source_height > 0 && transform[1] == 0 && transform[2] == 0 &&
+        transform[0] > 0 && transform[3] > 0 &&
+        std::abs(vertices[1].x - vertices[0].x - source_width * source_uv_extent[0]) <=
+            texel_tolerance &&
+        std::abs(vertices[3].y - vertices[0].y - source_height * source_uv_extent[1]) <=
+            texel_tolerance) {
         const float dx = std::floor(vertices[0].x + 0.5f) - vertices[0].x;
         const float dy = std::floor(vertices[0].y + 0.5f) - vertices[0].y;
         for (auto &vertex : vertices) {
@@ -92,8 +96,8 @@ bool draw_composite(CanvasRendererImpl::State &state, float x, float y, float wi
     const std::array<float, 4> tint = {opacity, opacity, opacity, opacity};
     if (!ensure_composite_pipeline(state))
         return false;
-    return draw_mesh(state, state.composite_pipeline, vertices, kQuadIndices, tint.data(), sizeof(tint),
-                     image, sampler, state.composite_vertices, external_image);
+    return draw_mesh(state, state.composite_pipeline, vertices, kQuadIndices, tint.data(),
+                     sizeof(tint), image, sampler, state.composite_vertices, external_image);
 }
 
 } // namespace
@@ -102,8 +106,9 @@ bool CanvasRendererImpl::applyEffect(ResourceId source, const EffectDescriptor &
     return applyEffectRegion(source, effect, 0.0f, 0.0f, 0.0f, 0.0f);
 }
 
-bool CanvasRendererImpl::applyEffectRegion(ResourceId source, const EffectDescriptor &effect, float x,
-                                       float y, float region_width, float region_height) {
+bool CanvasRendererImpl::applyEffectRegion(ResourceId source, const EffectDescriptor &effect,
+                                           float x, float y, float region_width,
+                                           float region_height) {
     return renderer_hooks::apply_effect_region
                ? renderer_hooks::apply_effect_region(*this, source, effect, x, y, region_width,
                                                      region_height)
@@ -149,7 +154,8 @@ bool apply_effect_region_impl(CanvasRendererImpl &renderer, ResourceId source,
     const float u0 = has_region ? x / source_width : 0.0f;
     const float u1 = has_region ? (x + region_width) / source_width : 1.0f;
     const float v1 = render_target_v(*state_, has_region ? y / source_height : 0.0f);
-    const float v0 = render_target_v(*state_, has_region ? (y + region_height) / source_height : 1.0f);
+    const float v0 =
+        render_target_v(*state_, has_region ? (y + region_height) / source_height : 1.0f);
     const std::array<TextureVertex, 4> vertices{{
         {0.0f, 0.0f, u0, v1},
         {width, 0.0f, u1, v1},
@@ -232,14 +238,15 @@ bool apply_custom_effect_region_impl(CanvasRendererImpl &renderer, ResourceId so
     const float u0 = has_region ? x / source_width : 0.0f;
     const float u1 = has_region ? (x + region_width) / source_width : 1.0f;
     const float v1 = render_target_v(*state_, has_region ? y / source_height : 0.0f);
-    const float v0 = render_target_v(*state_, has_region ? (y + region_height) / source_height : 1.0f);
+    const float v0 =
+        render_target_v(*state_, has_region ? (y + region_height) / source_height : 1.0f);
     const std::array<TextureVertex, 4> vertices{{{0.0f, 0.0f, u0, v1},
                                                  {width, 0.0f, u1, v1},
                                                  {width, height, u1, v0},
                                                  {0.0f, height, u0, v0}}};
-    return draw_mesh(*state_, implementation.pipeline, vertices, kQuadIndices, effect.parameters.data(),
-                     sizeof(effect.parameters), {}, state_->surface_sampler,
-                     state_->composite_vertices, found->image);
+    return draw_mesh(*state_, implementation.pipeline, vertices, kQuadIndices,
+                     effect.parameters.data(), sizeof(effect.parameters), {},
+                     state_->surface_sampler, state_->composite_vertices, found->image);
 }
 
 bool apply_mask_impl(CanvasRendererImpl &renderer, ResourceId source, const MaskDescriptor &mask,
@@ -291,20 +298,21 @@ bool apply_mask_impl(CanvasRendererImpl &renderer, ResourceId source, const Mask
     }
     if (!ensure_mask_pipeline(*state_))
         return false;
-    return draw_mesh(*state_, state_->mask_pipeline, vertices, kQuadIndices, &uniforms, sizeof(uniforms),
-                     {}, state_->surface_sampler, state_->composite_vertices, found->image, nullptr,
-                     0, mask_gpu_image, mask_gpu_sampler);
+    return draw_mesh(*state_, state_->mask_pipeline, vertices, kQuadIndices, &uniforms,
+                     sizeof(uniforms), {}, state_->surface_sampler, state_->composite_vertices,
+                     found->image, nullptr, 0, mask_gpu_image, mask_gpu_sampler);
 }
 
 } // namespace canvas_renderer_detail
 
-bool CanvasRendererImpl::applyCustomEffect(ResourceId source, const CustomEffectDescriptor &effect) {
+bool CanvasRendererImpl::applyCustomEffect(ResourceId source,
+                                           const CustomEffectDescriptor &effect) {
     return applyCustomEffectRegion(source, effect, 0.0f, 0.0f, 0.0f, 0.0f);
 }
 
 bool CanvasRendererImpl::applyCustomEffectRegion(ResourceId source,
-                                             const CustomEffectDescriptor &effect, float x, float y,
-                                             float region_width, float region_height) {
+                                                 const CustomEffectDescriptor &effect, float x,
+                                                 float y, float region_width, float region_height) {
     return renderer_hooks::apply_custom_effect_region
                ? renderer_hooks::apply_custom_effect_region(*this, source, effect, x, y,
                                                             region_width, region_height)
@@ -312,14 +320,14 @@ bool CanvasRendererImpl::applyCustomEffectRegion(ResourceId source,
 }
 
 bool CanvasRendererImpl::applyMask(ResourceId source, const MaskDescriptor &mask,
-                               const PreparedTexture *image) {
+                                   const PreparedTexture *image) {
     return renderer_hooks::apply_mask ? renderer_hooks::apply_mask(*this, source, mask, image)
                                       : fail(*state_, "unsupported UI mask");
 }
 
 bool CanvasRendererImpl::compositeImage(ResourceId target_id, float x, float y, float width,
-                                    float height, const float transform[6], float opacity,
-                                    const std::array<float, 2> &source_uv_extent) {
+                                        float height, const float transform[6], float opacity,
+                                        const std::array<float, 2> &source_uv_extent) {
     if (!valid_composite(*state_, transform, opacity, source_uv_extent))
         return false;
     const auto *found = resolve_target(*state_, target_id);
@@ -342,8 +350,8 @@ bool CanvasRendererImpl::compositeImage(ResourceId target_id, float x, float y, 
 }
 
 bool CanvasRendererImpl::compositeImage(nk_graphics_image image, float x, float y, float width,
-                                    float height, const float transform[6], float opacity,
-                                    const std::array<float, 2> &source_uv_extent) {
+                                        float height, const float transform[6], float opacity,
+                                        const std::array<float, 2> &source_uv_extent) {
     if (!valid_composite(*state_, transform, opacity, source_uv_extent) || !image.id)
         return fail(*state_, "invalid graphics-image composite");
     return draw_composite(*state_, x, y, width, height, transform, opacity, {}, image,

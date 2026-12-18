@@ -1,6 +1,7 @@
-// State and helpers shared by the C API translation units (api*.cpp): the handle tables, their slot types, and the
-// helpers one unit defines for another. Internal to the library; nothing here is exported. Each unit opens the namespace
-// with a file-scope using-directive, so unqualified lookup in the units is the same as inside an anonymous namespace.
+// State and helpers shared by the C API translation units (api*.cpp): the handle tables, their slot
+// types, and the helpers one unit defines for another. Internal to the library; nothing here is
+// exported. Each unit opens the namespace with a file-scope using-directive, so unqualified lookup
+// in the units is the same as inside an anonymous namespace.
 #pragma once
 
 #include "canvas_internal_api.h"
@@ -38,7 +39,8 @@ struct DisplayListSlot {
     uint32_t custom_refs = 0;
     uint16_t generation = 1;
     uint64_t revision = 1;
-    /** Hash of the commands last submitted, so resubmitting identical commands is not seen as a change. */
+    /** Hash of the commands last submitted, so resubmitting identical commands is not seen as a
+     * change. */
     uint64_t content_hash = 0;
 };
 
@@ -57,11 +59,14 @@ struct ResourceSlot {
     std::shared_ptr<nkcanvas::FontCollection> font_collection;
     bool system_fallbacks = false;
     std::shared_ptr<nkcanvas::TextEngine> text;
-    // Shared so a frame binds it with its lifetime: the renderers release its target once it is gone.
+    // Shared so a frame binds it with its lifetime: the renderers release its target once it is
+    // gone.
     std::shared_ptr<nkcanvas::SurfaceProducer> surface;
     nk_graphics_image graphics_image{};
-    std::map<std::tuple<int32_t, uint32_t, uint32_t>, std::shared_ptr<nkcanvas::PreparedGlyphs>> visible_text_glyphs;
-    std::map<std::pair<int32_t, uint32_t>, std::shared_ptr<const nkcanvas::PreparedGlyphs>> visible_line_glyphs;
+    std::map<std::tuple<int32_t, uint32_t, uint32_t>, std::shared_ptr<nkcanvas::PreparedGlyphs>>
+        visible_text_glyphs;
+    std::map<std::pair<int32_t, uint32_t>, std::shared_ptr<const nkcanvas::PreparedGlyphs>>
+        visible_line_glyphs;
     nkcanvas::PreparedGlyphs text_glyphs;
     std::unordered_map<int32_t, nkcanvas::PreparedGlyphs> scaled_text_glyphs;
     nkcanvas_color text_color{1.0f, 1.0f, 1.0f, 1.0f};
@@ -163,7 +168,8 @@ struct RendererSlot {
     uint64_t backend_native_context = 0;
     uint32_t backend_context_generation = 0;
     bool active = false;
-    /* Frame steps registered and not yet run, which still use the backend: destroy waits for them. */
+    /* Frame steps registered and not yet run, which still use the backend: destroy waits for them.
+     */
     uint32_t steps_to_run = 0;
     nkcanvas::Compositor compositor;
     std::unordered_map<PathCacheKey, PreparedPathCacheEntry, PathCacheKeyHash> paths;
@@ -172,12 +178,15 @@ struct RendererSlot {
     std::size_t registered_custom_effects = 0;
     nkcanvas::CanvasGpuStats retired_gpu{};
     nkcanvas_renderer_stats stats{};
-    /* Latest backend renderer snapshot published by the render thread so nkcanvas_renderer_get_stats never stalls it. */
+    /* Latest backend renderer snapshot published by the render thread so
+     * nkcanvas_renderer_get_stats never stalls it. */
     nkcanvas::CanvasRendererStats published_renderer_stats{};
     bool has_published_renderer_stats = false;
-    /* Set by nkcanvas_renderer_set_gpu_frame_timing, and handed to each backend renderer the slot gets. */
+    /* Set by nkcanvas_renderer_set_gpu_frame_timing, and handed to each backend renderer the slot
+     * gets. */
     bool gpu_frame_timing = false;
-    /* The newest GPU frame time, published by the render thread after each frame so a poll never waits for one. */
+    /* The newest GPU frame time, published by the render thread after each frame so a poll never
+     * waits for one. */
     uint64_t gpu_last_frame_ns = 0;
     uint64_t gpu_timed_frames = 0;
     uint16_t generation = 1;
@@ -263,56 +272,65 @@ inline uint64_t elapsed_ns(uint64_t start, uint64_t end) noexcept {
 }
 
 // api_resources.cpp
-nkcanvas_result allocate_resource(nkcanvas::ResourceKind kind, nkcanvas_resource *out, ResourceSlot **out_slot);
+nkcanvas_result allocate_resource(nkcanvas::ResourceKind kind, nkcanvas_resource *out,
+                                  ResourceSlot **out_slot);
 void release_resource_slot(ResourceSlot &slot);
 
 // api_text.cpp
 void tint_text_glyphs(nkcanvas::PreparedGlyphs &glyphs, const nkcanvas_color &color,
-                       const std::vector<nkcanvas::GlyphColorRange> &ranges = {});
+                      const std::vector<nkcanvas::GlyphColorRange> &ranges = {});
 nkcanvas::GlyphTint glyph_tint_from_color(const nkcanvas_color &color);
 NKCANVAS_INTERNAL_API bool text_options_from_api(const nkcanvas_text_style *text_style,
-                           const nkcanvas_paragraph_style *paragraph_style,
-                           nkcanvas::TextLayoutOptions &out);
+                                                 const nkcanvas_paragraph_style *paragraph_style,
+                                                 nkcanvas::TextLayoutOptions &out);
 
 // api_render.cpp
 nkcanvas_result map_surface_status(nk_result status);
-NKCANVAS_INTERNAL_API nkcanvas_result map_renderer_failure(const nkcanvas::CanvasRenderer *renderer);
+NKCANVAS_INTERNAL_API nkcanvas_result
+map_renderer_failure(const nkcanvas::CanvasRenderer *renderer);
 void discard_stale_renderer(RendererSlot &slot, const nk_surface_frame_target &target);
 nkcanvas_result register_custom_effects(RendererSlot &slot);
 void retain_text_engine(const std::shared_ptr<nkcanvas::TextEngine> &engine,
                         std::vector<nkcanvas::TextEngine *> &engines,
                         std::vector<std::shared_ptr<nkcanvas::TextEngine>> &owners);
-NKCANVAS_INTERNAL_API nkcanvas_result register_canvas_frame_step(std::unique_ptr<RenderSubmission> submission,
-                                  nk_surface_frame_step *out_step);
+NKCANVAS_INTERNAL_API nkcanvas_result register_canvas_frame_step(
+    std::unique_ptr<RenderSubmission> submission, nk_surface_frame_step *out_step);
 NKCANVAS_INTERNAL_API bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission);
 
 // api_frame_prepare.cpp
 nkcanvas_result text_resource_failure(nkcanvas_result fallback);
-NKCANVAS_INTERNAL_API void add_effect_cache_pixel_scale(nkcanvas::RenderPlan &plan, float pixel_scale);
+NKCANVAS_INTERNAL_API void add_effect_cache_pixel_scale(nkcanvas::RenderPlan &plan,
+                                                        float pixel_scale);
 PathCacheKey path_cache_key(nkcanvas_resource path, const std::array<float, 6> &transform,
                             float pixel_scale, const nkcanvas::RenderCommand &command);
-std::pair<uint32_t, uint32_t> visible_text_line_range(
-    ResourceSlot &layout, const nkcanvas::RenderCommand &command,
-    const std::array<float, 6> &transform, const nkcanvas_frame_info &frame,
-    const nkcanvas::RenderTargetDescriptor &target);
-nkcanvas::GlyphWindow visible_text_window(
-    const nkcanvas::RenderCommand &command, const std::array<float, 6> &transform,
-    const nkcanvas_frame_info &frame, const nkcanvas::RenderTargetDescriptor &target);
+std::pair<uint32_t, uint32_t>
+visible_text_line_range(ResourceSlot &layout, const nkcanvas::RenderCommand &command,
+                        const std::array<float, 6> &transform, const nkcanvas_frame_info &frame,
+                        const nkcanvas::RenderTargetDescriptor &target);
+nkcanvas::GlyphWindow visible_text_window(const nkcanvas::RenderCommand &command,
+                                          const std::array<float, 6> &transform,
+                                          const nkcanvas_frame_info &frame,
+                                          const nkcanvas::RenderTargetDescriptor &target);
 nkcanvas::GlyphWindow row_window(nkcanvas::GlyphWindow window, float row_x);
-std::shared_ptr<nkcanvas::PreparedGlyphs> prepare_visible_text(
-    ResourceSlot &layout, const nkcanvas::RenderCommand &command,
-    const std::array<float, 6> &transform, const nkcanvas_frame_info &frame,
-    const nkcanvas::RenderTargetDescriptor &target, int32_t scale_key, float scale);
+std::shared_ptr<nkcanvas::PreparedGlyphs>
+prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &command,
+                     const std::array<float, 6> &transform, const nkcanvas_frame_info &frame,
+                     const nkcanvas::RenderTargetDescriptor &target, int32_t scale_key,
+                     float scale);
 NKCANVAS_INTERNAL_API nkcanvas::ResourceId backdrop_root_target();
-NKCANVAS_INTERNAL_API void append_backdrop_window_composite(nkcanvas::RenderPlan &plan, nkcanvas::ResourceId root_target,
-                                      nkcanvas::ResourceId window_target, bool load_existing);
-NKCANVAS_INTERNAL_API void accumulate_render_plan_stats(nkcanvas_renderer_stats &stats, const nkcanvas::RenderPlan &plan);
+NKCANVAS_INTERNAL_API void append_backdrop_window_composite(nkcanvas::RenderPlan &plan,
+                                                            nkcanvas::ResourceId root_target,
+                                                            nkcanvas::ResourceId window_target,
+                                                            bool load_existing);
+NKCANVAS_INTERNAL_API void accumulate_render_plan_stats(nkcanvas_renderer_stats &stats,
+                                                        const nkcanvas::RenderPlan &plan);
 std::array<float, 6> tessellation_transform(const std::array<float, 6> &transform);
 std::array<float, 6> placement_transform(const std::array<float, 6> &transform);
 PreparedPathCacheEntry *prepare_cached_path(RendererSlot &renderer, nkcanvas_resource path_handle,
                                             const ResourceSlot &path,
                                             const std::array<float, 6> &transform,
-                                            float pixel_scale, const nkcanvas::RenderCommand &command);
+                                            float pixel_scale,
+                                            const nkcanvas::RenderCommand &command);
 nkcanvas::PreparedPaint paint_color(ResourceSlot *paint, const std::array<float, 6> &tessellation);
 
 struct AcquiredFrameGuard {
@@ -325,19 +343,18 @@ struct AcquiredFrameGuard {
 };
 
 NKCANVAS_INTERNAL_API bool valid_frame_info(const nkcanvas_frame_info *frame_info);
-NKCANVAS_INTERNAL_API nkcanvas_result acquire_render_surface(nk_surface surface, const nkcanvas_frame_info *frame_info,
-                                       const nk_surface_frame_target *acquired_target,
-                                       bool threaded, nk_surface_frame &out_frame,
-                                       nk_surface_frame_target &out_target,
-                                       AcquiredFrameGuard &frame_guard,
-                                       uint64_t &out_acquired_at_ns);
-NKCANVAS_INTERNAL_API nkcanvas_result ensure_inline_renderer(RendererSlot &slot, nk_surface surface,
-                                       const nk_surface_frame_target *acquired_target,
-                                       const nk_surface_frame_target &frame_target);
+NKCANVAS_INTERNAL_API nkcanvas_result
+acquire_render_surface(nk_surface surface, const nkcanvas_frame_info *frame_info,
+                       const nk_surface_frame_target *acquired_target, bool threaded,
+                       nk_surface_frame &out_frame, nk_surface_frame_target &out_target,
+                       AcquiredFrameGuard &frame_guard, uint64_t &out_acquired_at_ns);
+NKCANVAS_INTERNAL_API nkcanvas_result ensure_inline_renderer(
+    RendererSlot &slot, nk_surface surface, const nk_surface_frame_target *acquired_target,
+    const nk_surface_frame_target &frame_target);
 NKCANVAS_INTERNAL_API nkcanvas_result ensure_inline_renderer_ready(RendererSlot &slot);
-NKCANVAS_INTERNAL_API nkcanvas_result resolve_frame_step_ticket(nk_surface_frame frame, nk_bool load_existing,
-                                          nk_surface_frame_step *out_step, nk_surface &out_surface,
-                                          nk_surface_frame_target &out_target);
+NKCANVAS_INTERNAL_API nkcanvas_result resolve_frame_step_ticket(
+    nk_surface_frame frame, nk_bool load_existing, nk_surface_frame_step *out_step,
+    nk_surface &out_surface, nk_surface_frame_target &out_target);
 
 struct PlanResourcePrepareOptions {
     nkcanvas::ResourceId compile_target{};
@@ -364,9 +381,8 @@ struct PlanResourceStorage {
 };
 
 NKCANVAS_INTERNAL_API nkcanvas_result prepare_plan_resources(
-    RendererSlot &renderer_slot, nkcanvas::RenderPlan &plan,
-    const nkcanvas_frame_info &frame_info, nkcanvas::FrameResources &frame_resources,
-    nkcanvas::OwnedFrameResources &owned_resources, const PlanResourcePrepareOptions &options,
-    PlanResourceStorage &storage);
+    RendererSlot &renderer_slot, nkcanvas::RenderPlan &plan, const nkcanvas_frame_info &frame_info,
+    nkcanvas::FrameResources &frame_resources, nkcanvas::OwnedFrameResources &owned_resources,
+    const PlanResourcePrepareOptions &options, PlanResourceStorage &storage);
 
 } // namespace nkcanvas_api

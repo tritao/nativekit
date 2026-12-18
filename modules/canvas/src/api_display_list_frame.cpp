@@ -1,4 +1,5 @@
-// Frames built from a display list: nkcanvas_renderer_render_frame, nkcanvas_frame_step_display_list, nkcanvas_renderer_render.
+// Frames built from a display list: nkcanvas_renderer_render_frame,
+// nkcanvas_frame_step_display_list, nkcanvas_renderer_render.
 
 #include "api_internal.h"
 
@@ -15,11 +16,12 @@
 
 using namespace nkcanvas_api;
 
-static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer, nkcanvas_display_list list,
-                                              nk_surface surface, const nkcanvas_frame_info *frame_info,
-                                              bool load_existing,
-                                              const nk_surface_frame_target *acquired_target,
-                                              nk_surface_frame_step *out_step = nullptr) {
+static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer,
+                                                  nkcanvas_display_list list, nk_surface surface,
+                                                  const nkcanvas_frame_info *frame_info,
+                                                  bool load_existing,
+                                                  const nk_surface_frame_target *acquired_target,
+                                                  nk_surface_frame_step *out_step = nullptr) {
     if (!valid_frame_info(frame_info))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     const bool threaded = out_step || nk::core::render_executor_physical();
@@ -97,8 +99,9 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer, nk
     prepare_options.promote_row_rasters = false;
     prepare_options.always_use_row_path = false;
     PlanResourceStorage prepared;
-    const nkcanvas_result prepare_result = prepare_plan_resources(
-        *renderer_slot, plan, *frame_info, frame_resources, owned_resources, prepare_options, prepared);
+    const nkcanvas_result prepare_result =
+        prepare_plan_resources(*renderer_slot, plan, *frame_info, frame_resources, owned_resources,
+                               prepare_options, prepared);
     if (prepare_result != NKCANVAS_OK)
         return prepare_result;
     const bool sealable = prepared.sealable;
@@ -115,19 +118,20 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer, nk
     }
     if (sealable) {
         nkcanvas::RenderPlanSealError seal_error;
-        auto sealed =
-            nkcanvas::SealedRenderPlan::seal(std::move(plan), std::move(owned_resources), &seal_error);
+        auto sealed = nkcanvas::SealedRenderPlan::seal(std::move(plan), std::move(owned_resources),
+                                                       &seal_error);
         if (!sealed)
             return NKCANVAS_ERROR_OUT_OF_MEMORY;
         if (threaded) {
-            auto submission = std::make_unique<RenderSubmission>(RenderSubmission{renderer,
-                                                    surface,
-                                                    frame,
-                                                    frame_target,
-                                                    std::move(sealed),
-                                                    std::move(prepared.text_engines),
-                                                    std::move(prepared.text_engine_owners),
-                                                    {}});
+            auto submission = std::make_unique<RenderSubmission>(
+                RenderSubmission{renderer,
+                                 surface,
+                                 frame,
+                                 frame_target,
+                                 std::move(sealed),
+                                 std::move(prepared.text_engines),
+                                 std::move(prepared.text_engine_owners),
+                                 {}});
             submission->acquired_at_ns = frame_acquired_at_ns;
             submission->build_time_ns = elapsed_ns(build_started_at_ns, nk_time_now_ns());
             if (out_step) {
@@ -146,32 +150,34 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer, nk
             frame_guard.handed_off = true;
             return NKCANVAS_OK;
         }
-        const bool sealed_executed = nkcanvas::execute_render_plan(*renderer_slot->renderer, *sealed,
-                                                               {main_target, frame_target});
+        const bool sealed_executed = nkcanvas::execute_render_plan(
+            *renderer_slot->renderer, *sealed, {main_target, frame_target});
         return sealed_executed ? NKCANVAS_OK : map_renderer_failure(renderer_slot->renderer.get());
     }
     /* Frames that composite a live surface producer keep the borrowed path. */
     nkcanvas::RenderExecutionError execution_error{};
-    const bool executed = nkcanvas::execute_render_plan(*renderer_slot->renderer, plan, frame_resources,
-                                                    {main_target, frame_target}, &execution_error);
+    const bool executed =
+        nkcanvas::execute_render_plan(*renderer_slot->renderer, plan, frame_resources,
+                                      {main_target, frame_target}, &execution_error);
     if (!executed)
         std::fprintf(stderr, "UIKit render execution failed: pass %u command %u: %s\n",
                      execution_error.pass_index, execution_error.command_index,
-                     execution_error.message ? execution_error.message : "unknown renderer failure");
+                     execution_error.message ? execution_error.message
+                                             : "unknown renderer failure");
     return executed ? NKCANVAS_OK : map_renderer_failure(renderer_slot->renderer.get());
 }
 
-extern "C" nkcanvas_result nkcanvas_renderer_render_frame(nkcanvas_renderer renderer, nkcanvas_display_list list,
-                                                  nk_surface surface,
-                                                  const nkcanvas_frame_info *frame_info) {
+extern "C" nkcanvas_result nkcanvas_renderer_render_frame(nkcanvas_renderer renderer,
+                                                          nkcanvas_display_list list,
+                                                          nk_surface surface,
+                                                          const nkcanvas_frame_info *frame_info) {
     return renderer_render_frame_impl(renderer, list, surface, frame_info, false, nullptr);
 }
 
-extern "C" nkcanvas_result nkcanvas_frame_step_display_list(nkcanvas_renderer renderer,
-                                                       nkcanvas_display_list list,
-                                                       nk_surface_frame frame,
-                                                       const nkcanvas_frame_info *frame_info,
-                                                       nk_bool load_existing, nk_surface_frame_step *out_step) {
+extern "C" nkcanvas_result
+nkcanvas_frame_step_display_list(nkcanvas_renderer renderer, nkcanvas_display_list list,
+                                 nk_surface_frame frame, const nkcanvas_frame_info *frame_info,
+                                 nk_bool load_existing, nk_surface_frame_step *out_step) {
     nk_surface surface = NK_INVALID_HANDLE;
     nk_surface_frame_target target{};
     const nkcanvas_result ticket_result =
@@ -182,18 +188,19 @@ extern "C" nkcanvas_result nkcanvas_frame_step_display_list(nkcanvas_renderer re
                                       &target, out_step);
 }
 
-extern "C" nkcanvas_result nkcanvas_renderer_render(nkcanvas_renderer renderer, nkcanvas_display_list list,
-                                            nk_surface surface) {
+extern "C" nkcanvas_result nkcanvas_renderer_render(nkcanvas_renderer renderer,
+                                                    nkcanvas_display_list list,
+                                                    nk_surface surface) {
     int32_t width = 0;
     int32_t height = 0;
     if (!surface || nk_surface_make_current(surface) != NK_OK ||
         nk_surface_get_framebuffer_size(surface, &width, &height) != NK_OK)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     const nkcanvas_frame_info frame_info{sizeof(nkcanvas_frame_info),
-                                     static_cast<float>(width),
-                                     static_cast<float>(height),
-                                     width,
-                                     height,
-                                     1.0f};
+                                         static_cast<float>(width),
+                                         static_cast<float>(height),
+                                         width,
+                                         height,
+                                         1.0f};
     return nkcanvas_renderer_render_frame(renderer, list, surface, &frame_info);
 }

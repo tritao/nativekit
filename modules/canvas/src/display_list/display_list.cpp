@@ -194,8 +194,8 @@ template <class T> T read(const uint8_t *record) {
 
 } // namespace
 
-bool valid_rect_border(float x, float y, float width, float height,
-                       float border_width, const float color[4]) {
+bool valid_rect_border(float x, float y, float width, float height, float border_width,
+                       const float color[4]) {
     if (!valid_rect(x, y, width, height) || !finite(x + width) || !finite(y + height) ||
         width <= 0.0f || height <= 0.0f || !finite(border_width) || border_width < 0.0f || !color)
         return false;
@@ -283,8 +283,7 @@ bool DisplayList::has_backdrop_effects() const {
     while (offset < size_) {
         CommandHeader header{};
         std::memcpy(&header, bytes_.data() + offset, sizeof(header));
-        if (header.opcode == CommandOpcode::BeginLayer &&
-            header.version == kLayerCommandVersion &&
+        if (header.opcode == CommandOpcode::BeginLayer && header.version == kLayerCommandVersion &&
             header.size >= sizeof(BeginLayerCommand)) {
             BeginLayerCommand value{};
             std::memcpy(&value, bytes_.data() + offset, sizeof(value));
@@ -649,8 +648,8 @@ bool DisplayList::draw_render_target(ResourceId target, float x, float y, float 
     return append(value);
 }
 
-bool DisplayList::draw_rect_border(float x, float y, float width, float height,
-                                   float border_width, const float color[4]) {
+bool DisplayList::draw_rect_border(float x, float y, float width, float height, float border_width,
+                                   const float color[4]) {
     if (!valid_rect_border(x, y, width, height, border_width, color))
         return false;
     auto value = command<DrawRectBorderCommand>(CommandOpcode::DrawRectBorder);

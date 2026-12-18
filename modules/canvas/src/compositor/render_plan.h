@@ -83,12 +83,14 @@ struct RenderCommand {
     /** Versioned retained-scene owner; zero keeps the immediate geometry path. */
     uint32_t retained_node_id = 0;
     /**
-     * A run's command placed relative to the run's anchor (ADR 0010, section 7): its transform's translation is the
-     * anchor's added to its own, and a kept mesh of it is drawn with the whole-pixel part of the anchor's, so the meshes
-     * a scroll moves together share a draw (section 6). Otherwise its own translation's whole-pixel part.
+     * A run's command placed relative to the run's anchor (ADR 0010, section 7): its transform's
+     * translation is the anchor's added to its own, and a kept mesh of it is drawn with the
+     * whole-pixel part of the anchor's, so the meshes a scroll moves together share a draw (section
+     * 6). Otherwise its own translation's whole-pixel part.
      */
     bool anchored = false;
-    /** A run's command: what it draws, a PreparedPath or PreparedGlyphs by `kind`, kept alive by the run. */
+    /** A run's command: what it draws, a PreparedPath or PreparedGlyphs by `kind`, kept alive by
+     * the run. */
     const void *prepared = nullptr;
     BoxShadowDescriptor box_shadow{};
     RectBorderDescriptor rect_border{};
@@ -97,8 +99,8 @@ struct RenderCommand {
 };
 
 /**
- * One node's commands as compiled (ADR 0010, section 7): immutable once made, so a frame in flight shares it, and owning
- * the prepared data its commands point at. A node changed gets a new run.
+ * One node's commands as compiled (ADR 0010, section 7): immutable once made, so a frame in flight
+ * shares it, and owning the prepared data its commands point at. A node changed gets a new run.
  */
 struct RenderRun {
     /** The node ID whose placement its commands are relative to, or 0. */
@@ -113,14 +115,16 @@ struct RenderPassItem {
     std::vector<RenderCommand> commands;
 };
 
-/** One change to a pass's items: at `position`, `erased` items removed, then `inserted` items of the new pass put. */
+/** One change to a pass's items: at `position`, `erased` items removed, then `inserted` items of
+ * the new pass put. */
 struct RenderItemEdit {
     uint32_t position = 0;
     uint32_t erased = 0;
     uint32_t inserted = 0;
 };
 
-/** Where an anchor is this frame: its translation, in device pixels, which its runs' commands are placed at. */
+/** Where an anchor is this frame: its translation, in device pixels, which its runs' commands are
+ * placed at. */
 struct RenderAnchor {
     uint32_t id = 0;
     float x = 0.0f;
@@ -136,9 +140,10 @@ struct RenderPass {
     std::vector<RenderPassItem> items;
     std::vector<RenderAnchor> anchors;
     /**
-     * Which items these are (ADR 0010, section 7): `revision` names them, and when `continues` names the items of a
-     * pass before, they are those with `edits` applied in order, so a consumer that kept what it made of those changes
-     * only what the edits reach. A pass that continues none stands alone.
+     * Which items these are (ADR 0010, section 7): `revision` names them, and when `continues`
+     * names the items of a pass before, they are those with `edits` applied in order, so a consumer
+     * that kept what it made of those changes only what the edits reach. A pass that continues none
+     * stands alone.
      */
     uint64_t revision = 0;
     uint64_t continues = 0;
@@ -161,48 +166,57 @@ struct RenderPass {
 inline std::array<float, 2> run_offset(const RenderPass &pass, const RenderRun &run) {
     if (run.anchor)
         for (const auto &anchor : pass.anchors)
-            if (anchor.id == run.anchor) return {anchor.x, anchor.y};
+            if (anchor.id == run.anchor)
+                return {anchor.x, anchor.y};
     return {0.0f, 0.0f};
 }
 
 /**
- * Calls `visit(command, offset)` for each command of `pass` in order, where `offset` is the translation it is placed at
- * beyond its own transform's (its run's anchor's); stops at the first false.
+ * Calls `visit(command, offset)` for each command of `pass` in order, where `offset` is the
+ * translation it is placed at beyond its own transform's (its run's anchor's); stops at the first
+ * false.
  */
 template <class Visit> bool visit_commands(const RenderPass &pass, Visit &&visit) {
     static constexpr std::array<float, 2> none{0.0f, 0.0f};
     if (pass.items.empty()) {
         for (const auto &command : pass.commands)
-            if (!visit(command, none)) return false;
+            if (!visit(command, none))
+                return false;
         return true;
     }
     for (const auto &item : pass.items) {
         if (item.run) {
             const auto offset = run_offset(pass, *item.run);
             for (const auto &command : item.run->commands)
-                if (!visit(command, offset)) return false;
+                if (!visit(command, offset))
+                    return false;
         } else
             for (const auto &command : item.commands)
-                if (!visit(command, none)) return false;
+                if (!visit(command, none))
+                    return false;
     }
     return true;
 }
 
-/** Calls `visit(commands)` for each list of a pass's own commands, which can be changed; runs are not. */
+/** Calls `visit(commands)` for each list of a pass's own commands, which can be changed; runs are
+ * not. */
 template <class Visit> void visit_own_commands(RenderPass &pass, Visit &&visit) {
     visit(pass.commands);
     for (auto &item : pass.items)
-        if (!item.run) visit(item.commands);
+        if (!item.run)
+            visit(item.commands);
 }
 
 inline std::size_t command_count(const RenderPass &pass) {
     std::size_t count = pass.commands.size();
-    for (const auto &item : pass.items) count += item.run ? item.run->commands.size() : item.commands.size();
+    for (const auto &item : pass.items)
+        count += item.run ? item.run->commands.size() : item.commands.size();
     return count;
 }
 
 /** `command`'s transform placed at `offset`. */
-inline std::array<float, 6> placed_transform(const RenderCommand &command, const std::array<float, 2> &offset) {
+inline std::array<float, 6> placed_transform(const RenderCommand &command,
+                                             const std::array<float, 2> &offset) {
     auto transform = command.transform;
     transform[4] += offset[0];
     transform[5] += offset[1];
@@ -210,15 +224,16 @@ inline std::array<float, 6> placed_transform(const RenderCommand &command, const
 }
 
 /**
- * How a kept mesh of `command`, placed at `offset`, is made and drawn: made at `local`, which depends on the offset's
- * part within a pixel only, and drawn moved by the whole pixels `shift`. A command a scroll moves by whole pixels keeps
- * its mesh, and so does the run it is in.
+ * How a kept mesh of `command`, placed at `offset`, is made and drawn: made at `local`, which
+ * depends on the offset's part within a pixel only, and drawn moved by the whole pixels `shift`. A
+ * command a scroll moves by whole pixels keeps its mesh, and so does the run it is in.
  */
 struct KeptPlacement {
     std::array<float, 2> shift{};
     std::array<float, 6> local{};
 };
-inline KeptPlacement kept_placement(const RenderCommand &command, const std::array<float, 2> &offset) {
+inline KeptPlacement kept_placement(const RenderCommand &command,
+                                    const std::array<float, 2> &offset) {
     KeptPlacement placement{{std::floor(offset[0]), std::floor(offset[1])}, command.transform};
     for (std::size_t axis = 0; axis < 2; ++axis) {
         float local = command.transform[4 + axis] + (offset[axis] - placement.shift[axis]);
@@ -285,8 +300,10 @@ struct RenderPlanEmbedError {
  * keeps rasterization local and makes the final composite responsible for the
  * parent transform.
  */
-NKCANVAS_INTERNAL_API bool append_embedded_render_plan(const RenderPlan &source, const RenderPlanEmbedOptions &options,
-                                 RenderPlan &destination, RenderPlanEmbedError *error = nullptr);
+NKCANVAS_INTERNAL_API bool append_embedded_render_plan(const RenderPlan &source,
+                                                       const RenderPlanEmbedOptions &options,
+                                                       RenderPlan &destination,
+                                                       RenderPlanEmbedError *error = nullptr);
 
 /** Resolves bounded target sampling without stretching allocation padding. */
 NKCANVAS_INTERNAL_API bool resolve_render_target_sampling(RenderPlan &plan, float pixel_scale);
@@ -299,8 +316,9 @@ NKCANVAS_INTERNAL_API bool scale_render_plan_parameters(RenderPass &pass, float 
  * semantic command order inside any pass. External producers are intentionally
  * excluded because they are acquired by the render-plan executor.
  */
-NKCANVAS_INTERNAL_API bool schedule_render_plan(const RenderPlan &plan, std::vector<uint32_t> &order,
-                          RenderPlanScheduleError *error = nullptr);
+NKCANVAS_INTERNAL_API bool schedule_render_plan(const RenderPlan &plan,
+                                                std::vector<uint32_t> &order,
+                                                RenderPlanScheduleError *error = nullptr);
 
 } // namespace nkcanvas
 
