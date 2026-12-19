@@ -4178,6 +4178,9 @@ nk_result NK_CALL nk_window_destroy(nk_handle handle) {
         return fail(NK_ERROR_INVALID_HANDLE, "invalid or stale window handle");
     for (const nk_handle surface_handle : resource->surfaces) {
         auto child_surface = surface(surface_handle);
+        if (child_surface)
+            nk::core::settle_graphics_device_releases(
+                nk_graphics_device{child_surface->device_handle});
         if (child_surface && (child_surface->share_dependents ||
                               nk_core_graphics_device_has_references(
                                   nk_graphics_device{child_surface->device_handle})))
@@ -5359,6 +5362,7 @@ nk_result NK_CALL nk_surface_destroy(nk_handle handle) {
     if (resource->share_dependents)
         return fail(NK_ERROR_INVALID_REQUEST,
                     "graphics surface is still shared by another surface");
+    nk::core::settle_graphics_device_releases(nk_graphics_device{resource->device_handle});
     if (nk_core_graphics_device_has_references(nk_graphics_device{resource->device_handle}))
         return fail(NK_ERROR_INVALID_REQUEST, "graphics surface still owns retained GPU resources");
     resource->destroying = true;

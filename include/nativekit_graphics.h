@@ -403,6 +403,32 @@ NK_API nk_result NK_CALL nk_surface_frame_submit(nk_surface_frame frame,
 /** Releases an unsubmitted step on the platform executor. */
 NK_API nk_result NK_CALL nk_surface_frame_step_destroy(nk_surface_frame_step step);
 
+/**
+ * Frame work a module runs on the render executor, in submission order, while
+ * the frame's target is bound. `target` is that frame's target, valid for the
+ * call; pass it to nkgpu_bind_frame_target() or to work that takes one. A
+ * result other than NK_OK fails the frame and skips the steps after it, so a
+ * step whose own failure must not cost the frame reports it otherwise and
+ * returns NK_OK.
+ */
+typedef nk_result(NK_CALL *nk_surface_frame_step_fn)(void *NK_NULLABLE user_data,
+                                                    const nk_surface_frame_target *target);
+
+/**
+ * Creates a frame step from module work, for nk_surface_frame_submit().
+ * Call on the platform executor. `release`, when given, runs exactly once when
+ * NativeKit no longer needs `user_data`: after the step ran, or when it is
+ * destroyed or its frame is dropped without running it. It may run on any
+ * thread.
+ *
+ * @return NK_OK, NK_ERROR_INVALID_ARGUMENT for a null function or output, or
+ *         an executor-affinity error. On failure `release` does not run.
+ */
+NK_API nk_result NK_CALL nk_surface_frame_step_create(nk_surface_frame_step_fn execute,
+                                                      nk_task_fn NK_NULLABLE release,
+                                                      void *NK_NULLABLE user_data,
+                                                      nk_surface_frame_step *out_step NK_OUT);
+
 /* ------------------------------------------------------------------------- */
 /* Surface queries                                                           */
 /* ------------------------------------------------------------------------- */

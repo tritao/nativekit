@@ -3530,8 +3530,12 @@ nkgpu_result nkgpu_frame_begin(nkgpu_renderer h) {
                                  s->value.graphics_api == NK_GRAPHICS_OPENGL_ES;
     /* Explicit APIs acquire a drawable only when a window pass actually needs
        one. Offscreen render and copy passes must not consume a presentation
-       image merely to start a GPU frame. */
-    if (context_backend) {
+       image merely to start a GPU frame. A renderer the render executor owns
+       is made current by activation, from its retained context target: the
+       surface is the platform executor's. */
+    const bool render_owned_context =
+        nk::core::render_executor_physical() && nk_executor_is_current(NK_EXECUTOR_RENDER);
+    if (context_backend && !render_owned_context) {
         const nk_result current = nk_surface_make_current(s->value.surface);
         if (current != NK_OK) {
             if (current == NK_ERROR_SURFACE_LOST) {

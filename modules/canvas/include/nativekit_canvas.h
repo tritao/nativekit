@@ -1157,7 +1157,13 @@ NKCANVAS_API nkcanvas_result nkcanvas_renderer_create(nkcanvas_renderer *out_ren
 NKCANVAS_API nkcanvas_result nkcanvas_renderer_prepare(nkcanvas_renderer renderer,
                                                        nk_surface surface);
 
-/** Borrows the prepared renderer's opaque NativeKit GPU handle value. */
+/**
+ * Borrows the renderer's opaque NativeKit GPU handle value, for GPU work that
+ * shares its device. The renderer lives on the render executor: use the handle
+ * there, such as in a frame step submitted with the renderer's frames. Where
+ * RENDER is a dedicated thread the renderer exists once its first frame has
+ * rendered, and again after device loss; until then the call succeeds with 0.
+ */
 NKCANVAS_API nkcanvas_result nkcanvas_renderer_get_gpu_renderer(
     nkcanvas_renderer renderer, uint32_t *out_gpu_renderer_id NKCANVAS_OUT);
 

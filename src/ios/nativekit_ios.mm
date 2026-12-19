@@ -3471,6 +3471,7 @@ nk_result NK_CALL nk_surface_destroy(nk_handle handle) {
         nk::core::set_error("graphics surface is still shared by another surface");
         return NK_ERROR_INVALID_REQUEST;
     }
+    nk::core::settle_graphics_device_releases(nk_graphics_device{resource->device_handle});
     if (nk_core_graphics_device_has_references(nk_graphics_device{resource->device_handle})) {
         nk::core::set_error("graphics surface still owns retained GPU resources");
         return NK_ERROR_INVALID_REQUEST;

@@ -1,6 +1,9 @@
 #include "nativekit.h"
+#include "nativekit_graphics.h"
 
+#include <atomic>
 #include <cassert>
+#include <chrono>
 #include <thread>
 
 namespace {
@@ -68,10 +71,130 @@ void check_render_thread_choice() {
     assert(init_rendering_on(static_cast<nk_render_thread>(42)) == NK_ERROR_INVALID_ARGUMENT);
 }
 
+struct RenderTaskRecord {
+    std::atomic<int> runs{0};
+    std::atomic<int> cleanups{0};
+    std::atomic<int> executor{NK_EXECUTOR_WORKER};
+    std::thread::id thread;
+};
+
+void NK_CALL record_render_task(void *user_data) {
+    auto *record = static_cast<RenderTaskRecord *>(user_data);
+    record->thread = std::this_thread::get_id();
+    record->executor = nk_executor_current();
+    record->runs++;
+}
+
+void NK_CALL record_render_cleanup(void *user_data) {
+    auto *record = static_cast<RenderTaskRecord *>(user_data);
+    /* Cleanup follows the task, on the same executor. */
+    assert(record->runs == 1 || record->runs == 0);
+    record->cleanups++;
+}
+
+bool wait_for(const std::atomic<int> &value, int expected) {
+    for (int attempt = 0; attempt < 2000 && value.load() != expected; ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return value.load() == expected;
+}
+
+nk_result start_rendering_on(nk_render_thread render_thread) {
+    nk_init_options options{};
+    options.struct_size = sizeof(options);
+    options.api_version = NK_API_VERSION;
+    options.render_thread = render_thread;
+    return nk_init(&options);
+}
+
+void check_render_dispatch() {
+    RenderTaskRecord idle;
+    assert(nk_dispatch_to_render(&record_render_task, &record_render_cleanup, &idle) ==
+           NK_ERROR_NOT_INITIALIZED);
+    assert(idle.cleanups == 0);
+
+    if (start_rendering_on(NK_RENDER_THREAD_DEDICATED) == NK_OK) {
+        assert(nk_dispatch_to_render(nullptr, nullptr, nullptr) == NK_ERROR_INVALID_ARGUMENT);
+        /* The render thread runs the task, then its cleanup, without a poll on the init thread. */
+        RenderTaskRecord record;
+        assert(nk_dispatch_to_render(&record_render_task, &record_render_cleanup, &record) == NK_OK);
+        assert(wait_for(record.cleanups, 1));
+        assert(record.runs == 1);
+        assert(record.executor == NK_EXECUTOR_RENDER);
+        assert(record.thread != std::this_thread::get_id());
+        /* A task without a cleanup runs alone. */
+        RenderTaskRecord bare;
+        assert(nk_dispatch_to_render(&record_render_task, nullptr, &bare) == NK_OK);
+        assert(wait_for(bare.runs, 1));
+        assert(bare.cleanups == 0);
+        nk_shutdown();
+    }
+
+    if (start_rendering_on(NK_RENDER_THREAD_UI) == NK_OK) {
+        /* RENDER aliases the application executor: the task waits for the next poll there. */
+        RenderTaskRecord record;
+        assert(nk_dispatch_to_render(&record_render_task, &record_render_cleanup, &record) == NK_OK);
+        assert(record.runs == 0);
+        assert(poll_once() == NK_EVENT_NONE);
+        assert(record.runs == 1);
+        assert(record.cleanups == 1);
+        assert(record.thread == std::this_thread::get_id());
+        /* Shutdown discards a queued task but still runs its cleanup. */
+        RenderTaskRecord discarded;
+        assert(nk_dispatch_to_render(&record_render_task, &record_render_cleanup, &discarded) ==
+               NK_OK);
+        nk_shutdown();
+        assert(discarded.runs == 0);
+        assert(discarded.cleanups == 1);
+    }
+}
+
+int step_runs = 0;
+int step_releases = 0;
+
+nk_result NK_CALL count_step(void *, const nk_surface_frame_target *) {
+    step_runs++;
+    return NK_OK;
+}
+
+void NK_CALL count_step_release(void *user_data) {
+    assert(user_data == &step_releases);
+    step_releases++;
+}
+
+void check_module_frame_steps() {
+    nk_surface_frame_step step = 0;
+    assert(nk_surface_frame_step_create(nullptr, nullptr, nullptr, &step) ==
+           NK_ERROR_INVALID_ARGUMENT);
+    assert(nk_surface_frame_step_create(&count_step, nullptr, nullptr, nullptr) ==
+           NK_ERROR_INVALID_ARGUMENT);
+    assert(start_rendering_on(NK_RENDER_THREAD_DEFAULT) == NK_OK);
+    /* A step destroyed unsubmitted never runs, and releases its data once. */
+    assert(nk_surface_frame_step_create(&count_step, &count_step_release, &step_releases, &step) ==
+           NK_OK);
+    assert(step != 0);
+    assert(step_releases == 0);
+    assert(nk_surface_frame_step_destroy(step) == NK_OK);
+    assert(step_runs == 0);
+    assert(step_releases == 1);
+    assert(nk_surface_frame_step_destroy(step) == NK_ERROR_INVALID_HANDLE);
+    assert(step_releases == 1);
+    /* Creation is platform-executor work. */
+    std::thread worker([] {
+        nk_surface_frame_step other = 0;
+        assert(nk_surface_frame_step_create(&count_step, &count_step_release, &step_releases,
+                                            &other) != NK_OK);
+    });
+    worker.join();
+    assert(step_releases == 1);
+    nk_shutdown();
+}
+
 } // namespace
 
 int main() {
     check_render_thread_choice();
+    check_render_dispatch();
+    check_module_frame_steps();
 
     TaskRecord record;
     assert(nk_runtime_generation() == 0);
