@@ -506,12 +506,14 @@ extern "C" nkcanvas_result nkcanvas_renderer_get_gpu_renderer(nkcanvas_renderer 
     if (!out_gpu_renderer_id)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     *out_gpu_renderer_id = 0;
-    if (nk::core::render_executor_physical())
-        return NKCANVAS_OK;
     std::lock_guard<std::mutex> lock(renderers_mutex);
     auto *slot = resolve(renderer);
     if (!slot)
         return NKCANVAS_ERROR_INVALID_HANDLE;
+    /* A dedicated render thread creates the backend with the first frame it renders, and again
+       after device loss: until then there is no renderer to borrow. */
+    if (nk::core::render_executor_physical() && (!slot->renderer || !slot->renderer->valid()))
+        return NKCANVAS_OK;
     if (!slot->renderer || !slot->renderer->valid())
         return NKCANVAS_ERROR_RENDERING;
     *out_gpu_renderer_id = slot->renderer->gpuRenderer().id;

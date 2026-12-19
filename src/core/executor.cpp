@@ -128,6 +128,25 @@ struct RenderBarrierState {
     bool done = false;
 };
 
+/** A task queued through nk_dispatch_to_render(), with the cleanup that frees its data. */
+struct PublicRenderTask {
+    nk_task_fn fn = nullptr;
+    nk_task_fn cleanup = nullptr;
+    void *user_data = nullptr;
+};
+
+void NK_CALL run_public_render_task(void *data) {
+    auto *task = static_cast<PublicRenderTask *>(data);
+    task->fn(task->user_data);
+}
+
+void finish_public_render_task(void *data) noexcept {
+    auto *task = static_cast<PublicRenderTask *>(data);
+    if (task->cleanup)
+        nk::core::callback_boundary([task] { task->cleanup(task->user_data); });
+    delete task;
+}
+
 void NK_CALL run_render_barrier(void *data) {
     auto *state = static_cast<RenderBarrierState *>(data);
     if (state && state->fn)
@@ -501,6 +520,27 @@ nk_bool NK_CALL nk_executor_is_current(nk_executor executor) {
         return 0;
     }
     return nk::core::executor_satisfies(executor) ? 1u : 0u;
+}
+
+nk_result NK_CALL nk_dispatch_to_render(nk_task_fn fn, nk_task_fn cleanup, void *user_data) {
+    return nk::core::result_boundary(
+        "unexpected exception while dispatching to the render executor", [&]() -> nk_result {
+            nk::core::clear_error();
+            if (!fn) {
+                nk::core::set_error("nk_task_fn is null");
+                return NK_ERROR_INVALID_ARGUMENT;
+            }
+            auto *task = new (std::nothrow) PublicRenderTask{fn, cleanup, user_data};
+            if (!task)
+                return NK_ERROR_OUT_OF_MEMORY;
+            const nk_result queued =
+                nk::core::dispatch_to_render(run_public_render_task, task,
+                                             finish_public_render_task,
+                                             sizeof(PublicRenderTask));
+            if (queued != NK_OK)
+                delete task;
+            return queued;
+        });
 }
 
 nk_result NK_CALL nk_dispatch_to_app(nk_task_fn fn, void *user_data) {

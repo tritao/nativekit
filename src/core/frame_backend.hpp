@@ -81,6 +81,17 @@ struct FrameStep {
 
 NK_INTERNAL_API nk_result register_frame_step(FrameStep step, nk_surface_frame_step *out_step);
 NK_INTERNAL_API void drain_standalone_frame_completions() noexcept;
+/**
+ * Runs the graphics-image releases that waited for the render executor to bind a frame of
+ * `device`. Call on RENDER while that frame's target is bound.
+ */
+void drain_deferred_graphics_releases(nk_graphics_device device) noexcept;
+/**
+ * Finishes the releases of `device`'s graphics images that wait for the render executor: the render
+ * work queued so far, then the deferred releases. Call on the platform executor before checking
+ * whether a surface still owns images.
+ */
+NK_INTERNAL_API void settle_graphics_device_releases(nk_graphics_device device) noexcept;
 void finish_surface_frame_completions(nk_surface surface) noexcept;
 void mark_surface_frames_lost(nk_surface surface) noexcept;
 bool frame_completions_pending() noexcept;

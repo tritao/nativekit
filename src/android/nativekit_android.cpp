@@ -1067,6 +1067,8 @@ nk_result destroy_surface(nk_handle handle) {
     auto device_surface = resource.get();
     while (device_surface->shared_surface)
         device_surface = device_surface->shared_surface.get();
+    if (device_surface == resource.get())
+        nk::core::settle_graphics_device_releases(nk_graphics_device{resource->handle});
     if (device_surface == resource.get() &&
         nk_core_graphics_device_has_references(nk_graphics_device{resource->handle})) {
         nk::core::set_error("graphics surface still owns retained sampled images");

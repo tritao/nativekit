@@ -632,6 +632,28 @@ NK_API nk_bool NK_CALL nk_executor_is_current(nk_executor executor);
  */
 NK_API nk_result NK_CALL nk_dispatch_to_app(nk_task_fn fn, void *NK_NULLABLE user_data);
 
+/**
+ * Queues native work onto the render executor (NK_EXECUTOR_RENDER).
+ *
+ * Use it for work with render affinity outside a surface frame, such as
+ * releasing GPU resources a module created on the render executor. Where
+ * RENDER aliases the application executor (the web, or
+ * nk_init_options.render_thread asking for the UI thread) the task queues like
+ * nk_dispatch_to_app(). `fn` runs at most once; `cleanup`, when given, runs
+ * exactly once after it, or in its place when the task is discarded at
+ * nk_shutdown(), so it can free `user_data` either way.
+ *
+ * @param fn Non-null task function, run on the render executor.
+ * @param cleanup Optional function that releases `user_data`.
+ * @param user_data Optional opaque value passed to both functions.
+ * @return NK_OK, NK_ERROR_INVALID_ARGUMENT for a null function,
+ *         NK_ERROR_NOT_INITIALIZED without an active runtime, or an error when
+ *         the bounded dispatch queue cannot accept the task. On failure
+ *         neither function runs.
+ */
+NK_API nk_result NK_CALL nk_dispatch_to_render(nk_task_fn fn, nk_task_fn NK_NULLABLE cleanup,
+                                               void *NK_NULLABLE user_data);
+
 #ifdef __cplusplus
 }
 #endif

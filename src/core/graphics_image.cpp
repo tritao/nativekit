@@ -2,6 +2,7 @@
 
 #include "core/error.hpp"
 #include "core/executor.hpp"
+#include "core/frame_backend.hpp"
 #include "core/runtime.hpp"
 
 #include <cstdint>
@@ -69,6 +70,59 @@ void advance_generation(Slot &slot) {
     if (!slot.generation)
         slot.generation = 1;
 }
+/* Releases the backend image of a final reference and retires its slot. On failure the slot keeps
+   one reference, so a later release can retry. */
+nk_result finish_release(nk_graphics_image image, nk_core_graphics_image_release_fn release,
+                         nk_graphics_api api, const void *runtime, nk_graphics_device device,
+                         uint64_t backend_image) noexcept {
+    if (!release(api, runtime, device, backend_image)) {
+        std::lock_guard<std::mutex> lock(registry_mutex);
+        const uint32_t encoded_index = image.id & 0xFFFFu;
+        const uint16_t generation = static_cast<uint16_t>(image.id >> 16);
+        if (encoded_index && encoded_index <= registry.size()) {
+            Slot &slot = registry[encoded_index - 1];
+            if (slot.generation == generation && slot.releasing) {
+                slot.references = 1;
+                slot.releasing = false;
+            }
+        }
+        return NK_ERROR_INVALID_REQUEST;
+    }
+    {
+        std::lock_guard<std::mutex> lock(registry_mutex);
+        const uint32_t encoded_index = image.id & 0xFFFFu;
+        const uint16_t generation = static_cast<uint16_t>(image.id >> 16);
+        if (!encoded_index || encoded_index > registry.size())
+            return NK_ERROR_INVALID_HANDLE;
+        Slot &slot = registry[encoded_index - 1];
+        if (slot.generation != generation || !slot.releasing)
+            return NK_ERROR_INVALID_HANDLE;
+        slot.info = {};
+        slot.runtime = nullptr;
+        slot.backend_image = 0;
+        slot.release = nullptr;
+        slot.releasing = false;
+        release_device_locked(device);
+        advance_generation(slot);
+    }
+    return NK_OK;
+}
+
+/**
+ * A final release waiting for the render executor, which owns the backend's context: it binds that
+ * context only while a frame of the image's device renders, so the release runs there.
+ */
+struct DeferredRelease {
+    nk_graphics_image image{};
+    nk_core_graphics_image_release_fn release = nullptr;
+    nk_graphics_api api = 0;
+    const void *runtime = nullptr;
+    nk_graphics_device device{};
+    uint64_t backend_image = 0;
+};
+
+std::mutex deferred_mutex;
+std::vector<DeferredRelease> deferred_releases;
 } // namespace
 
 extern "C" nk_result NK_CALL nk_core_graphics_image_register(
@@ -83,8 +137,9 @@ extern "C" nk_result NK_CALL nk_core_graphics_image_register(
     out_image->id = 0;
     std::lock_guard<std::mutex> lock(registry_mutex);
     size_t index = 0;
+    /* A slot whose final release is still pending keeps its generation until it finishes. */
     for (; index < registry.size(); ++index)
-        if (!registry[index].references)
+        if (!registry[index].references && !registry[index].releasing)
             break;
     if (index == 0xFFFFu)
         return NK_ERROR_OUT_OF_MEMORY;
@@ -139,37 +194,13 @@ extern "C" nk_result NK_CALL nk_graphics_image_release(nk_graphics_image image) 
         runtime = slot->runtime;
         backend_image = slot->backend_image;
     }
-    if (!release(api, runtime, device, backend_image)) {
-        std::lock_guard<std::mutex> lock(registry_mutex);
-        const uint32_t encoded_index = image.id & 0xFFFFu;
-        const uint16_t generation = static_cast<uint16_t>(image.id >> 16);
-        if (encoded_index && encoded_index <= registry.size()) {
-            Slot &slot = registry[encoded_index - 1];
-            if (slot.generation == generation && slot.releasing) {
-                slot.references = 1;
-                slot.releasing = false;
-            }
-        }
-        return NK_ERROR_INVALID_REQUEST;
+    /* A dedicated render thread owns the backend's context: the release waits for it. */
+    if (nk::core::render_executor_physical() && !nk_executor_is_current(NK_EXECUTOR_RENDER)) {
+        std::lock_guard<std::mutex> lock(deferred_mutex);
+        deferred_releases.push_back({image, release, api, runtime, device, backend_image});
+        return NK_OK;
     }
-    {
-        std::lock_guard<std::mutex> lock(registry_mutex);
-        const uint32_t encoded_index = image.id & 0xFFFFu;
-        const uint16_t generation = static_cast<uint16_t>(image.id >> 16);
-        if (!encoded_index || encoded_index > registry.size())
-            return NK_ERROR_INVALID_HANDLE;
-        Slot &slot = registry[encoded_index - 1];
-        if (slot.generation != generation || !slot.releasing)
-            return NK_ERROR_INVALID_HANDLE;
-        slot.info = {};
-        slot.runtime = nullptr;
-        slot.backend_image = 0;
-        slot.release = nullptr;
-        slot.releasing = false;
-        release_device_locked(device);
-        advance_generation(slot);
-    }
-    return NK_OK;
+    return finish_release(image, release, api, runtime, device, backend_image);
 }
 
 extern "C" nk_result NK_CALL nk_graphics_image_get_info(nk_graphics_image image,
@@ -231,3 +262,38 @@ extern "C" int NK_CALL nk_core_graphics_device_has_references(nk_graphics_device
     std::lock_guard<std::mutex> lock(registry_mutex);
     return device_references.find(device.id) != device_references.end();
 }
+
+namespace {
+void NK_CALL drain_device_releases(void *data) {
+    nk::core::drain_deferred_graphics_releases(*static_cast<const nk_graphics_device *>(data));
+}
+} // namespace
+
+namespace nk::core {
+
+void settle_graphics_device_releases(nk_graphics_device device) noexcept {
+    if (!render_executor_physical())
+        return;
+    // The barrier runs after the render work queued before it, which may release images too.
+    (void)flush_render_executor(drain_device_releases, &device);
+}
+
+void drain_deferred_graphics_releases(nk_graphics_device device) noexcept {
+    std::vector<DeferredRelease> ready;
+    {
+        std::lock_guard<std::mutex> lock(deferred_mutex);
+        auto kept = deferred_releases.begin();
+        for (auto &entry : deferred_releases) {
+            if (entry.device.id == device.id)
+                ready.push_back(entry);
+            else
+                *kept++ = entry;
+        }
+        deferred_releases.erase(kept, deferred_releases.end());
+    }
+    for (const auto &entry : ready)
+        (void)finish_release(entry.image, entry.release, entry.api, entry.runtime, entry.device,
+                             entry.backend_image);
+}
+
+} // namespace nk::core

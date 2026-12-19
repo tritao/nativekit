@@ -8,7 +8,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <unordered_map>
 #include <vector>
 
@@ -71,6 +73,8 @@ void execute_steps(FrameSubmission &submission) noexcept {
     submission.result = ticket.backend.bind(ticket);
     if (submission.result != NK_OK)
         return;
+    if (render_executor_physical())
+        drain_deferred_graphics_releases(ticket.target.device);
     for (const auto &step : submission.steps) {
         submission.result = result_boundary(
             "surface frame step failed", [&] { return step.execute(step.payload.get(), ticket); });
@@ -571,6 +575,40 @@ nk_result NK_CALL nk_surface_frame_submit(nk_surface_frame frame,
         }
         return NK_OK;
     });
+}
+
+nk_result NK_CALL nk_surface_frame_step_create(nk_surface_frame_step_fn execute,
+                                               nk_task_fn release, void *user_data,
+                                               nk_surface_frame_step *out_step) {
+    using namespace nk::core;
+    if (!execute || !out_step)
+        return NK_ERROR_INVALID_ARGUMENT;
+    struct ModuleStep {
+        nk_surface_frame_step_fn execute;
+        nk_task_fn release;
+        void *user_data;
+    };
+    auto *made = new (std::nothrow) ModuleStep{execute, release, user_data};
+    if (!made)
+        return NK_ERROR_OUT_OF_MEMORY;
+    /* The payload's deleter is the one point every path reaches once: after execution, on
+       destroy, and when a dropped frame's submission is released. */
+    std::shared_ptr<void> payload(made, [](void *data) noexcept {
+        auto *step = static_cast<ModuleStep *>(data);
+        if (step->release)
+            callback_boundary([step] { step->release(step->user_data); });
+        delete step;
+    });
+    const auto run = [](void *data, const FrameTicket &ticket) -> nk_result {
+        auto *step = static_cast<ModuleStep *>(data);
+        return step->execute(step->user_data, &ticket.target);
+    };
+    const nk_result registered = register_frame_step({payload, run, nullptr}, out_step);
+    if (registered != NK_OK) {
+        /* Ownership stays with the caller on failure: drop the payload without releasing. */
+        made->release = nullptr;
+    }
+    return registered;
 }
 
 nk_result NK_CALL nk_surface_frame_step_destroy(nk_surface_frame_step step) {
