@@ -56,6 +56,36 @@ struct TextLayoutOptions {
     TextDirection direction = TextDirection::Auto;
 };
 
+/**
+ * A half-open code point range of a text shaped with its own face, size and spacing. A text's runs
+ * cover it in order; the paragraph's line height, wrap, alignment, direction and tab width apply to
+ * all of them.
+ */
+struct TextShapingRun {
+    bool operator==(const TextShapingRun &) const = default;
+    int32_t start = 0;
+    int32_t end = 0;
+    float font_size = 16.0f;
+    float letter_spacing = 0.0f;
+    uint16_t font_weight = 400;
+    FontStyle font_style = FontStyle::Normal;
+    FontFamily family = FontFamily::Default;
+};
+
+/** A text's shaping runs; none for a text shaped by its options alone. */
+using TextShapingRuns = std::vector<TextShapingRun>;
+
+/**
+ * Checks `runs` against a text of `text_count` code points and puts them in their one form: equal
+ * neighbours merged, and a single run folded into `options`, leaving no runs, so a text of one style
+ * is laid out, cached and edited as one shaped by its options. False for runs that are not
+ * nonempty, in order and covering the text, or that hold an invalid size, spacing or weight.
+ */
+bool normalize_shaping_runs(int32_t text_count, TextLayoutOptions &options, TextShapingRuns &runs);
+
+/** The number of code points in a NUL-terminated UTF-8 text. */
+int32_t utf8_codepoint_count(const char *text);
+
 struct GlyphVertex {
     float x;
     float y;
@@ -269,10 +299,15 @@ class NKCANVAS_INTERNAL_API TextEngine {
     bool add_system_fallbacks();
     bool measure_intrinsic_utf8(const char *text, const TextLayoutOptions &options,
                                 TextIntrinsicMetrics *result);
+    bool measure_intrinsic_utf8(const char *text, const TextLayoutOptions &options,
+                                const TextShapingRuns &runs, TextIntrinsicMetrics *result);
     bool layout_utf8(const char *text, float width, float font_size);
     bool layout_utf8(const char *text, float width, const TextLayoutOptions &options);
     bool layout_utf8(const char *text, float width, const TextLayoutOptions &options,
                      TextLayoutResult *result);
+    /** Lays a text out from its shaping runs; a layout with more than one run cannot be edited. */
+    bool layout_utf8(const char *text, float width, const TextLayoutOptions &options,
+                     const TextShapingRuns &runs, TextLayoutResult *result);
     /** Replaces a codepoint range in the active layout, retaining its style and width. */
     bool edit_utf8(int32_t start, int32_t end, const char *replacement, TextLayoutResult *result);
     /**

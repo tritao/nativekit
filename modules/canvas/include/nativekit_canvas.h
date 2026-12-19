@@ -930,6 +930,32 @@ NKCANVAS_API nkcanvas_result nkcanvas_text_layout_update(
     nkcanvas_resource layout, const char *text NKCANVAS_NULLABLE_UTF8, float width,
     const nkcanvas_text_style *text_style, const nkcanvas_paragraph_style *paragraph_style);
 
+/** A half-open code point range of a text shaped with its own font, size, weight, slant and
+ * spacing. */
+typedef struct nkcanvas_text_run {
+    int32_t start;
+    int32_t end;
+    nkcanvas_text_style style;
+} nkcanvas_text_run;
+
+/**
+ * Creates a text layout from shaping runs. The runs cover the text in order, each nonempty; an
+ * empty text takes one run from 0 to 0, which gives its style. Neighbours of equal style shape as
+ * one, and the paragraph style applies to every run. A layout of more than one distinct style
+ * cannot be edited in place: nkcanvas_text_layout_edit fails on it. Null text is empty.
+ */
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_create_runs(
+    nkcanvas_resource fonts, const char *text NKCANVAS_NULLABLE_UTF8, float width,
+    const nkcanvas_text_run *runs NKCANVAS_IN_ARRAY(run_count), uint32_t run_count,
+    const nkcanvas_paragraph_style *paragraph_style, nkcanvas_resource *out_layout NKCANVAS_OUT);
+
+/** Re-shapes an existing layout from shaping runs, as nkcanvas_text_layout_create_runs makes one,
+ * retaining its native resource handle. */
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_update_runs(
+    nkcanvas_resource layout, const char *text NKCANVAS_NULLABLE_UTF8, float width,
+    const nkcanvas_text_run *runs NKCANVAS_IN_ARRAY(run_count), uint32_t run_count,
+    const nkcanvas_paragraph_style *paragraph_style);
+
 /** Replaces a half-open codepoint range using the layout's current width and style.
  * The replacement is UTF-8; null represents an empty string. Invalid ranges leave
  * the layout unchanged. Rendering and geometry use the resulting layout together.
@@ -939,7 +965,7 @@ nkcanvas_text_layout_edit(nkcanvas_resource layout, int32_t start, int32_t end,
                           const char *replacement NKCANVAS_NULLABLE_UTF8);
 
 /** Re-shapes an existing layout with new UTF-8 text while retaining its handle and style; null text
- * is empty. */
+ * is empty. A layout made from runs keeps its first run's style for the new text. */
 NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_text(nkcanvas_resource layout,
                                                            const char *text NKCANVAS_NULLABLE_UTF8);
 

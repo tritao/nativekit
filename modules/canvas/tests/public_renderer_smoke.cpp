@@ -1015,6 +1015,37 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
                      static_cast<unsigned long long>(resource_highwater[5]));
         nk_surface_make_current(surface);
     if (!result) {
+        // A layout from shaping runs: a larger run makes the line taller, runs that leave a gap are
+        // refused, an empty text takes one run from 0 to 0, and a layout of two styles is not
+        // edited in place.
+        const nkcanvas_text_style small{sizeof(small), NKCANVAS_FONT_FAMILY_DEFAULT, 18.0f, 0.0f, 400,
+                                        NKCANVAS_FONT_STYLE_NORMAL};
+        nkcanvas_text_style large = small;
+        large.font_size = 36.0f;
+        const nkcanvas_paragraph_style paragraph{sizeof(paragraph), 0.0f, NKCANVAS_TEXT_WRAP_NONE,
+                                                 NKCANVAS_TEXT_ALIGN_START, NKCANVAS_TEXT_DIRECTION_AUTO};
+        const nkcanvas_text_run one[] = {{0, 9, small}};
+        const nkcanvas_text_run two[] = {{0, 4, small}, {4, 9, large}};
+        const nkcanvas_text_run gap[] = {{0, 4, small}, {5, 9, large}};
+        const nkcanvas_text_run empty[] = {{0, 0, small}};
+        nkcanvas_resource runs_text{};
+        nkcanvas_text_metrics plain{sizeof(plain)}, mixed{sizeof(mixed)};
+        if (nkcanvas_text_layout_create_runs(fonts, "Two sizes", 400.0f, one, 1, &paragraph,
+                                             &runs_text) != NKCANVAS_OK ||
+            nkcanvas_text_layout_measure(runs_text, &plain) != NKCANVAS_OK ||
+            nkcanvas_text_layout_edit(runs_text, 0, 1, "t") != NKCANVAS_OK ||
+            nkcanvas_text_layout_update_runs(runs_text, "Two sizes", 400.0f, two, 2, &paragraph) !=
+                NKCANVAS_OK ||
+            nkcanvas_text_layout_measure(runs_text, &mixed) != NKCANVAS_OK || !(mixed.height > plain.height) ||
+            nkcanvas_text_layout_edit(runs_text, 0, 1, "t") == NKCANVAS_OK ||
+            nkcanvas_text_layout_update_runs(runs_text, "Two sizes", 400.0f, gap, 2, &paragraph) ==
+                NKCANVAS_OK ||
+            nkcanvas_text_layout_update_runs(runs_text, "", 400.0f, empty, 1, &paragraph) != NKCANVAS_OK ||
+            nkcanvas_text_layout_update_runs(runs_text, "", 400.0f, one, 1, &paragraph) == NKCANVAS_OK)
+            result = 33;
+        nkcanvas_resource_destroy(runs_text);
+    }
+    if (!result) {
         // Most of this paragraph lies outside the framebuffer. Uploading all
         // of its quads overflows the fixed glyph stream even though few show.
         const std::string long_word(100000, 'a');

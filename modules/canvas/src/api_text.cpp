@@ -103,9 +103,32 @@ nkcanvas_result text_layout_failure(nkcanvas_result status, const char *stage,
     return status;
 }
 
+// Converts API runs to the engine's: `options` takes the paragraph style and the first run's style,
+// and `out_runs` the runs, which the engine checks against the text.
+bool text_runs_from_api(const char *text, const nkcanvas_text_run *runs, uint32_t run_count,
+                        const nkcanvas_paragraph_style *paragraph_style,
+                        nkcanvas::TextLayoutOptions &options, nkcanvas::TextShapingRuns &out_runs) {
+    if (!runs || run_count == 0 || !text_options_from_api(&runs[0].style, paragraph_style, options))
+        return false;
+    out_runs.clear();
+    if (!text || !*text)
+        return run_count == 1 && runs[0].start == 0 && runs[0].end == 0;
+    out_runs.reserve(run_count);
+    for (uint32_t index = 0; index < run_count; ++index) {
+        nkcanvas::TextLayoutOptions run_options;
+        if (!text_options_from_api(&runs[index].style, paragraph_style, run_options))
+            return false;
+        out_runs.push_back({runs[index].start, runs[index].end, run_options.font_size,
+                            run_options.letter_spacing, run_options.font_weight,
+                            run_options.font_style, run_options.family});
+    }
+    return true;
+}
+
 nkcanvas_result create_text_layout_locked(nkcanvas_resource fonts, const char *text, float width,
                                           const nkcanvas::TextLayoutOptions &options,
-                                          nkcanvas_resource *out_layout) {
+                                          nkcanvas_resource *out_layout,
+                                          const nkcanvas::TextShapingRuns &runs = {}) {
     auto *font_slot = resolve(fonts, nkcanvas::ResourceKind::FontCollection);
     if (!font_slot || (font_slot->fonts.empty() && !font_slot->system_fallbacks))
         return text_layout_failure(NKCANVAS_ERROR_INVALID_HANDLE, "font-collection", fonts, width,
@@ -121,7 +144,8 @@ nkcanvas_result create_text_layout_locked(nkcanvas_resource fonts, const char *t
         return text_layout_failure(allocated, "resource-allocation", fonts, width, options);
     layout_slot->text = std::make_shared<nkcanvas::TextEngine>(shared_fonts);
     const bool engine_valid = layout_slot->text->valid();
-    const bool shaped = engine_valid && layout_slot->text->layout_utf8(text, width, options);
+    const bool shaped =
+        engine_valid && layout_slot->text->layout_utf8(text, width, options, runs, nullptr);
     // Measurement and caret queries do not need rasterized glyphs. Prepare
     // them only when a render command references this layout.
     if (!shaped) {
@@ -178,21 +202,34 @@ extern "C" nkcanvas_result nkcanvas_text_layout_create_styled(
     return create_text_layout_locked(fonts, text ? text : "", width, options, out_layout);
 }
 
-extern "C" nkcanvas_result
-nkcanvas_text_layout_update(nkcanvas_resource layout, const char *text, float width,
-                            const nkcanvas_text_style *text_style,
-                            const nkcanvas_paragraph_style *paragraph_style) {
-    if (!std::isfinite(width) || width <= 0.0f)
-        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+extern "C" nkcanvas_result nkcanvas_text_layout_create_runs(
+    nkcanvas_resource fonts, const char *text, float width, const nkcanvas_text_run *runs,
+    uint32_t run_count, const nkcanvas_paragraph_style *paragraph_style,
+    nkcanvas_resource *out_layout) {
     nkcanvas::TextLayoutOptions options;
-    if (!text_options_from_api(text_style, paragraph_style, options))
-        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    nkcanvas::TextShapingRuns shaping_runs;
+    if (!out_layout || !std::isfinite(width) || width <= 0.0f)
+        return text_layout_failure(NKCANVAS_ERROR_INVALID_ARGUMENT, "arguments", fonts, width,
+                                   options);
+    if (!text_runs_from_api(text, runs, run_count, paragraph_style, options, shaping_runs))
+        return text_layout_failure(NKCANVAS_ERROR_INVALID_ARGUMENT, "styles", fonts, width,
+                                   options);
+    std::lock_guard<std::mutex> lock(resources_mutex);
+    return create_text_layout_locked(fonts, text ? text : "", width, options, out_layout,
+                                     shaping_runs);
+}
+
+namespace {
+
+nkcanvas_result update_text_layout(nkcanvas_resource layout, const char *text, float width,
+                                   const nkcanvas::TextLayoutOptions &options,
+                                   const nkcanvas::TextShapingRuns &runs) {
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
     if (!slot || !slot->text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     nkcanvas::TextLayoutResult shaped;
-    if (!slot->text->layout_utf8(text ? text : "", width, options, &shaped))
+    if (!slot->text->layout_utf8(text ? text : "", width, options, runs, &shaped))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     slot->text_width = width;
     slot->text_options = options;
@@ -205,6 +242,32 @@ nkcanvas_text_layout_update(nkcanvas_resource layout, const char *text, float wi
     slot->visible_line_glyphs.clear();
     show_text_layout(*slot, shaped.id);
     return NKCANVAS_OK;
+}
+
+} // namespace
+
+extern "C" nkcanvas_result
+nkcanvas_text_layout_update(nkcanvas_resource layout, const char *text, float width,
+                            const nkcanvas_text_style *text_style,
+                            const nkcanvas_paragraph_style *paragraph_style) {
+    if (!std::isfinite(width) || width <= 0.0f)
+        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    nkcanvas::TextLayoutOptions options;
+    if (!text_options_from_api(text_style, paragraph_style, options))
+        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    return update_text_layout(layout, text, width, options, {});
+}
+
+extern "C" nkcanvas_result nkcanvas_text_layout_update_runs(
+    nkcanvas_resource layout, const char *text, float width, const nkcanvas_text_run *runs,
+    uint32_t run_count, const nkcanvas_paragraph_style *paragraph_style) {
+    if (!std::isfinite(width) || width <= 0.0f)
+        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    nkcanvas::TextLayoutOptions options;
+    nkcanvas::TextShapingRuns shaping_runs;
+    if (!text_runs_from_api(text, runs, run_count, paragraph_style, options, shaping_runs))
+        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    return update_text_layout(layout, text, width, options, shaping_runs);
 }
 
 extern "C" nkcanvas_result nkcanvas_text_layout_set_text(nkcanvas_resource layout,

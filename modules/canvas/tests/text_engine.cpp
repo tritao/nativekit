@@ -61,6 +61,70 @@ int main() {
             advance(styled, 449, FontStyle::Normal) != regular)
             return 345;
     }
+    // Shaping runs: each run shapes with its own face and size, one style folds into the plain
+    // options, and runs that do not cover the text are refused.
+    {
+        auto faces = std::make_shared<FontCollection>();
+        if (!faces->add_font(NKCANVAS_TEST_FONT_PATH) || !faces->add_font(NKCANVAS_TEST_BOLD_FONT_PATH))
+            return 350;
+        TextEngine engine(faces);
+        TextLayoutOptions options;
+        options.wrap = TextWrapMode::None;
+        const char *text = "Plain bold";
+        const auto run = [](int32_t start, int32_t end, uint16_t weight, float size = 16.0f) {
+            TextShapingRun value;
+            value.start = start;
+            value.end = end;
+            value.font_weight = weight;
+            value.font_size = size;
+            return value;
+        };
+        TextLayoutResult plain;
+        if (!engine.layout_utf8(text, 1000, options, &plain)) return 351;
+        // One style over the whole text, even split in two, is the plain layout itself.
+        TextLayoutResult folded;
+        if (!engine.layout_utf8(text, 1000, options, {run(0, 6, 400), run(6, 10, 400)}, &folded) ||
+            folded.id != plain.id)
+            return 352;
+        TextIntrinsicMetrics all_regular, mixed, all_bold;
+        TextLayoutOptions bold_options = options;
+        bold_options.font_weight = 700;
+        if (!engine.measure_intrinsic_utf8(text, options, &all_regular) ||
+            !engine.measure_intrinsic_utf8(text, options, {run(0, 6, 400), run(6, 10, 700)}, &mixed) ||
+            !engine.measure_intrinsic_utf8(text, bold_options, &all_bold))
+            return 353;
+        if (!(mixed.advance_x > all_regular.advance_x && mixed.advance_x < all_bold.advance_x))
+            return 354;
+        // The measure cache keys the runs: other runs over the same text measure anew.
+        TextIntrinsicMetrics other;
+        if (!engine.measure_intrinsic_utf8(text, options, {run(0, 2, 700), run(2, 10, 400)}, &other) ||
+            other.advance_x == mixed.advance_x || !(other.advance_x > all_regular.advance_x))
+            return 355;
+        // A larger run makes the line taller, and the layout reports a line per hard break.
+        TextLayoutResult sized;
+        if (!engine.layout_utf8(text, 1000, options, {run(0, 6, 400), run(6, 10, 400, 32.0f)}, &sized) ||
+            !(sized.bounds.height > plain.bounds.height) || sized.lines.size() != 1)
+            return 356;
+        // A layout of runs is cached by them and is not edited in place.
+        TextLayoutResult again;
+        if (!engine.layout_utf8(text, 1000, options, {run(0, 6, 400), run(6, 10, 400, 32.0f)}, &again) ||
+            again.id != sized.id || engine.edit_utf8(0, 1, "p", nullptr))
+            return 357;
+        // Runs must be nonempty, in order and cover the text.
+        TextLayoutResult refused;
+        if (engine.layout_utf8(text, 1000, options, {run(0, 6, 400), run(7, 10, 700)}, &refused) ||
+            engine.layout_utf8(text, 1000, options, {run(0, 6, 400), run(5, 10, 700)}, &refused) ||
+            engine.layout_utf8(text, 1000, options, {run(0, 6, 400), run(6, 11, 700)}, &refused) ||
+            engine.layout_utf8(text, 1000, options, {run(0, 6, 400)}, &refused) ||
+            engine.layout_utf8(text, 1000, options, {run(0, 0, 400), run(0, 10, 700)}, &refused) ||
+            engine.layout_utf8(text, 1000, options, {run(0, 10, 1000)}, &refused))
+            return 358;
+        // Code points, not bytes: a run boundary after a two-byte character.
+        TextLayoutResult accented;
+        if (!engine.layout_utf8("é bold", 1000, options, {run(0, 2, 400), run(2, 6, 700)}, &accented) ||
+            accented.lines.size() != 1 || accented.lines[0].text_length != std::strlen("é bold"))
+            return 359;
+    }
     // Physical terminal cells must not inherit proportional/fallback advances.
     {
         auto fonts = std::make_shared<FontCollection>();

@@ -1592,6 +1592,29 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
     return true;
 }
 
+// Text of one style only: runs of more than one style are refused until the browser engine lays
+// them out.
+bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOptions &options,
+                                        const TextShapingRuns &runs, TextIntrinsicMetrics *result) {
+    TextLayoutOptions normalized = options;
+    TextShapingRuns normalized_runs = runs;
+    if (!text || !normalize_shaping_runs(utf8_codepoint_count(text), normalized, normalized_runs) ||
+        !normalized_runs.empty())
+        return false;
+    return measure_intrinsic_utf8(text, normalized, result);
+}
+
+bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOptions &options,
+                             const TextShapingRuns &runs, TextLayoutResult *result) {
+    TextLayoutOptions normalized = options;
+    TextShapingRuns normalized_runs = runs;
+    const char *source = text ? text : "";
+    if (!normalize_shaping_runs(utf8_codepoint_count(source), normalized, normalized_runs) ||
+        !normalized_runs.empty())
+        return false;
+    return layout_utf8(source, width, normalized, result);
+}
+
 bool TextEngine::layout_utf8(const char *text, float width, float font_size) {
     TextLayoutOptions opts{};
     opts.font_size = font_size;

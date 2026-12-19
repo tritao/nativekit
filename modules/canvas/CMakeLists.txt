@@ -58,6 +58,7 @@ else()
         "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/text_engine_navigation.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/system_fonts.cpp")
 endif()
+list(APPEND NKCANVAS_TEXT_ENGINE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/prepare/text_runs.cpp")
 set(NKCANVAS_RENDERER_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/render/canvas_renderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/render/canvas_renderer_draw.cpp"

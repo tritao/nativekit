@@ -6,6 +6,7 @@
 #include "image_decode.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -186,9 +187,19 @@ static constexpr float kIntrinsicLayoutWidth = 1000000.0f;
 
 bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOptions &options,
                                         TextIntrinsicMetrics *result) {
-    if (!valid() || !text || !std::isfinite(options.font_size) || options.font_size <= 0.0f ||
-        !std::isfinite(options.letter_spacing) || !std::isfinite(options.line_height) ||
-        options.line_height < 0.0f)
+    return measure_intrinsic_utf8(text, options, {}, result);
+}
+
+bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOptions &given_options,
+                                        const TextShapingRuns &given_runs,
+                                        TextIntrinsicMetrics *result) {
+    if (!valid() || !text || !std::isfinite(given_options.font_size) ||
+        given_options.font_size <= 0.0f || !std::isfinite(given_options.letter_spacing) ||
+        !std::isfinite(given_options.line_height) || given_options.line_height < 0.0f)
+        return false;
+    TextLayoutOptions options = given_options;
+    TextShapingRuns runs = given_runs;
+    if (!runs.empty() && !normalize_shaping_runs(utf8_codepoint_count(text), options, runs))
         return false;
 
     constexpr std::size_t max_cached_measurements = 8192;
@@ -207,6 +218,15 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
     cache_key.append(reinterpret_cast<const char *>(key_face), sizeof(key_face));
     const uint32_t key_direction = static_cast<uint32_t>(options.direction);
     cache_key.append(reinterpret_cast<const char *>(&key_direction), sizeof(key_direction));
+    for (const TextShapingRun &run : runs) {
+        const int32_t key_range[] = {run.start, run.end};
+        const float key_run_floats[] = {run.font_size, run.letter_spacing};
+        const uint32_t key_run_face[] = {static_cast<uint32_t>(run.family), run.font_weight,
+                                         static_cast<uint32_t>(run.font_style)};
+        cache_key.append(reinterpret_cast<const char *>(key_range), sizeof(key_range));
+        cache_key.append(reinterpret_cast<const char *>(key_run_floats), sizeof(key_run_floats));
+        cache_key.append(reinterpret_cast<const char *>(key_run_face), sizeof(key_run_face));
+    }
     if (const auto cached = state_->intrinsic_cache.find(cache_key);
         cached != state_->intrinsic_cache.end()) {
         if (result)
@@ -222,7 +242,7 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
     // was.
     const TextLayoutId active = state_->active_layout_id;
     TextLayoutResult shaped;
-    const bool laid_out = layout_utf8(text, kIntrinsicLayoutWidth, unwrapped, &shaped);
+    const bool laid_out = layout_utf8(text, kIntrinsicLayoutWidth, unwrapped, runs, &shaped);
     state_->active_layout_id = active;
     if (!laid_out || shaped.id == 0)
         return false;
@@ -255,16 +275,25 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
 
 bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOptions &options,
                              TextLayoutResult *result) {
+    return layout_utf8(text, width, options, {}, result);
+}
+
+bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOptions &given_options,
+                             const TextShapingRuns &given_runs, TextLayoutResult *result) {
     if (!valid() || !text || !std::isfinite(width) || width <= 0.0f ||
-        !std::isfinite(options.font_size) || options.font_size <= 0.0f ||
-        !std::isfinite(options.letter_spacing) || !std::isfinite(options.line_height) ||
-        options.line_height < 0.0f)
+        !std::isfinite(given_options.font_size) || given_options.font_size <= 0.0f ||
+        !std::isfinite(given_options.letter_spacing) ||
+        !std::isfinite(given_options.line_height) || given_options.line_height < 0.0f)
+        return false;
+    TextLayoutOptions options = given_options;
+    TextShapingRuns runs = given_runs;
+    if (!runs.empty() && !normalize_shaping_runs(utf8_codepoint_count(text), options, runs))
         return false;
     TextScratchScope scratch(state_->temporary);
     const uint64_t font_generation = state_->font_collection->generation();
     const std::string_view key_text(text);
     auto [first_candidate, last_candidate] =
-        state_->layout_index.equal_range(State::layout_key(key_text, options, font_generation));
+        state_->layout_index.equal_range(State::layout_key(key_text, options, runs, font_generation));
     // A layout of the same text shaped the same way, at another width, wrap mode or alignment: a
     // miss lays it out again from its shaping instead of shaping the text again.
     std::shared_ptr<const skb_layout_t> reflow_source;
@@ -283,7 +312,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
                                   cached.options.family == options.family &&
                                   cached.options.font_weight == options.font_weight &&
                                   cached.options.font_style == options.font_style &&
-                                  cached.options.direction == options.direction;
+                                  cached.options.direction == options.direction &&
+                                  cached.runs == runs;
         if (same_shaping && !reflow_source)
             reflow_source = cached.layout;
         const bool same_placement = cached.width == width && cached.options.wrap == options.wrap &&
@@ -328,16 +358,23 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
         options.direction == TextDirection::Ltr   ? SKB_DIRECTION_LTR
         : options.direction == TextDirection::Rtl ? SKB_DIRECTION_RTL
                                                   : SKB_DIRECTION_AUTO;
-    const skb_attribute_t attributes[] = {
-        skb_attribute_make_font_size(options.font_size),
-        skb_attribute_make_font_family(static_cast<uint8_t>(options.family)),
-        skb_attribute_make_font_weight(skribidi_weight(options.font_weight)),
-        skb_attribute_make_font_style(options.font_style == FontStyle::Italic ? SKB_STYLE_ITALIC
-                                                                              : SKB_STYLE_NORMAL),
-        skb_attribute_make_letter_spacing(options.letter_spacing),
-        skb_attribute_make_line_height(line_height_type, options.line_height),
-        skb_attribute_make_paint_color(SKB_PAINT_TEXT, SKB_PAINT_STATE_DEFAULT,
-                                       skb_rgba(255, 255, 255, 255))};
+    using RunAttributes = std::array<skb_attribute_t, 7>;
+    const auto run_attributes = [&](float font_size, FontFamily family, uint16_t weight,
+                                    FontStyle style, float letter_spacing) {
+        return RunAttributes{
+            skb_attribute_make_font_size(font_size),
+            skb_attribute_make_font_family(static_cast<uint8_t>(family)),
+            skb_attribute_make_font_weight(skribidi_weight(weight)),
+            skb_attribute_make_font_style(style == FontStyle::Italic ? SKB_STYLE_ITALIC
+                                                                     : SKB_STYLE_NORMAL),
+            skb_attribute_make_letter_spacing(letter_spacing),
+            skb_attribute_make_line_height(line_height_type, options.line_height),
+            skb_attribute_make_paint_color(SKB_PAINT_TEXT, SKB_PAINT_STATE_DEFAULT,
+                                           skb_rgba(255, 255, 255, 255))};
+    };
+    const RunAttributes attributes =
+        run_attributes(options.font_size, options.family, options.font_weight, options.font_style,
+                       options.letter_spacing);
     const skb_attribute_t layout_attributes[] = {
         skb_attribute_make_text_wrap(wrap), skb_attribute_make_horizontal_align(align),
         skb_attribute_make_text_base_direction(base_direction),
@@ -353,17 +390,42 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     skb_layout_t *native =
         reflow_source ? skb_layout_create_reflowed(reflow_source.get(), state_->temporary, &params)
                       : nullptr;
-    if (native)
+    const auto offsets = utf8_codepoint_offsets(text);
+    if (native) {
         ++state_->layout_reflows;
-    else
-        native = skb_layout_create_utf8(state_->temporary, &params, text, -1,
-                                        SKB_ATTRIBUTE_SET_FROM_STATIC_ARRAY(attributes));
+    } else if (runs.empty()) {
+        native = skb_layout_create_utf8(
+            state_->temporary, &params, text, -1,
+            skb_attribute_set_t{attributes.data(), static_cast<int32_t>(attributes.size())});
+    } else {
+        // Each run is one content run: its own face, size and spacing over its code points.
+        std::vector<RunAttributes> per_run;
+        per_run.reserve(runs.size());
+        std::vector<skb_content_run_t> content;
+        content.reserve(runs.size());
+        for (const TextShapingRun &run : runs) {
+            if (static_cast<std::size_t>(run.end) >= offsets.size())
+                return false;
+            per_run.push_back(run_attributes(run.font_size, run.family, run.font_weight,
+                                             run.font_style, run.letter_spacing));
+            const std::size_t start = offsets[static_cast<std::size_t>(run.start)];
+            const std::size_t end = offsets[static_cast<std::size_t>(run.end)];
+            content.push_back(skb_content_run_make_utf8(
+                text + start, static_cast<int32_t>(end - start),
+                skb_attribute_set_t{per_run.back().data(),
+                                    static_cast<int32_t>(per_run.back().size())},
+                0));
+        }
+        native = skb_layout_create_from_runs(state_->temporary, &params, content.data(),
+                                             static_cast<int32_t>(content.size()));
+    }
     retained->layout = own_native_layout(native, state_->font_collection);
     if (!retained->layout)
         return false;
     retained->text = text;
     retained->width = width;
     retained->options = options;
+    retained->runs = std::move(runs);
     retained->font_generation = font_generation;
     retained->last_used = ++state_->layout_use_sequence;
     TextLayoutResult layout_result;
@@ -374,7 +436,6 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     const skb_rect2_t layout_bounds = skb_layout_get_bounds(retained->layout.get());
     layout_result.bounds = {layout_bounds.x, layout_bounds.y, layout_bounds.width,
                             layout_bounds.height};
-    const auto offsets = utf8_codepoint_offsets(text);
     const int32_t lines_count = skb_layout_get_lines_count(retained->layout.get());
     const float native_baseline =
         lines_count > 0 ? skb_layout_get_line_at(retained->layout.get(), 0).baseline : 0.0f;
@@ -494,7 +555,8 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
     if (state_->mutability == TextLayoutMutability::Immutable)
         return false;
     auto *current = active_layout(*state_);
-    if (!current || start < 0 || end < start || !replacement)
+    // An edit cannot say which run inserted text belongs to.
+    if (!current || !current->runs.empty() || start < 0 || end < start || !replacement)
         return false;
     TextScratchScope scratch(state_->temporary);
     std::size_t byte_start = 0;

@@ -44,6 +44,8 @@ struct TextEngine::State {
         std::string text;
         float width = 0.0f;
         TextLayoutOptions options{};
+        // In their one form (normalize_shaping_runs): empty for text of one style.
+        TextShapingRuns runs;
         uint64_t font_generation = 0;
         uint64_t last_used = 0;
         /* How many hold it; while none does, where it stands among the unheld layouts. */
@@ -116,7 +118,7 @@ struct TextEngine::State {
     // Wrap mode and alignment are left out: they only place lines, and a lookup compares them per
     // candidate.
     static uint64_t layout_key(std::string_view text, const TextLayoutOptions &options,
-                               uint64_t font_generation) {
+                               const TextShapingRuns &runs, uint64_t font_generation) {
         uint64_t hash = 1469598103934665603ull;
         const auto mix = [&](const void *data, std::size_t size) {
             const auto *bytes = static_cast<const unsigned char *>(data);
@@ -134,17 +136,26 @@ struct TextEngine::State {
         mix(&options.font_weight, sizeof(options.font_weight));
         mix(&options.font_style, sizeof(options.font_style));
         mix(&options.direction, sizeof(options.direction));
+        for (const TextShapingRun &run : runs) {
+            mix(&run.start, sizeof(run.start));
+            mix(&run.end, sizeof(run.end));
+            mix(&run.font_size, sizeof(run.font_size));
+            mix(&run.letter_spacing, sizeof(run.letter_spacing));
+            mix(&run.font_weight, sizeof(run.font_weight));
+            mix(&run.font_style, sizeof(run.font_style));
+            mix(&run.family, sizeof(run.family));
+        }
         mix(&font_generation, sizeof(font_generation));
         return hash;
     }
 
     void index_layout(TextLayoutId id, const RetainedLayout &layout) {
-        layout_index.emplace(layout_key(layout.text, layout.options, layout.font_generation), id);
+        layout_index.emplace(layout_key(layout.text, layout.options, layout.runs, layout.font_generation), id);
     }
 
     void unindex_layout(TextLayoutId id, const RetainedLayout &layout) {
         auto [first, last] = layout_index.equal_range(
-            layout_key(layout.text, layout.options, layout.font_generation));
+            layout_key(layout.text, layout.options, layout.runs, layout.font_generation));
         for (auto entry = first; entry != last; ++entry)
             if (entry->second == id) {
                 layout_index.erase(entry);
