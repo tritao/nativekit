@@ -225,6 +225,10 @@ struct AccessibilityFields {
     uint32_t column_span = 0;
     uint32_t hierarchy_level = 0;
     nk_accessibility_orientation orientation = NK_ACCESSIBILITY_ORIENTATION_UNSPECIFIED;
+    float clip_x = 0;
+    float clip_y = 0;
+    float clip_width = 0;
+    float clip_height = 0;
 };
 
 struct WebAccessibilityActionSpec {

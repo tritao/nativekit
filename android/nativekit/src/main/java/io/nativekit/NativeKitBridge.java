@@ -355,6 +355,10 @@ final class NativeKitBridge {
             float y;
             float width;
             float height;
+            float clipX;
+            float clipY;
+            float clipWidth;
+            float clipHeight;
             String label;
             String value;
             double numericValue;
@@ -446,13 +450,14 @@ final class NativeKitBridge {
             return origin;
         }
 
-        /* Where a node is on the surface, in logical pixels: placed in its space and clipped by
-           the edges its ancestors clip, through those its bounds are relative to, as
-           core/accessibility_tree.hpp resolves it. */
+        /* Where a node is on the surface, in logical pixels: placed in its space and clipped, on
+           the axes each clips, by its own clip rectangle and those of the ancestors its bounds are
+           relative through, as core/accessibility_tree.hpp resolves it. */
         private RectF semanticBounds(SemanticNode node) {
             PointF space = semanticSpace(node);
-            float left = Float.NEGATIVE_INFINITY, top = Float.NEGATIVE_INFINITY;
-            float right = Float.POSITIVE_INFINITY, bottom = Float.POSITIVE_INFINITY;
+            RectF clip = new RectF(Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY,
+                                   Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY);
+            clipTo(clip, node, space);
             SemanticNode at = node;
             for (int depth = 0; (at.flags & ACCESSIBILITY_NODE_RELATIVE_BOUNDS) != 0 &&
                                 depth <= semanticNodes.size(); ++depth) {
@@ -460,20 +465,25 @@ final class NativeKitBridge {
                 if (parent == null)
                     break;
                 at = parent;
-                PointF origin = semanticSpace(at);
-                if ((at.flags & ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY) != 0) {
-                    left = Math.max(left, origin.x + at.x);
-                    right = Math.min(right, origin.x + at.x + at.width);
-                }
-                if ((at.flags & ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY) != 0) {
-                    top = Math.max(top, origin.y + at.y);
-                    bottom = Math.min(bottom, origin.y + at.y + at.height);
-                }
+                clipTo(clip, at, semanticSpace(at));
             }
-            float x = Math.max(space.x + node.x, left), y = Math.max(space.y + node.y, top);
-            float width = Math.max(0, Math.min(space.x + node.x + node.width, right) - x);
-            float height = Math.max(0, Math.min(space.y + node.y + node.height, bottom) - y);
+            float x = Math.max(space.x + node.x, clip.left);
+            float y = Math.max(space.y + node.y, clip.top);
+            float width = Math.max(0, Math.min(space.x + node.x + node.width, clip.right) - x);
+            float height = Math.max(0, Math.min(space.y + node.y + node.height, clip.bottom) - y);
             return new RectF(x, y, x + width, y + height);
+        }
+
+        /* Narrows `clip` to `at`'s clip rectangle on the axes it clips, `at` placed at `origin`. */
+        private static void clipTo(RectF clip, SemanticNode at, PointF origin) {
+            if ((at.flags & ACCESSIBILITY_NODE_CLIPS_HORIZONTALLY) != 0) {
+                clip.left = Math.max(clip.left, origin.x + at.x + at.clipX);
+                clip.right = Math.min(clip.right, origin.x + at.x + at.clipX + at.clipWidth);
+            }
+            if ((at.flags & ACCESSIBILITY_NODE_CLIPS_VERTICALLY) != 0) {
+                clip.top = Math.max(clip.top, origin.y + at.y + at.clipY);
+                clip.bottom = Math.min(clip.bottom, origin.y + at.y + at.clipY + at.clipHeight);
+            }
         }
 
         private int semanticDepth(SemanticNode node) {
@@ -834,6 +844,7 @@ final class NativeKitBridge {
 
         void setSemanticNode(int id, int parent, int childIndex, int role, int states,
                              int actions, int flags, float x, float y, float width, float height,
+                             float clipX, float clipY, float clipWidth, float clipHeight,
                              String label, String value, double numericValue,
                              double numericMinimum, double numericMaximum, int textStart,
                              int documentLength, int selectionStart, int selectionEnd) {
@@ -849,6 +860,10 @@ final class NativeKitBridge {
             node.y = y;
             node.width = width;
             node.height = height;
+            node.clipX = clipX;
+            node.clipY = clipY;
+            node.clipWidth = clipWidth;
+            node.clipHeight = clipHeight;
             node.label = label;
             node.value = value;
             node.numericValue = numericValue;
@@ -1632,13 +1647,15 @@ final class NativeKitBridge {
     static void setSurfaceAccessibilityNode(SurfaceView view, int id, int parent,
                                              int childIndex, int role, int states, int actions,
                                              int flags, float x, float y, float width,
-                                             float height,
+                                             float height, float clipX, float clipY,
+                                             float clipWidth, float clipHeight,
                                              String label, String value, double numericValue,
                                              double numericMinimum, double numericMaximum,
                                              int textStart, int documentLength,
                                              int selectionStart, int selectionEnd) {
         ((NativeSurfaceView)view).setSemanticNode(id, parent, childIndex, role, states, actions,
-            flags, x, y, width, height, label, value, numericValue, numericMinimum, numericMaximum,
+            flags, x, y, width, height, clipX, clipY, clipWidth, clipHeight, label, value,
+            numericValue, numericMinimum, numericMaximum,
             textStart, documentLength, selectionStart, selectionEnd);
     }
 
@@ -1664,13 +1681,15 @@ final class NativeKitBridge {
                 surface.removeSemanticNode(id);
             for (int index = 0; index < labels.length; ++index) {
                 int integers = index * 11;
-                int rectangle = index * 4;
+                int rectangle = index * 8;
                 int range = index * 3;
                 surface.setSemanticNode(nodes[integers], nodes[integers + 1],
                     nodes[integers + 2], nodes[integers + 3], nodes[integers + 4],
                     nodes[integers + 5], nodes[integers + 10], bounds[rectangle],
                     bounds[rectangle + 1],
-                    bounds[rectangle + 2], bounds[rectangle + 3], labels[index], values[index],
+                    bounds[rectangle + 2], bounds[rectangle + 3], bounds[rectangle + 4],
+                    bounds[rectangle + 5], bounds[rectangle + 6], bounds[rectangle + 7],
+                    labels[index], values[index],
                     ranges[range], ranges[range + 1], ranges[range + 2], nodes[integers + 6],
                     nodes[integers + 7], nodes[integers + 8], nodes[integers + 9]);
             }

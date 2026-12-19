@@ -232,6 +232,10 @@ struct GtkAccessibilityNode {
     float y = 0;
     float width = 0;
     float height = 0;
+    float clip_x = 0;
+    float clip_y = 0;
+    float clip_width = 0;
+    float clip_height = 0;
     std::string label;
     std::string value;
     double numeric_value = 0;
@@ -1489,8 +1493,8 @@ bool copy_gtk_accessibility_node(const nk_accessibility_node &node,
            NK_ACCESSIBILITY_CAN_SHOW_CONTEXT_MENU | NK_ACCESSIBILITY_CAN_SCROLL_INTO_VIEW)) ||
         !std::isfinite(node.x) || !std::isfinite(node.y) || !std::isfinite(node.width) ||
         !std::isfinite(node.height) || node.width < 0 || node.height < 0 ||
-        !std::isfinite(node.numeric_value) || !std::isfinite(node.numeric_minimum) ||
-        !std::isfinite(node.numeric_maximum) ||
+        !nk::core::accessibility_clip_valid(node) || !std::isfinite(node.numeric_value) ||
+        !std::isfinite(node.numeric_minimum) || !std::isfinite(node.numeric_maximum) ||
         (node.role == NK_ACCESSIBILITY_SLIDER &&
          (node.numeric_minimum > node.numeric_maximum ||
           node.numeric_value < node.numeric_minimum || node.numeric_value > node.numeric_maximum)))
@@ -1518,6 +1522,10 @@ bool copy_gtk_accessibility_node(const nk_accessibility_node &node,
     copy.y = node.y;
     copy.width = node.width;
     copy.height = node.height;
+    copy.clip_x = node.clip_x;
+    copy.clip_y = node.clip_y;
+    copy.clip_width = node.clip_width;
+    copy.clip_height = node.clip_height;
     copy.label = node.label ? node.label : "";
     copy.value = value;
     copy.numeric_value = node.numeric_value;

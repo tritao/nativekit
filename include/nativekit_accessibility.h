@@ -270,10 +270,12 @@ enum NK_FLAGS(nk_accessibility_node_flags) {
      * surface-local and final: neither placed nor clipped by the ancestors.
      */
     NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS = 1u << 0,
-    /** Descendants with relative bounds are clipped at this node's left and right edges. */
-    NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY = 1u << 1,
-    /** Descendants with relative bounds are clipped at this node's top and bottom edges. */
-    NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY = 1u << 2
+    /** The node and its descendants with relative bounds are clipped at its clip rectangle's left
+       and right. */
+    NK_ACCESSIBILITY_NODE_CLIPS_HORIZONTALLY = 1u << 1,
+    /** The node and its descendants with relative bounds are clipped at its clip rectangle's top
+       and bottom. */
+    NK_ACCESSIBILITY_NODE_CLIPS_VERTICALLY = 1u << 2
 };
 
 /** Unicode code-point offset used by accessibility text APIs. */
@@ -365,6 +367,20 @@ typedef struct nk_accessibility_node {
     uint32_t hierarchy_level;
     /** Generic collection orientation. */
     nk_accessibility_orientation orientation;
+    /**
+     * The rectangle the node and its descendants with relative bounds are clipped
+     * to, on the axes the NK_ACCESSIBILITY_NODE_CLIPS_* flags name, relative to
+     * this node's top-left corner: (0, 0, width, height) clips its descendants at
+     * its own edges. It may be another, as for a node clipped to the bounds of a
+     * container that is not itself projected. Width and height must be non-negative.
+     */
+    float clip_x;
+    /** Top edge of the clip rectangle, relative to this node's top edge. */
+    float clip_y;
+    /** Width of the clip rectangle in logical pixels. */
+    float clip_width;
+    /** Height of the clip rectangle in logical pixels. */
+    float clip_height;
 } nk_accessibility_node;
 
 /**

@@ -100,8 +100,8 @@ final class NativeKitAccessibilityValues {
     static final int ACCESSIBILITY_GRANULARITY_PAGE = 5;
 
     static final int ACCESSIBILITY_NODE_RELATIVE_BOUNDS = 1;
-    static final int ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY = 2;
-    static final int ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY = 4;
+    static final int ACCESSIBILITY_NODE_CLIPS_HORIZONTALLY = 2;
+    static final int ACCESSIBILITY_NODE_CLIPS_VERTICALLY = 4;
 
     private NativeKitAccessibilityValues() {}
 }

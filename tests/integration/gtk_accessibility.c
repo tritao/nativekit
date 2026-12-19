@@ -176,8 +176,9 @@ static void check_relative_bounds(nk_surface surface) {
     tree[0].y = 20;
     tree[0].width = 100;
     tree[0].height = 50;
-    tree[0].flags =
-        NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS | NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY;
+    tree[0].flags = NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS | NK_ACCESSIBILITY_NODE_CLIPS_VERTICALLY;
+    tree[0].clip_width = 100;
+    tree[0].clip_height = 50;
     tree[1] = make_node(2, 1, NK_ACCESSIBILITY_GROUP, "Content", NULL);
     tree[1].width = 100;
     tree[1].height = 200;
@@ -215,6 +216,23 @@ static void check_relative_bounds(nk_surface surface) {
     assert(apply(surface, &scrolled, 1, NULL, 0) == NK_OK);
     extents(row, viewport, &x, &y, &width, &height);
     assert(height == 0);
+
+    /* A clip rectangle other than the node's edges: the content clips its rows horizontally from
+       20 left of its edge to 60, as content clipped to a container it does not fill. */
+    nk_accessibility_node clipped = tree[1];
+    clipped.flags =
+        NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS | NK_ACCESSIBILITY_NODE_CLIPS_HORIZONTALLY;
+    clipped.clip_x = -20;
+    clipped.clip_width = 80;
+    clipped.clip_height = 200;
+    assert(apply(surface, &clipped, 1, NULL, 0) == NK_OK);
+    extents(row, viewport, &x, &y, &width, &height);
+    assert(x == 5 && y == 30 && width == 55 && height == 20);
+    /* The content itself is clipped at 60 too, and still by the viewport below 50. */
+    extents(content, viewport, &x, &y, &width, &height);
+    assert(x == 0 && y == 0 && width == 60 && height == 50);
+    clipped.clip_width = -1;
+    assert(apply(surface, &clipped, 1, NULL, 0) != NK_OK);
 
     nk_accessibility_node unknown = tree[2];
     unknown.flags = 1u << 7;

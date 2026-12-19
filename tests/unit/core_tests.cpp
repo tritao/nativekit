@@ -1,3 +1,4 @@
+#include "core/accessibility_tree.hpp"
 #include "core/boundary.hpp"
 #include "core/event_queue.hpp"
 #include "core/frame_request.hpp"
@@ -156,8 +157,56 @@ void text_edit_history_contract() {
 }
 } // namespace
 
+/* A node a relative descendant resolves through, as a backend keeps it. */
+struct AccessibilityBoundsNode {
+    nk_accessibility_node_id parent = NK_ACCESSIBILITY_ROOT;
+    nk_accessibility_node_flags flags = 0;
+    float x = 0, y = 0, width = 0, height = 0;
+    float clip_x = 0, clip_y = 0, clip_width = 0, clip_height = 0;
+};
+
+/* Descendants are clipped to an ancestor's clip rectangle, which need not be its own edges, on the
+   axes it clips. */
+static void accessibility_clip_contract() {
+    std::unordered_map<nk_accessibility_node_id, AccessibilityBoundsNode> nodes;
+    auto &panel = nodes[1];
+    panel.flags = NK_ACCESSIBILITY_NODE_CLIPS_HORIZONTALLY | NK_ACCESSIBILITY_NODE_CLIPS_VERTICALLY;
+    panel.x = 10;
+    panel.y = 10;
+    panel.width = 50;
+    panel.height = 40;
+    // Clipped to a container wider than the panel: from 0 to 100 across, 5 to 65 down.
+    panel.clip_x = -10;
+    panel.clip_y = -5;
+    panel.clip_width = 100;
+    panel.clip_height = 60;
+    auto &row = nodes[2];
+    row.parent = 1;
+    row.flags = NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS;
+    row.x = -20;
+    row.width = 200;
+    row.height = 20;
+    auto bounds = nk::core::accessibility_bounds(nodes, 2);
+    NK_CHECK(bounds.x == 0 && bounds.y == 10 && bounds.width == 100 && bounds.height == 20);
+    nodes[1].flags = NK_ACCESSIBILITY_NODE_CLIPS_VERTICALLY;
+    bounds = nk::core::accessibility_bounds(nodes, 2);
+    NK_CHECK(bounds.x == -10 && bounds.width == 200);
+    // The node itself is clipped too: to 0..30 across, it keeps 20 of its 50.
+    nodes[1].flags = NK_ACCESSIBILITY_NODE_CLIPS_HORIZONTALLY;
+    nodes[1].clip_width = 30;
+    bounds = nk::core::accessibility_bounds(nodes, 1);
+    NK_CHECK(bounds.x == 10 && bounds.width == 20 && bounds.height == 40);
+
+    nk_accessibility_node node{};
+    node.clip_width = 1;
+    NK_CHECK(nk::core::accessibility_clip_valid(node));
+    node.clip_height = -1;
+    NK_CHECK(!nk::core::accessibility_clip_valid(node));
+}
+
 int main() {
     text_input_geometry_contract();
+    accessibility_clip_contract();
     text_edit_history_contract();
     nk_accessibility_node accessibility_node{};
     accessibility_node.struct_size = sizeof(accessibility_node);

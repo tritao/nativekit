@@ -212,7 +212,9 @@ int main(void) {
     scroll[0].width = 100;
     scroll[0].height = 50;
     scroll[0].flags =
-        NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS | NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY;
+        NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS | NK_ACCESSIBILITY_NODE_CLIPS_VERTICALLY;
+    scroll[0].clip_width = 100;
+    scroll[0].clip_height = 50;
     scroll[1] = make_node(11, 10, NK_ACCESSIBILITY_GROUP, 0, "Content", NULL);
     scroll[1].width = 100;
     scroll[1].height = 200;
@@ -273,7 +275,9 @@ int main(void) {
     // A second button starts with its own defaults. The same element can then switch
     // between surface and parent coordinates and clear a previously set clip.
     nk_accessibility_node row_patch = scroll[2];
-    row_patch.flags = NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY;
+    row_patch.flags = NK_ACCESSIBILITY_NODE_CLIPS_HORIZONTALLY;
+    row_patch.clip_width = 150;
+    row_patch.clip_height = 40;
     update.nodes = &row_patch;
     assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
     // clang-format off
@@ -293,6 +297,21 @@ int main(void) {
                row.style.overflowX === "visible" ? 1 : 0;
     }) == 1);
     // clang-format on
+    // A clip rectangle other than its own edges clips by a path, not by overflow, and an axis
+    // it does not clip stays open.
+    row_patch.flags =
+        NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS | NK_ACCESSIBILITY_NODE_CLIPS_HORIZONTALLY;
+    row_patch.clip_x = -20;
+    row_patch.clip_width = 80;
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    assert(EM_ASM_INT({
+        const row = window.nkRowButton;
+        return row.style.overflowX === "visible" && row.style.clipPath.startsWith("polygon(") ? 1 : 0;
+    }) == 1);
+    // clang-format on
+    row_patch.clip_width = -1;
+    assert(nk_surface_accessibility_update(surface, &update) != NK_OK);
     const nk_accessibility_node_id scroll_removed = 10;
     update.nodes = NULL;
     update.node_count = 0;
@@ -305,7 +324,9 @@ int main(void) {
     nk_accessibility_node batch[3];
     batch[0] = make_node(20, 1, NK_ACCESSIBILITY_GROUP, 0, "Previous", NULL);
     batch[0].states = NK_ACCESSIBILITY_BUSY;
-    batch[0].flags = NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY;
+    batch[0].flags = NK_ACCESSIBILITY_NODE_CLIPS_VERTICALLY;
+    batch[0].clip_width = batch[0].width;
+    batch[0].clip_height = batch[0].height;
     batch[0].position_in_set = 2;
     batch[1] = make_node(21, 20, NK_ACCESSIBILITY_TEXT, 0, "Old", "Hello");
     batch[1].states = 0;

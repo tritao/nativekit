@@ -477,7 +477,8 @@ bool copy_web_accessibility_node(const nk_accessibility_node &node,
     if (node.flags & ~nk::core::accessibility_node_flags)
         return invalid_node("Web accessibility node has unknown node flags");
     if (!std::isfinite(node.x) || !std::isfinite(node.y) || !std::isfinite(node.width) ||
-        !std::isfinite(node.height) || node.width < 0 || node.height < 0)
+        !std::isfinite(node.height) || node.width < 0 || node.height < 0 ||
+        !nk::core::accessibility_clip_valid(node))
         return invalid_node("Web accessibility node geometry is invalid");
     if (!std::isfinite(node.numeric_value) || !std::isfinite(node.numeric_minimum) ||
         !std::isfinite(node.numeric_maximum))
@@ -515,6 +516,10 @@ bool copy_web_accessibility_node(const nk_accessibility_node &node,
     copy.y = node.y;
     copy.width = node.width;
     copy.height = node.height;
+    copy.clip_x = node.clip_x;
+    copy.clip_y = node.clip_y;
+    copy.clip_width = node.clip_width;
+    copy.clip_height = node.clip_height;
     copy.label = node.label ? node.label : "";
     copy.value = node.value ? node.value : "";
     copy.numeric_value = node.numeric_value;

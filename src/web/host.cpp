@@ -782,6 +782,7 @@ static_assert(offsetof(AccessibilityFields, numeric_value) == 12 * 4);
 static_assert(offsetof(AccessibilityFields, text_start) == 18 * 4);
 static_assert(offsetof(AccessibilityFields, set_size) == 22 * 4);
 static_assert(offsetof(AccessibilityFields, hierarchy_level) == 30 * 4);
+static_assert(offsetof(AccessibilityFields, clip_x) == 32 * 4);
 
 EM_JS(void, nk_web_set_accessibility_tree,
       (const char *selector, int route, double surface, int width, int height, int visible, double focus,
@@ -825,7 +826,8 @@ EM_JS(void, nk_web_set_accessibility_tree,
                   setSize: u[p + 22], positionInSet: u[p + 23],
                   rowCount: u[p + 24], columnCount: u[p + 25],
                   rowIndex: optional(u[p + 26]), columnIndex: optional(u[p + 27]),
-                  rowSpan: u[p + 28], columnSpan: u[p + 29], hierarchyLevel: u[p + 30]
+                  rowSpan: u[p + 28], columnSpan: u[p + 29], hierarchyLevel: u[p + 30],
+                  clipX: f[p + 32], clipY: f[p + 33], clipWidth: f[p + 34], clipHeight: f[p + 35]
               };
               if (node.role === "slider" || node.role === "progress_bar") {
                   const d = (p >>> 1) + 6;
@@ -1236,10 +1238,34 @@ EM_JS(void, nk_web_set_accessibility_tree,
                       const previous = element._nkPlaced;
                       if (previous ? previous.relative !== node.relative : !node.relative)
                           element.style.position = node.relative ? "absolute" : "fixed";
-                      if (!!node.clipsX !== !!(previous && previous.clipsX))
-                          element.style.overflowX = node.clipsX ? "clip" : "visible";
-                      if (!!node.clipsY !== !!(previous && previous.clipsY))
-                          element.style.overflowY = node.clipsY ? "clip" : "visible";
+                      // A clip at the node's own edges is its overflow; another rectangle is a clip
+                      // path in the element's pixels, unbounded on an axis it does not clip.
+                      const own = node.clipX === 0 && node.clipY === 0 &&
+                                  node.clipWidth === node.width && node.clipHeight === node.height;
+                      const overflowX = node.clipsX && own ? "clip" : "visible";
+                      const overflowY = node.clipsY && own ? "clip" : "visible";
+                      let clipPath = "";
+                      if (!own && (node.clipsX || node.clipsY)) {
+                          const far = 1e7;
+                          const x0 = node.clipsX ? node.clipX * scaleX : -far;
+                          const x1 = node.clipsX ? (node.clipX + node.clipWidth) * scaleX : far;
+                          const y0 = node.clipsY ? node.clipY * scaleY : -far;
+                          const y1 = node.clipsY ? (node.clipY + node.clipHeight) * scaleY : far;
+                          clipPath = "polygon(" + x0 + "px " + y0 + "px, " + x1 + "px " + y0 + "px, " + x1 +
+                                     "px " + y1 + "px, " + x0 + "px " + y1 + "px)";
+                      }
+                      if (restore || element._nkOverflowX !== overflowX) {
+                          element._nkOverflowX = overflowX;
+                          element.style.overflowX = overflowX;
+                      }
+                      if (restore || element._nkOverflowY !== overflowY) {
+                          element._nkOverflowY = overflowY;
+                          element.style.overflowY = overflowY;
+                      }
+                      if (restore || element._nkClipPath !== clipPath) {
+                          element._nkClipPath = clipPath;
+                          element.style.clipPath = clipPath;
+                      }
                       element._nkPlaced = node;
                       const left = node.x * scaleX;
                       const top = node.y * scaleY;

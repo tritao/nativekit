@@ -3,6 +3,7 @@
 #include "nativekit_accessibility.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <type_traits>
@@ -15,8 +16,8 @@ namespace nk::core {
 
 /* Every NK_ACCESSIBILITY_NODE_* flag; a node with another is rejected. */
 constexpr nk_accessibility_node_flags accessibility_node_flags =
-    NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS | NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY |
-    NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY;
+    NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS | NK_ACCESSIBILITY_NODE_CLIPS_HORIZONTALLY |
+    NK_ACCESSIBILITY_NODE_CLIPS_VERTICALLY;
 
 /* Every nk_accessibility_states bit; a node with another is rejected. */
 constexpr nk_accessibility_states accessibility_states =
@@ -36,6 +37,13 @@ constexpr nk_accessibility_actions accessibility_actions =
     NK_ACCESSIBILITY_CAN_DESELECT | NK_ACCESSIBILITY_CAN_EXPAND | NK_ACCESSIBILITY_CAN_COLLAPSE |
     NK_ACCESSIBILITY_CAN_DISMISS | NK_ACCESSIBILITY_CAN_SHOW_CONTEXT_MENU |
     NK_ACCESSIBILITY_CAN_SCROLL_INTO_VIEW;
+
+/* Whether `node`'s clip rectangle is one a node may give: finite, without negative size. */
+inline bool accessibility_clip_valid(const nk_accessibility_node &node) {
+    return std::isfinite(node.clip_x) && std::isfinite(node.clip_y) &&
+           std::isfinite(node.clip_width) && std::isfinite(node.clip_height) &&
+           node.clip_width >= 0 && node.clip_height >= 0;
+}
 
 /* A rectangle in surface-local logical pixels. */
 struct AccessibilityRect {
@@ -63,9 +71,9 @@ AccessibilityRect accessibility_space(const Nodes &nodes, const Node &node) {
 
 /*
  * Where `id` is on the surface: its bounds placed in their space (`accessibility_space`) and
- * clipped by the edges its ancestors clip, through those its bounds are relative to, with no size
- * left when it is clipped away. Resolved when asked, so a node keeps its record while an ancestor
- * moves; the cost is the node's depth.
+ * clipped, on the axes each clips, by its own clip rectangle and those of the ancestors its bounds
+ * are relative through, with no size left when it is clipped away. Resolved when asked, so a node
+ * keeps its record while an ancestor moves; the cost is the node's depth.
  */
 template <typename Nodes>
 AccessibilityRect accessibility_bounds(const Nodes &nodes, nk_accessibility_node_id id) {
@@ -76,20 +84,23 @@ AccessibilityRect accessibility_bounds(const Nodes &nodes, nk_accessibility_node
     const AccessibilityRect space = accessibility_space(nodes, node);
     constexpr float infinity = std::numeric_limits<float>::infinity();
     float left = -infinity, top = -infinity, right = infinity, bottom = infinity;
+    const auto clip_to = [&](const auto &at, const AccessibilityRect &origin) {
+        if (at.flags & NK_ACCESSIBILITY_NODE_CLIPS_HORIZONTALLY) {
+            left = std::max(left, origin.x + at.x + at.clip_x);
+            right = std::min(right, origin.x + at.x + at.clip_x + at.clip_width);
+        }
+        if (at.flags & NK_ACCESSIBILITY_NODE_CLIPS_VERTICALLY) {
+            top = std::max(top, origin.y + at.y + at.clip_y);
+            bottom = std::min(bottom, origin.y + at.y + at.clip_y + at.clip_height);
+        }
+    };
+    clip_to(node, space);
     for (const auto *at = &node; at->flags & NK_ACCESSIBILITY_NODE_RELATIVE_BOUNDS;) {
         const auto parent = nodes.find(at->parent);
         if (parent == nodes.end())
             break;
         at = &parent->second;
-        const AccessibilityRect origin = accessibility_space(nodes, *at);
-        if (at->flags & NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_HORIZONTALLY) {
-            left = std::max(left, origin.x + at->x);
-            right = std::min(right, origin.x + at->x + at->width);
-        }
-        if (at->flags & NK_ACCESSIBILITY_NODE_CLIPS_CHILDREN_VERTICALLY) {
-            top = std::max(top, origin.y + at->y);
-            bottom = std::min(bottom, origin.y + at->y + at->height);
-        }
+        clip_to(*at, accessibility_space(nodes, *at));
     }
     AccessibilityRect result;
     result.x = std::max(space.x + node.x, left);
@@ -105,7 +116,8 @@ AccessibilityRect accessibility_bounds(const Nodes &nodes, nk_accessibility_node
  * surface and mirrors into its platform objects only what an update changed, so an update costs
  * what it changes, not the size of the tree.
  *
- * `Node` has `id`, `parent`, `child_index`, `flags` and its bounds `x`, `y`, `width` and `height`,
+ * `Node` has `id`, `parent`, `child_index`, `flags`, its bounds `x`, `y`, `width` and `height`
+ * and its clip rectangle `clip_x`, `clip_y`, `clip_width` and `clip_height`,
  * as given (see `bounds` for where they are on the surface), and may have `text_ranges`, which are
  * set apart from updates and so are kept when an update sets the node again. `nodes` is read freely
  * and a node's other fields may be changed in place; its place in the tree changes only through
