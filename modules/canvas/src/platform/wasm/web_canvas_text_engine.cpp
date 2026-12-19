@@ -675,15 +675,28 @@ struct AtlasPage {
     }
 };
 
-struct CachedRun {
+// A run's raster, w by h texels, in the atlas as columns of at most one page's width: a run wider than a page (a long
+// line at a high device pixel ratio) is cut into slices, each on a page of its own or beside others.
+struct RunSlice {
     uint8_t page_index = 0;
     uint32_t generation = 0;
+    int32_t column = 0; // the slice's first column in the run's raster
     int32_t x = 0;
     int32_t y = 0;
+    int32_t w = 0;
+};
+
+struct CachedRun {
+    std::vector<RunSlice> slices;
     int32_t w = 0;
     int32_t h = 0;
     float ox = 0.0f;
     float oy = 0.0f;
+
+    bool on_page(std::size_t index) const {
+        return std::any_of(slices.begin(), slices.end(),
+                           [&](const RunSlice &slice) { return slice.page_index == index; });
+    }
 };
 
 // One bidi level's text on a line, in visual order; x is from the line's left edge.
@@ -832,6 +845,42 @@ struct TextEngine::State {
         return m;
     }
 
+    // Finds room for the slice, h texels tall (each at most a page's size less its padding): on a page with room, else on a new
+    // page while there may be more, else on page 0 recycled with a new generation, which drops the runs on it.
+    bool place(RunSlice &slice, int32_t h) {
+        for (std::size_t i = 0; i < pages.size(); ++i)
+            if (pages[i].allocate(slice.w, h, slice.x, slice.y)) {
+                slice.page_index = static_cast<uint8_t>(i);
+                slice.generation = pages[i].generation;
+                return true;
+            }
+        std::size_t index = 0;
+        if (static_cast<int32_t>(pages.size()) < kMaxAtlasPages) {
+            pages.emplace_back();
+            pages.back().init();
+            index = pages.size() - 1;
+        } else {
+            auto &page = pages[0];
+            ++page.generation;
+            std::fill(page.pixels.begin(), page.pixels.end(), 0);
+            page.reset_packer();
+            page.dirty = false;
+            page.mark_dirty(0, 0, kAtlasSize, kAtlasSize);
+            for (auto it = run_cache.begin(); it != run_cache.end();) {
+                if (it->second.on_page(0))
+                    it = run_cache.erase(it);
+                else
+                    ++it;
+            }
+        }
+        ++atlas_generation_key;
+        if (!pages[index].allocate(slice.w, h, slice.x, slice.y))
+            return false;
+        slice.page_index = static_cast<uint8_t>(index);
+        slice.generation = pages[index].generation;
+        return true;
+    }
+
     const CachedRun *rasterize_or_get(const std::string &font_css, float letter_spacing,
                                       const char *utf8_ptr, std::size_t utf8_len, bool rtl,
                                       TextRasterScale scale) {
@@ -854,7 +903,9 @@ struct TextEngine::State {
         auto found = run_cache.find(key);
         if (found != run_cache.end()) {
             const auto &run = found->second;
-            if (run.page_index < pages.size() && pages[run.page_index].generation == run.generation)
+            if (std::all_of(run.slices.begin(), run.slices.end(), [&](const RunSlice &slice) {
+                    return slice.page_index < pages.size() && pages[slice.page_index].generation == slice.generation;
+                }))
                 return &run;
             run_cache.erase(found);
         }
@@ -867,66 +918,48 @@ struct TextEngine::State {
                 static_cast<int>(utf8_len), rtl ? 1 : 0, scale.value, kAtlasPad,
                 scratch_alpha.data(), static_cast<int>(scratch_alpha.size()), &w, &h, &ox, &oy))
             return nullptr;
-        if (w <= 0 || h <= 0)
+        // A raster taller than a page can never be placed: refused before any page is added or recycled, so trying
+        // again changes nothing in the atlas.
+        if (w <= 0 || h <= 0 || h + 2 > kAtlasSize)
             return nullptr;
 
-        int32_t px = 0, py = 0;
-        int page_idx = -1;
-        for (std::size_t i = 0; i < pages.size(); ++i) {
-            if (pages[i].allocate(w, h, px, py)) {
-                page_idx = static_cast<int>(i);
-                break;
-            }
-        }
-        if (page_idx < 0) {
-            if (static_cast<int32_t>(pages.size()) < kMaxAtlasPages) {
-                pages.emplace_back();
-                pages.back().init();
-                ++atlas_generation_key;
-                page_idx = static_cast<int>(pages.size() - 1);
-                if (!pages[page_idx].allocate(w, h, px, py))
-                    return nullptr;
-            } else {
-                // Recycle page 0 with a new generation.
-                page_idx = 0;
-                auto &page = pages[0];
-                ++page.generation;
-                ++atlas_generation_key;
-                std::fill(page.pixels.begin(), page.pixels.end(), 0);
-                page.reset_packer();
-                page.dirty = false;
-                page.mark_dirty(0, 0, kAtlasSize, kAtlasSize);
-                for (auto it = run_cache.begin(); it != run_cache.end();) {
-                    if (it->second.page_index == 0)
-                        it = run_cache.erase(it);
-                    else
-                        ++it;
-                }
-                if (!page.allocate(w, h, px, py))
-                    return nullptr;
-            }
-        }
-
-        auto &page = pages[static_cast<std::size_t>(page_idx)];
-        for (int row = 0; row < h; ++row) {
-            std::memcpy(page.pixels.data() + static_cast<std::size_t>(py + row) * kAtlasSize + px,
-                        scratch_alpha.data() + static_cast<std::size_t>(row) * w,
-                        static_cast<std::size_t>(w));
-        }
-        page.mark_dirty(px, py, w, h);
-        ++stats.glyphs_rasterized;
-        stats.atlas_pages = pages.size();
-        stats.atlas_bytes = pages.size() * static_cast<uint64_t>(kAtlasSize) * kAtlasSize;
-
         CachedRun run{};
-        run.page_index = static_cast<uint8_t>(page_idx);
-        run.generation = page.generation;
-        run.x = px;
-        run.y = py;
         run.w = w;
         run.h = h;
         run.ox = ox;
         run.oy = oy;
+        // Recycling page 0 for a later slice drops the earlier ones placed there: the run is placed again, once, on
+        // the emptied page.
+        const auto current = [&] {
+            return std::all_of(run.slices.begin(), run.slices.end(), [&](const RunSlice &slice) {
+                return pages[slice.page_index].generation == slice.generation;
+            });
+        };
+        for (int attempt = 0; attempt < 2 && (run.slices.empty() || !current()); ++attempt) {
+            run.slices.clear();
+            for (int32_t column = 0; column < w;) {
+                RunSlice slice{};
+                slice.column = column;
+                slice.w = std::min(w - column, kAtlasSize - 2);
+                if (!place(slice, h))
+                    return nullptr;
+                run.slices.push_back(slice);
+                column += slice.w;
+            }
+        }
+        if (!current())
+            return nullptr;
+        for (const auto &slice : run.slices) {
+            auto &page = pages[slice.page_index];
+            for (int row = 0; row < h; ++row)
+                std::memcpy(page.pixels.data() + static_cast<std::size_t>(slice.y + row) * kAtlasSize + slice.x,
+                            scratch_alpha.data() + static_cast<std::size_t>(row) * w + slice.column,
+                            static_cast<std::size_t>(slice.w));
+            page.mark_dirty(slice.x, slice.y, slice.w, h);
+        }
+        ++stats.glyphs_rasterized;
+        stats.atlas_pages = pages.size();
+        stats.atlas_bytes = pages.size() * static_cast<uint64_t>(kAtlasSize) * kAtlasSize;
         auto [it, _] = run_cache.emplace(std::move(key), run);
         return &it->second;
     }
@@ -1798,18 +1831,48 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
                                                       run.rtl, raster_scale);
         if (!raster)
             return;
-        const auto &page = state_->pages[raster->page_index];
         const float x0 = origin_x + line_x + run.x + raster->ox;
         const float y0 = origin_y + baseline_y + raster->oy;
         const float y1 = y0 + static_cast<float>(raster->h) / raster_scale.value;
         const float inv = 1.0f / static_cast<float>(kAtlasSize);
-        const float v_top = static_cast<float>(raster->y) * inv;
-        const float v_bot = static_cast<float>(raster->y + raster->h) * inv;
         const auto x_at = [&](int32_t column) {
             return x0 + static_cast<float>(column) / raster_scale.value;
         };
-        const auto u_at = [&](int32_t column) {
-            return static_cast<float>(raster->x + column) * inv;
+        // The columns [left, right) of the raster, as a quad from each slice they cross.
+        const auto emit_columns = [&](int32_t left, int32_t right, const GraphemeEdge &piece) {
+            for (const auto &slice : raster->slices) {
+                const int32_t from = std::max(left, slice.column);
+                const int32_t to = std::min(right, slice.column + slice.w);
+                if (from >= to && !(left == right && from == left))
+                    continue;
+                const auto &page = state_->pages[slice.page_index];
+                const float v_top = static_cast<float>(slice.y) * inv;
+                const float v_bot = static_cast<float>(slice.y + raster->h) * inv;
+                const auto u_at = [&](int32_t column) {
+                    return static_cast<float>(slice.x + column - slice.column) * inv;
+                };
+                const uint32_t v0 = static_cast<uint32_t>(snapshot->vertices.size());
+                const uint32_t i0 = static_cast<uint32_t>(snapshot->indices.size());
+                snapshot->vertices.push_back({x_at(from), y0, u_at(from), v_top, 255, 255, 255, 255});
+                snapshot->vertices.push_back({x_at(to), y0, u_at(to), v_top, 255, 255, 255, 255});
+                snapshot->vertices.push_back({x_at(to), y1, u_at(to), v_bot, 255, 255, 255, 255});
+                snapshot->vertices.push_back({x_at(from), y1, u_at(from), v_bot, 255, 255, 255, 255});
+                for (uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u})
+                    snapshot->indices.push_back(v0 + index);
+                snapshot->source_ranges.push_back({v0, 4, piece.start, piece.end});
+                if (!snapshot->batches.empty() &&
+                    snapshot->batches.back().atlas.value == page.id.value &&
+                    snapshot->batches.back().atlas_generation == page.generation &&
+                    snapshot->batches.back().mode == GlyphMode::Alpha) {
+                    snapshot->batches.back().vertex_count += 4;
+                    snapshot->batches.back().index_count += 6;
+                } else {
+                    snapshot->batches.push_back(
+                        {page.id, page.generation, GlyphMode::Alpha, v0, 4, i0, 6});
+                }
+                if (left == right)
+                    break;
+            }
         };
 
         std::vector<const GraphemeEdge *> pieces;
@@ -1827,25 +1890,7 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
                     (origin_x + line_x + pieces[i + 1]->left - x0) * raster_scale.value;
                 right = std::clamp(static_cast<int32_t>(std::lround(edge)), left, raster->w);
             }
-            const uint32_t v0 = static_cast<uint32_t>(snapshot->vertices.size());
-            const uint32_t i0 = static_cast<uint32_t>(snapshot->indices.size());
-            snapshot->vertices.push_back({x_at(left), y0, u_at(left), v_top, 255, 255, 255, 255});
-            snapshot->vertices.push_back({x_at(right), y0, u_at(right), v_top, 255, 255, 255, 255});
-            snapshot->vertices.push_back({x_at(right), y1, u_at(right), v_bot, 255, 255, 255, 255});
-            snapshot->vertices.push_back({x_at(left), y1, u_at(left), v_bot, 255, 255, 255, 255});
-            for (uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u})
-                snapshot->indices.push_back(v0 + index);
-            snapshot->source_ranges.push_back({v0, 4, pieces[i]->start, pieces[i]->end});
-            if (!snapshot->batches.empty() &&
-                snapshot->batches.back().atlas.value == page.id.value &&
-                snapshot->batches.back().atlas_generation == page.generation &&
-                snapshot->batches.back().mode == GlyphMode::Alpha) {
-                snapshot->batches.back().vertex_count += 4;
-                snapshot->batches.back().index_count += 6;
-            } else {
-                snapshot->batches.push_back(
-                    {page.id, page.generation, GlyphMode::Alpha, v0, 4, i0, 6});
-            }
+            emit_columns(left, right, *pieces[i]);
             left = right;
         }
     };
