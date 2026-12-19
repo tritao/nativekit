@@ -533,10 +533,8 @@ nk_result NK_CALL nk_dispatch_to_render(nk_task_fn fn, nk_task_fn cleanup, void 
             auto *task = new (std::nothrow) PublicRenderTask{fn, cleanup, user_data};
             if (!task)
                 return NK_ERROR_OUT_OF_MEMORY;
-            const nk_result queued =
-                nk::core::dispatch_to_render(run_public_render_task, task,
-                                             finish_public_render_task,
-                                             sizeof(PublicRenderTask));
+            const nk_result queued = nk::core::dispatch_to_render(
+                run_public_render_task, task, finish_public_render_task, sizeof(PublicRenderTask));
             if (queued != NK_OK)
                 delete task;
             return queued;

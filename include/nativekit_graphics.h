@@ -412,7 +412,7 @@ NK_API nk_result NK_CALL nk_surface_frame_step_destroy(nk_surface_frame_step ste
  * returns NK_OK.
  */
 typedef nk_result(NK_CALL *nk_surface_frame_step_fn)(void *NK_NULLABLE user_data,
-                                                    const nk_surface_frame_target *target);
+                                                     const nk_surface_frame_target *target);
 
 /**
  * Creates a frame step from module work, for nk_surface_frame_submit().

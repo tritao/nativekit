@@ -577,9 +577,8 @@ nk_result NK_CALL nk_surface_frame_submit(nk_surface_frame frame,
     });
 }
 
-nk_result NK_CALL nk_surface_frame_step_create(nk_surface_frame_step_fn execute,
-                                               nk_task_fn release, void *user_data,
-                                               nk_surface_frame_step *out_step) {
+nk_result NK_CALL nk_surface_frame_step_create(nk_surface_frame_step_fn execute, nk_task_fn release,
+                                               void *user_data, nk_surface_frame_step *out_step) {
     using namespace nk::core;
     if (!execute || !out_step)
         return NK_ERROR_INVALID_ARGUMENT;

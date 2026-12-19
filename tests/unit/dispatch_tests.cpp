@@ -116,7 +116,8 @@ void check_render_dispatch() {
         assert(nk_dispatch_to_render(nullptr, nullptr, nullptr) == NK_ERROR_INVALID_ARGUMENT);
         /* The render thread runs the task, then its cleanup, without a poll on the init thread. */
         RenderTaskRecord record;
-        assert(nk_dispatch_to_render(&record_render_task, &record_render_cleanup, &record) == NK_OK);
+        assert(nk_dispatch_to_render(&record_render_task, &record_render_cleanup, &record) ==
+               NK_OK);
         assert(wait_for(record.cleanups, 1));
         assert(record.runs == 1);
         assert(record.executor == NK_EXECUTOR_RENDER);
@@ -132,7 +133,8 @@ void check_render_dispatch() {
     if (start_rendering_on(NK_RENDER_THREAD_UI) == NK_OK) {
         /* RENDER aliases the application executor: the task waits for the next poll there. */
         RenderTaskRecord record;
-        assert(nk_dispatch_to_render(&record_render_task, &record_render_cleanup, &record) == NK_OK);
+        assert(nk_dispatch_to_render(&record_render_task, &record_render_cleanup, &record) ==
+               NK_OK);
         assert(record.runs == 0);
         assert(poll_once() == NK_EVENT_NONE);
         assert(record.runs == 1);
