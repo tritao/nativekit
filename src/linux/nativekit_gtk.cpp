@@ -5713,11 +5713,14 @@ nk_result NK_CALL nk_frame_backend_submit(const nk_surface_frame_target *target)
 nk_result NK_CALL nk_frame_backend_finish(nk_handle handle, const nk_surface_frame_target *target) {
     /* Without a render thread GtkGLArea presents its framebuffer when the render signal returns.
        With one, a frame whose drawing was submitted is shown at the area's next render signal; a
-       cancelled one never was. */
-    auto *frames = offscreen_frames(target);
-    if (!frames || !frames->show(target->frame))
+       cancelled one never was. Its images are reached through the surface, not the target: a frame
+       can end after its surface closed, its images with it. */
+    if (!offscreen_frames(target))
         return NK_OK;
-    if (auto resource = surface(handle); resource && resource->widget)
+    const auto resource = surface(handle);
+    if (!resource || !resource->offscreen || !resource->offscreen->show(target->frame))
+        return NK_OK;
+    if (resource->widget)
         gtk_gl_area_queue_render(GTK_GL_AREA(resource->widget));
     return NK_OK;
 }

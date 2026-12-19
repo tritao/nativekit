@@ -339,6 +339,14 @@ if(NK_BACKEND_GTK_AVAILABLE)
             PROPERTIES LINKER_LANGUAGE CXX)
         add_test(NAME gtk_surface_frame_transaction
             COMMAND ${XVFB_RUN} -a $<TARGET_FILE:nativekit_gtk_surface_frame_transaction>)
+        add_executable(nativekit_gtk_frame_after_surface_close
+            integration/gtk_frame_after_surface_close.cpp)
+        target_compile_features(nativekit_gtk_frame_after_surface_close PRIVATE cxx_std_17)
+        target_include_directories(nativekit_gtk_frame_after_surface_close
+            PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(nativekit_gtk_frame_after_surface_close PRIVATE NativeKit::nativekit)
+        add_test(NAME gtk_frame_after_surface_close
+            COMMAND ${XVFB_RUN} -a $<TARGET_FILE:nativekit_gtk_frame_after_surface_close>)
         add_executable(nativekit_gtk_accessibility integration/gtk_accessibility.c)
         target_link_libraries(nativekit_gtk_accessibility PRIVATE NativeKit::nativekit PkgConfig::GTK3)
         set_target_properties(nativekit_gtk_accessibility PROPERTIES LINKER_LANGUAGE CXX)
