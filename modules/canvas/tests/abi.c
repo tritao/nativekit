@@ -138,18 +138,24 @@ int main(void) {
     if (nkcanvas_text_layout_create_styled(fonts, "NativeKit مرحبا", 300.0f, &text_style,
                                        &paragraph_style, &layout) != NKCANVAS_OK)
         return 7;
-    const nkcanvas_text_color_range color_ranges[] = {{0, 3, {1, 0, 0, 1}}, {5, 8, {0, 1, 0, 1}}};
-    const nkcanvas_text_color_range invalid_ranges[] = {{0, 3, {1, 0, 0, 1}}, {2, 5, {0, 1, 0, 1}}};
-    const nkcanvas_text_color_range outside_range = {0, 1000, {1, 0, 0, 1}};
-    const nkcanvas_text_color_range invalid_color = {0, 1, {2, 0, 0, 1}};
-    if (nkcanvas_text_layout_set_color_ranges(layout, color_ranges, 2) != NKCANVAS_OK ||
+    const nkcanvas_color red = {1, 0, 0, 1}, green = {0, 1, 0, 1}, none = {0, 0, 0, 0};
+    const nkcanvas_text_paint_run paint_runs[] = {
+        {0, 3, NKCANVAS_TEXT_PAINT_COLOR | NKCANVAS_TEXT_PAINT_UNDERLINE, red, none, none},
+        {5, 8, NKCANVAS_TEXT_PAINT_MARK, none, none, green}};
+    const nkcanvas_text_paint_run invalid_runs[] = {{0, 3, NKCANVAS_TEXT_PAINT_COLOR, red, none, none},
+                                                    {2, 5, NKCANVAS_TEXT_PAINT_COLOR, green, none, none}};
+    const nkcanvas_text_paint_run outside_run = {0, 1000, NKCANVAS_TEXT_PAINT_COLOR, red, none, none};
+    const nkcanvas_text_paint_run invalid_color = {0, 1, NKCANVAS_TEXT_PAINT_COLOR, {2, 0, 0, 1}, none, none};
+    const nkcanvas_text_paint_run unknown_flag = {0, 1, 32, red, none, none};
+    if (nkcanvas_text_layout_set_paint_runs(layout, paint_runs, 2) != NKCANVAS_OK ||
         nkcanvas_text_layout_set_color(layout, (nkcanvas_color){0, 0, 1, 1}) != NKCANVAS_OK ||
-        nkcanvas_text_layout_set_color_ranges(layout, invalid_ranges, 2) != NKCANVAS_ERROR_INVALID_ARGUMENT ||
-        nkcanvas_text_layout_set_color_ranges(layout, &outside_range, 1) != NKCANVAS_ERROR_INVALID_ARGUMENT ||
-        nkcanvas_text_layout_set_color_ranges(layout, &invalid_color, 1) != NKCANVAS_ERROR_INVALID_ARGUMENT ||
-        nkcanvas_text_layout_set_color_ranges(layout, NULL, 1) != NKCANVAS_ERROR_INVALID_ARGUMENT ||
-        nkcanvas_text_layout_set_color_ranges((nkcanvas_resource){0}, NULL, 0) != NKCANVAS_ERROR_INVALID_HANDLE ||
-        nkcanvas_text_layout_set_color_ranges(layout, NULL, 0) != NKCANVAS_OK)
+        nkcanvas_text_layout_set_paint_runs(layout, invalid_runs, 2) != NKCANVAS_ERROR_INVALID_ARGUMENT ||
+        nkcanvas_text_layout_set_paint_runs(layout, &outside_run, 1) != NKCANVAS_ERROR_INVALID_ARGUMENT ||
+        nkcanvas_text_layout_set_paint_runs(layout, &invalid_color, 1) != NKCANVAS_ERROR_INVALID_ARGUMENT ||
+        nkcanvas_text_layout_set_paint_runs(layout, &unknown_flag, 1) != NKCANVAS_ERROR_INVALID_ARGUMENT ||
+        nkcanvas_text_layout_set_paint_runs(layout, NULL, 1) != NKCANVAS_ERROR_INVALID_ARGUMENT ||
+        nkcanvas_text_layout_set_paint_runs((nkcanvas_resource){0}, NULL, 0) != NKCANVAS_ERROR_INVALID_HANDLE ||
+        nkcanvas_text_layout_set_paint_runs(layout, NULL, 0) != NKCANVAS_OK)
         return 22;
     nkcanvas_resource later_layout = {0};
     if (nkcanvas_font_collection_add(fonts, NKCANVAS_TEST_FONT_PATH, NKCANVAS_FONT_FAMILY_DEFAULT) != NKCANVAS_OK ||

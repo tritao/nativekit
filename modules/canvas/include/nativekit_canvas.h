@@ -969,29 +969,47 @@ nkcanvas_text_layout_edit(nkcanvas_resource layout, int32_t start, int32_t end,
 NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_text(nkcanvas_resource layout,
                                                            const char *text NKCANVAS_NULLABLE_UTF8);
 
-/** A half-open logical codepoint range with an overriding foreground color. */
-typedef struct nkcanvas_text_color_range {
+/** What a paint run draws, as bits of nkcanvas_text_paint_run::flags. */
+enum nkcanvas_text_paint_flags {
+    /** Its glyphs take `color` instead of the layout's color. */
+    NKCANVAS_TEXT_PAINT_COLOR = 1,
+    /** A line under its glyphs, placed and sized by their faces' underline metrics. */
+    NKCANVAS_TEXT_PAINT_UNDERLINE = 2,
+    /** A line through its glyphs, placed and sized by their faces' strikeout metrics. */
+    NKCANVAS_TEXT_PAINT_STRIKETHROUGH = 4,
+    /** A solid mark of `mark_color` behind its glyphs, the height of their line. */
+    NKCANVAS_TEXT_PAINT_MARK = 8,
+    /** Its lines take `decoration_color` instead of its glyphs' color. */
+    NKCANVAS_TEXT_PAINT_DECORATION_COLOR = 16
+};
+
+/** A half-open logical code point range painted over shaped glyphs. */
+typedef struct nkcanvas_text_paint_run {
     int32_t start;
     int32_t end;
+    /** nkcanvas_text_paint_flags bits. */
+    uint32_t flags;
     nkcanvas_color color;
-} nkcanvas_text_color_range;
+    nkcanvas_color decoration_color;
+    nkcanvas_color mark_color;
+} nkcanvas_text_paint_run;
 
 /**
- * Replaces copied foreground ranges without reshaping or rasterizing text.
- * Ranges must be sorted, disjoint, nonempty and within the current text; colors
- * must contain finite components in [0,1]. A shaped cluster uses the color at
- * its first codepoint. Zero count clears overrides; null is valid only then.
- * Invalid input leaves the previous ranges unchanged. Updating text or layout
- * clears ranges; changing the base color preserves overrides.
+ * Replaces the layout's copied paint runs without shaping the text again. Runs must be sorted,
+ * disjoint, nonempty and within the current text, with only known flags; the colors a run's flags
+ * use must have finite components in [0,1]. A shaped cluster takes the run at its first code
+ * point. Marks are drawn under all glyphs and lines over them, in bidi text one piece per visual
+ * run. Zero count clears the runs; null is valid only then. Invalid input leaves the previous runs
+ * unchanged. Updating text or layout clears them; changing the base color keeps them.
  */
-NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_color_ranges(
-    nkcanvas_resource layout, const nkcanvas_text_color_range *ranges NKCANVAS_IN_ARRAY(count),
+NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_paint_runs(
+    nkcanvas_resource layout, const nkcanvas_text_paint_run *runs NKCANVAS_IN_ARRAY(count),
     uint32_t count);
 
 /** Projects a single-row layout onto supplied physical x positions, one float32
  * little-endian value per logical codepoint boundary (text length + 1).
  * Positions must be finite, nonnegative and nondecreasing. Zero bytes restores
- * natural layout. Glyphs share the row's existing atlas and color ranges.
+ * natural layout. Glyphs share the row's existing atlas and paint runs.
  * Updating text/layout clears the projection. Invalid input leaves it intact.
  */
 NKCANVAS_API nkcanvas_result nkcanvas_text_layout_set_grid_positions(

@@ -70,7 +70,7 @@ struct ResourceSlot {
     nkcanvas::PreparedGlyphs text_glyphs;
     std::unordered_map<int32_t, nkcanvas::PreparedGlyphs> scaled_text_glyphs;
     nkcanvas_color text_color{1.0f, 1.0f, 1.0f, 1.0f};
-    std::vector<nkcanvas::GlyphColorRange> text_color_ranges;
+    nkcanvas::TextPaintRuns text_paint_runs;
     // A row texture is useful only when placement repeats. Moving text keeps
     // the direct glyph path instead of creating one-use render targets.
     bool row_placement_known = false;
@@ -278,7 +278,7 @@ void release_resource_slot(ResourceSlot &slot);
 
 // api_text.cpp
 void tint_text_glyphs(nkcanvas::PreparedGlyphs &glyphs, const nkcanvas_color &color,
-                      const std::vector<nkcanvas::GlyphColorRange> &ranges = {});
+                      const nkcanvas::TextPaintRuns &runs = {});
 nkcanvas::GlyphTint glyph_tint_from_color(const nkcanvas_color &color);
 NKCANVAS_INTERNAL_API bool text_options_from_api(const nkcanvas_text_style *text_style,
                                                  const nkcanvas_paragraph_style *paragraph_style,

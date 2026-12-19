@@ -64,7 +64,7 @@ void release_resource_slot(ResourceSlot &slot) {
     slot.visible_text_glyphs.clear();
     slot.visible_line_glyphs.clear();
     slot.text_color = {1.0f, 1.0f, 1.0f, 1.0f};
-    slot.text_color_ranges.clear();
+    slot.text_paint_runs.clear();
     slot.row_placement_known = false;
     slot.row_placement = {};
     slot.row_raster_candidates.clear();

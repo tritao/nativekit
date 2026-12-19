@@ -2,6 +2,7 @@
 
 #include "prepare/text_engine.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -53,6 +54,65 @@ bool normalize_shaping_runs(int32_t text_count, TextLayoutOptions &options, Text
     }
     runs = std::move(merged);
     return true;
+}
+
+bool valid_paint_runs(const TextPaintRuns &runs) {
+    int32_t previous_end = 0;
+    for (const TextPaintRun &run : runs) {
+        if (run.start < previous_end || run.end <= run.start ||
+            (run.flags & ~(TextPaintColor | TextPaintUnderline | TextPaintStrikethrough |
+                           TextPaintMark | TextPaintDecorationColor)) != 0)
+            return false;
+        previous_end = run.end;
+    }
+    return true;
+}
+
+bool paint_runs_draw_quads(const TextPaintRuns &runs) {
+    return std::any_of(runs.begin(), runs.end(), [](const TextPaintRun &run) {
+        return (run.flags & (TextPaintUnderline | TextPaintStrikethrough | TextPaintMark)) != 0;
+    });
+}
+
+void apply_paint_colors(PreparedGlyphs &glyphs, GlyphTint base, const TextPaintRuns &runs) {
+    const auto paint = [](GlyphVertex &vertex, GlyphTint tint) {
+        vertex.red = tint.red;
+        vertex.green = tint.green;
+        vertex.blue = tint.blue;
+        vertex.alpha = tint.alpha;
+    };
+    for (auto &vertex : glyphs.vertices)
+        paint(vertex, base);
+    for (const auto &source : glyphs.source_ranges) {
+        auto run = std::upper_bound(
+            runs.begin(), runs.end(), source.start,
+            [](int32_t offset, const TextPaintRun &candidate) { return offset < candidate.start; });
+        const TextPaintRun *found = nullptr;
+        if (run != runs.begin() && source.start < std::prev(run)->end)
+            found = &*std::prev(run);
+        if (!found)
+            continue;
+        GlyphTint tint = found->flags & TextPaintColor ? found->color : base;
+        if (source.kind == GlyphQuadKind::Mark)
+            tint = found->mark_color;
+        else if (source.kind == GlyphQuadKind::Decoration &&
+                 (found->flags & TextPaintDecorationColor))
+            tint = found->decoration_color;
+        for (uint32_t index = source.first_vertex;
+             index < source.first_vertex + source.vertex_count; ++index)
+            paint(glyphs.vertices[index], tint);
+    }
+    // A color glyph keeps its own colors: the tint is only an opacity, premultiplied like its
+    // texels.
+    for (const auto &batch : glyphs.batches) {
+        if (batch.mode != GlyphMode::Color)
+            continue;
+        for (uint32_t index = batch.first_vertex; index < batch.first_vertex + batch.vertex_count;
+             ++index) {
+            auto &vertex = glyphs.vertices[index];
+            vertex.red = vertex.green = vertex.blue = vertex.alpha;
+        }
+    }
 }
 
 } // namespace nkcanvas

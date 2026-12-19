@@ -14,12 +14,12 @@ using namespace nkcanvas_api;
 namespace nkcanvas_api {
 
 void tint_text_glyphs(nkcanvas::PreparedGlyphs &glyphs, const nkcanvas_color &color,
-                      const std::vector<nkcanvas::GlyphColorRange> &ranges) {
+                      const nkcanvas::TextPaintRuns &runs) {
     const nkcanvas::GlyphTint tint{static_cast<uint8_t>(std::lround(color.red * 255.0f)),
                                    static_cast<uint8_t>(std::lround(color.green * 255.0f)),
                                    static_cast<uint8_t>(std::lround(color.blue * 255.0f)),
                                    static_cast<uint8_t>(std::lround(color.alpha * 255.0f))};
-    nkcanvas::apply_glyph_colors(glyphs, tint, ranges);
+    nkcanvas::apply_paint_colors(glyphs, tint, runs);
 }
 
 /**
@@ -234,7 +234,7 @@ nkcanvas_result update_text_layout(nkcanvas_resource layout, const char *text, f
     slot->text_width = width;
     slot->text_options = options;
     slot->text->set_grid_positions({});
-    slot->text_color_ranges.clear();
+    slot->text_paint_runs.clear();
     ++slot->text_content_revision;
     slot->text_glyphs = {};
     slot->scaled_text_glyphs.clear();
@@ -280,7 +280,7 @@ extern "C" nkcanvas_result nkcanvas_text_layout_set_text(nkcanvas_resource layou
     if (!slot->text->layout_utf8(text ? text : "", slot->text_width, slot->text_options, &shaped))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     slot->text->set_grid_positions({});
-    slot->text_color_ranges.clear();
+    slot->text_paint_runs.clear();
     ++slot->text_content_revision;
     slot->text_glyphs = {};
     slot->scaled_text_glyphs.clear();
@@ -300,7 +300,7 @@ extern "C" nkcanvas_result nkcanvas_text_layout_edit(nkcanvas_resource layout, i
     if (!slot->text->edit_utf8(start, end, replacement ? replacement : "", &shaped))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     slot->text->set_grid_positions({});
-    slot->text_color_ranges.clear();
+    slot->text_paint_runs.clear();
     ++slot->text_content_revision;
     slot->text_glyphs = {};
     slot->scaled_text_glyphs.clear();
@@ -309,40 +309,58 @@ extern "C" nkcanvas_result nkcanvas_text_layout_edit(nkcanvas_resource layout, i
     return NKCANVAS_OK;
 }
 
-extern "C" nkcanvas_result
-nkcanvas_text_layout_set_color_ranges(nkcanvas_resource layout,
-                                      const nkcanvas_text_color_range *ranges, uint32_t count) {
-    if ((!ranges && count) || count > 1048576)
+extern "C" nkcanvas_result nkcanvas_text_layout_set_paint_runs(nkcanvas_resource layout,
+                                                               const nkcanvas_text_paint_run *runs,
+                                                               uint32_t count) {
+    if ((!runs && count) || count > 1048576)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
     if (!slot || !slot->text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    std::vector<nkcanvas::GlyphColorRange> colors;
-    colors.reserve(count);
+    nkcanvas::TextPaintRuns paint;
+    paint.reserve(count);
     for (uint32_t index = 0; index < count; ++index) {
-        const auto &range = ranges[index];
-        if (!valid_text_color(range.color) || range.end > slot->text->text_count())
+        const auto &run = runs[index];
+        const bool decorated = run.flags & (NKCANVAS_TEXT_PAINT_UNDERLINE | NKCANVAS_TEXT_PAINT_STRIKETHROUGH);
+        if (run.flags > 0xFF || run.end > slot->text->text_count() ||
+            ((run.flags & NKCANVAS_TEXT_PAINT_COLOR) && !valid_text_color(run.color)) ||
+            (decorated && (run.flags & NKCANVAS_TEXT_PAINT_DECORATION_COLOR) &&
+             !valid_text_color(run.decoration_color)) ||
+            ((run.flags & NKCANVAS_TEXT_PAINT_MARK) && !valid_text_color(run.mark_color)))
             return NKCANVAS_ERROR_INVALID_ARGUMENT;
-        colors.push_back({range.start, range.end, glyph_tint_from_color(range.color)});
+        nkcanvas::TextPaintRun converted;
+        converted.start = run.start;
+        converted.end = run.end;
+        converted.flags = static_cast<uint8_t>(run.flags);
+        // Unused colors stay at their defaults, so equal runs compare equal.
+        if (run.flags & NKCANVAS_TEXT_PAINT_COLOR)
+            converted.color = glyph_tint_from_color(run.color);
+        if (decorated && (run.flags & NKCANVAS_TEXT_PAINT_DECORATION_COLOR))
+            converted.decoration_color = glyph_tint_from_color(run.decoration_color);
+        if (run.flags & NKCANVAS_TEXT_PAINT_MARK)
+            converted.mark_color = glyph_tint_from_color(run.mark_color);
+        paint.push_back(converted);
     }
-    if (!nkcanvas::valid_glyph_color_ranges(colors))
+    if (!nkcanvas::valid_paint_runs(paint))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
-    const auto same_range = [](const nkcanvas::GlyphColorRange &a,
-                               const nkcanvas::GlyphColorRange &b) {
-        return a.start == b.start && a.end == b.end && a.tint.red == b.tint.red &&
-               a.tint.green == b.tint.green && a.tint.blue == b.tint.blue &&
-               a.tint.alpha == b.tint.alpha;
-    };
-    if (colors.size() == slot->text_color_ranges.size() &&
-        std::equal(colors.begin(), colors.end(), slot->text_color_ranges.begin(), same_range))
+    if (paint == slot->text_paint_runs)
         return NKCANVAS_OK;
     ++slot->text_content_revision;
-    slot->text_color_ranges = std::move(colors);
+    // Marks and lines are geometry, prepared again; colors alone recolor what is prepared.
+    const bool geometry = nkcanvas::paint_runs_draw_quads(paint) ||
+                          nkcanvas::paint_runs_draw_quads(slot->text_paint_runs);
+    slot->text_paint_runs = std::move(paint);
     slot->visible_text_glyphs.clear();
-    tint_text_glyphs(slot->text_glyphs, slot->text_color, slot->text_color_ranges);
+    if (geometry) {
+        slot->text_glyphs = {};
+        slot->scaled_text_glyphs.clear();
+        slot->visible_line_glyphs.clear();
+        return NKCANVAS_OK;
+    }
+    tint_text_glyphs(slot->text_glyphs, slot->text_color, slot->text_paint_runs);
     for (auto &[_, glyphs] : slot->scaled_text_glyphs)
-        tint_text_glyphs(glyphs, slot->text_color, slot->text_color_ranges);
+        tint_text_glyphs(glyphs, slot->text_color, slot->text_paint_runs);
     return NKCANVAS_OK;
 }
 
@@ -393,9 +411,9 @@ extern "C" nkcanvas_result nkcanvas_text_layout_set_color(nkcanvas_resource layo
     ++slot->text_content_revision;
     slot->text_color = color;
     slot->visible_text_glyphs.clear();
-    tint_text_glyphs(slot->text_glyphs, color, slot->text_color_ranges);
+    tint_text_glyphs(slot->text_glyphs, color, slot->text_paint_runs);
     for (auto &[_, glyphs] : slot->scaled_text_glyphs)
-        tint_text_glyphs(glyphs, color, slot->text_color_ranges);
+        tint_text_glyphs(glyphs, color, slot->text_paint_runs);
     return NKCANVAS_OK;
 }
 

@@ -484,42 +484,6 @@ nkcanvas::AtlasTextureIdSequence &atlas_id_sequence() {
 
 namespace nkcanvas {
 
-bool valid_glyph_color_ranges(const std::vector<GlyphColorRange> &ranges) {
-    int32_t previous_end = 0;
-    for (const auto &range : ranges) {
-        if (range.start < previous_end || range.end <= range.start)
-            return false;
-        previous_end = range.end;
-    }
-    return true;
-}
-
-void apply_glyph_colors(PreparedGlyphs &glyphs, GlyphTint base,
-                        const std::vector<GlyphColorRange> &ranges) {
-    const auto paint = [](GlyphVertex &vertex, GlyphTint tint) {
-        vertex.red = tint.red;
-        vertex.green = tint.green;
-        vertex.blue = tint.blue;
-        vertex.alpha = tint.alpha;
-    };
-    for (auto &vertex : glyphs.vertices)
-        paint(vertex, base);
-    for (const auto &source : glyphs.source_ranges) {
-        auto range = std::upper_bound(ranges.begin(), ranges.end(), source.start,
-                                      [](int32_t offset, const GlyphColorRange &candidate) {
-                                          return offset < candidate.start;
-                                      });
-        if (range == ranges.begin())
-            continue;
-        --range;
-        if (source.start >= range->end)
-            continue;
-        for (uint32_t index = source.first_vertex;
-             index < source.first_vertex + source.vertex_count; ++index)
-            paint(glyphs.vertices[index], range->tint);
-    }
-}
-
 struct FontCollection::State {
     struct Face {
         FontFamily family = FontFamily::Default;
@@ -1777,8 +1741,9 @@ bool TextEngine::prepare_glyph_atlas(TextLayoutId id, int32_t line_index, float 
                                    mode, tmp);
 }
 
+// Paint runs recolor what is prepared here; marks and lines are not drawn by this engine yet.
 bool TextEngine::prepare_glyphs(float origin_x, float origin_y, float pixel_scale, GlyphMode mode,
-                                PreparedGlyphs &output) {
+                                PreparedGlyphs &output, const TextPaintRuns &) {
     const auto *layout = state_ ? state_->active_layout() : nullptr;
     if (!layout)
         return false;
@@ -1829,7 +1794,8 @@ std::vector<TextRect> TextEngine::line_rects(int32_t start, int32_t end, float m
 
 bool TextEngine::prepare_glyphs_for_lines(uint32_t first, uint32_t end, float origin_x,
                                           float origin_y, float pixel_scale, GlyphMode mode,
-                                          PreparedGlyphs &output) {
+                                          PreparedGlyphs &output,
+                                          const TextPaintRuns &) {
     const auto *layout = state_ ? state_->active_layout() : nullptr;
     if (!layout || first > end || end > layout->lines.size())
         return false;
@@ -1851,7 +1817,7 @@ bool TextEngine::prepare_glyphs_for_line(uint32_t line_index, float origin_x, fl
 bool TextEngine::prepare_glyphs_for_line(TextLayoutId id, uint32_t line_index, float origin_x,
                                          float origin_y, float pixel_scale, GlyphMode mode,
                                          PreparedGlyphs &output, GlyphPreparation preparation,
-                                         GlyphWindow window) {
+                                         GlyphWindow window, const TextPaintRuns &) {
     const auto *layout = state_ ? state_->find_layout(id) : nullptr;
     if (!layout || line_index >= layout->lines.size())
         return false;
@@ -1863,14 +1829,14 @@ bool TextEngine::prepare_glyphs_for_line(TextLayoutId id, uint32_t line_index, f
 
 std::shared_ptr<const PreparedGlyphs> TextEngine::published_glyphs(
     TextLayoutId id, float origin_x, float origin_y, float pixel_scale, GlyphMode mode,
-    GlyphTint tint, const std::vector<GlyphColorRange> &ranges, GlyphPreparation preparation) {
+    GlyphTint tint, const TextPaintRuns &ranges, GlyphPreparation preparation) {
     return publish_glyphs(id, -1, origin_x, origin_y, pixel_scale, mode, tint, ranges, -1,
                           preparation);
 }
 
 std::shared_ptr<const PreparedGlyphs> TextEngine::published_glyphs_for_lines(
     TextLayoutId id, uint32_t first, uint32_t end, float origin_x, float origin_y,
-    float pixel_scale, GlyphMode mode, GlyphTint tint, const std::vector<GlyphColorRange> &ranges) {
+    float pixel_scale, GlyphMode mode, GlyphTint tint, const TextPaintRuns &ranges) {
     return publish_glyphs(id, static_cast<int32_t>(first), origin_x, origin_y, pixel_scale, mode,
                           tint, ranges, static_cast<int32_t>(end));
 }
@@ -1878,7 +1844,7 @@ std::shared_ptr<const PreparedGlyphs> TextEngine::published_glyphs_for_lines(
 std::shared_ptr<const PreparedGlyphs>
 TextEngine::published_glyphs_for_line(TextLayoutId id, uint32_t line_index, float origin_x,
                                       float origin_y, float pixel_scale, GlyphMode mode,
-                                      GlyphTint tint, const std::vector<GlyphColorRange> &ranges,
+                                      GlyphTint tint, const TextPaintRuns &ranges,
                                       GlyphPreparation preparation, GlyphWindow window) {
     return publish_glyphs(id, static_cast<int32_t>(line_index), origin_x, origin_y, pixel_scale,
                           mode, tint, ranges, -1, preparation, window);
@@ -1887,13 +1853,13 @@ TextEngine::published_glyphs_for_line(TextLayoutId id, uint32_t line_index, floa
 std::shared_ptr<const PreparedGlyphs>
 TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, float origin_y,
                            float pixel_scale, GlyphMode mode, GlyphTint tint,
-                           const std::vector<GlyphColorRange> &ranges, int32_t end_line,
+                           const TextPaintRuns &ranges, int32_t end_line,
                            GlyphPreparation preparation, GlyphWindow window) {
     if (!valid())
         return {};
     const auto *layout = state_->find_layout(id);
     const auto raster_scale = text_raster_scale(pixel_scale);
-    if (!layout || raster_scale.key <= 0 || !valid_glyph_color_ranges(ranges))
+    if (!layout || raster_scale.key <= 0 || !valid_paint_runs(ranges))
         return {};
 
     const int32_t first = line_index < 0 ? 0 : line_index;
@@ -1919,8 +1885,10 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
     for (const auto &r : ranges) {
         key = mix64(key, static_cast<uint64_t>(r.start));
         key = mix64(key, static_cast<uint64_t>(r.end));
-        key = mix64(key, (uint64_t(r.tint.red) << 24) | (uint64_t(r.tint.green) << 16) |
-                             (uint64_t(r.tint.blue) << 8) | uint64_t(r.tint.alpha));
+        key = mix64(key, r.flags);
+        for (const GlyphTint &color : {r.color, r.decoration_color, r.mark_color})
+            key = mix64(key, (uint64_t(color.red) << 24) | (uint64_t(color.green) << 16) |
+                                 (uint64_t(color.blue) << 8) | uint64_t(color.alpha));
     }
 
     auto cached = state_->published_weak.find(key);
@@ -2038,7 +2006,7 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
     (void)mode;
     (void)preparation;
     (void)window;
-    apply_glyph_colors(*snapshot, tint, ranges);
+    apply_paint_colors(*snapshot, tint, ranges);
     snapshot->publication_key = key;
     ++state_->stats.prepared_batch_count;
 
@@ -2064,7 +2032,8 @@ bool TextEngine::prepare_glyphs_internal(TextLayoutId id, float origin_x, float 
                                          float pixel_scale, GlyphMode mode, PreparedGlyphs &output,
                                          int32_t line_start, int32_t line_end, float, float,
                                          int32_t line_index, int32_t end_line,
-                                         GlyphPreparation preparation, GlyphWindow window) {
+                                         GlyphPreparation preparation, GlyphWindow window,
+                                         const TextPaintRuns &) {
     auto snap = publish_glyphs(id, line_index < 0 ? line_start : line_index, origin_x, origin_y,
                                pixel_scale, mode, {}, {}, line_index < 0 ? line_end : end_line,
                                preparation, window);

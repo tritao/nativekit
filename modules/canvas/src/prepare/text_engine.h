@@ -107,12 +107,17 @@ struct GlyphBatch {
     uint32_t index_count = 0;
 };
 
-/** Logical codepoint cluster represented by one rendered quad. */
+/** What a rendered quad draws: a glyph, or a paint run's mark under the glyphs or decoration over
+ * them. */
+enum class GlyphQuadKind : uint8_t { Glyph, Mark, Decoration };
+
+/** Logical codepoint range represented by one rendered quad. */
 struct GlyphSourceRange {
     uint32_t first_vertex = 0;
     uint32_t vertex_count = 0;
     int32_t start = 0;
     int32_t end = 0;
+    GlyphQuadKind kind = GlyphQuadKind::Glyph;
 };
 
 struct PreparedGlyphs {
@@ -138,23 +143,48 @@ struct PreparedGlyphs {
 
 /** Opaque white is the default foreground color. */
 struct GlyphTint {
+    bool operator==(const GlyphTint &) const = default;
     uint8_t red = 255;
     uint8_t green = 255;
     uint8_t blue = 255;
     uint8_t alpha = 255;
 };
 
-/** Sorted, disjoint half-open codepoint ranges; clusters use their first codepoint. */
-struct GlyphColorRange {
-    int32_t start = 0;
-    int32_t end = 0;
-    GlyphTint tint{};
+/** What a paint run draws, as bits of TextPaintRun::flags. */
+enum TextPaintFlag : uint8_t {
+    /** Its glyphs take `color` instead of the text's color. */
+    TextPaintColor = 1,
+    TextPaintUnderline = 2,
+    TextPaintStrikethrough = 4,
+    /** A solid mark of `mark_color` behind its glyphs, the height of the line. */
+    TextPaintMark = 8,
+    /** Its decorations take `decoration_color` instead of its glyphs' color. */
+    TextPaintDecorationColor = 16,
 };
 
-bool valid_glyph_color_ranges(const std::vector<GlyphColorRange> &ranges);
+/**
+ * A half-open code point range painted over shaped glyphs. A text's paint runs are sorted,
+ * disjoint and nonempty; a cluster takes the run at its first code point. Changing them never
+ * shapes the text again: colors recolor prepared glyphs, and marks and decorations are quads
+ * prepared with them.
+ */
+struct TextPaintRun {
+    bool operator==(const TextPaintRun &) const = default;
+    int32_t start = 0;
+    int32_t end = 0;
+    uint8_t flags = 0;
+    GlyphTint color{};
+    GlyphTint decoration_color{};
+    GlyphTint mark_color{};
+};
+
+using TextPaintRuns = std::vector<TextPaintRun>;
+
+bool valid_paint_runs(const TextPaintRuns &runs);
+/** Whether any run draws a mark or a decoration, which glyph preparation adds as quads. */
+bool paint_runs_draw_quads(const TextPaintRuns &runs);
 /** Recolors geometry in place without shaping or rasterization. */
-void apply_glyph_colors(PreparedGlyphs &glyphs, GlyphTint base,
-                        const std::vector<GlyphColorRange> &ranges);
+void apply_paint_colors(PreparedGlyphs &glyphs, GlyphTint base, const TextPaintRuns &runs);
 
 struct TextPosition {
     int32_t offset = 0;
@@ -325,26 +355,27 @@ class NKCANVAS_INTERNAL_API TextEngine {
     void trim_layout_cache(std::size_t max_unheld);
     bool has_layout(TextLayoutId id) const;
     bool prepare_glyphs(float origin_x, float origin_y, float pixel_scale, GlyphMode mode,
-                        PreparedGlyphs &output);
+                        PreparedGlyphs &output, const TextPaintRuns &paint = {});
     /** Conservative visual-line range intersecting local vertical bounds. */
     std::pair<uint32_t, uint32_t> visible_lines(float min_y, float max_y) const;
     TextRect line_bounds(uint32_t index) const;
     /** Logical line rectangles intersecting a codepoint and vertical range. */
     std::vector<TextRect> line_rects(int32_t start, int32_t end, float min_y, float max_y) const;
     bool prepare_glyphs_for_lines(uint32_t first, uint32_t end, float origin_x, float origin_y,
-                                  float pixel_scale, GlyphMode mode, PreparedGlyphs &output);
+                                  float pixel_scale, GlyphMode mode, PreparedGlyphs &output,
+                                  const TextPaintRuns &paint = {});
     std::shared_ptr<const PreparedGlyphs>
     published_glyphs_for_lines(TextLayoutId id, uint32_t first, uint32_t end, float origin_x,
                                float origin_y, float pixel_scale, GlyphMode mode,
                                GlyphTint tint = {},
-                               const std::vector<GlyphColorRange> &ranges = {});
+                               const TextPaintRuns &paint = {});
     bool prepare_glyphs_for_line(uint32_t line_index, float origin_x, float origin_y,
                                  float pixel_scale, GlyphMode mode, PreparedGlyphs &output);
     bool prepare_glyphs_for_line(TextLayoutId id, uint32_t line_index, float origin_x,
                                  float origin_y, float pixel_scale, GlyphMode mode,
                                  PreparedGlyphs &output,
                                  GlyphPreparation preparation = GlyphPreparation::Rasterize,
-                                 GlyphWindow window = {});
+                                 GlyphWindow window = {}, const TextPaintRuns &paint = {});
     /**
      * Returns an immutable glyph snapshot for one layout or one of its lines.
      *
@@ -358,11 +389,11 @@ class NKCANVAS_INTERNAL_API TextEngine {
     std::shared_ptr<const PreparedGlyphs>
     published_glyphs(TextLayoutId id, float origin_x, float origin_y, float pixel_scale,
                      GlyphMode mode, GlyphTint tint = {},
-                     const std::vector<GlyphColorRange> &ranges = {},
+                     const TextPaintRuns &paint = {},
                      GlyphPreparation preparation = GlyphPreparation::Rasterize);
     std::shared_ptr<const PreparedGlyphs> published_glyphs_for_line(
         TextLayoutId id, uint32_t line_index, float origin_x, float origin_y, float pixel_scale,
-        GlyphMode mode, GlyphTint tint = {}, const std::vector<GlyphColorRange> &ranges = {},
+        GlyphMode mode, GlyphTint tint = {}, const TextPaintRuns &paint = {},
         GlyphPreparation preparation = GlyphPreparation::Rasterize, GlyphWindow window = {});
     bool prepared_glyphs_current(const PreparedGlyphs &glyphs) const;
     /** Optional physical x positions for every codepoint boundary of a single row. */
@@ -401,7 +432,7 @@ class NKCANVAS_INTERNAL_API TextEngine {
     std::shared_ptr<const PreparedGlyphs>
     publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, float origin_y,
                    float pixel_scale, GlyphMode mode, GlyphTint tint,
-                   const std::vector<GlyphColorRange> &ranges, int32_t end_line = -1,
+                   const TextPaintRuns &paint, int32_t end_line = -1,
                    GlyphPreparation preparation = GlyphPreparation::Rasterize,
                    GlyphWindow window = {});
     bool prepare_glyphs_internal(TextLayoutId id, float origin_x, float origin_y, float pixel_scale,
@@ -409,7 +440,7 @@ class NKCANVAS_INTERNAL_API TextEngine {
                                  int32_t line_end, float line_x, float line_y,
                                  int32_t line_index = -1, int32_t end_line = -1,
                                  GlyphPreparation preparation = GlyphPreparation::Rasterize,
-                                 GlyphWindow window = {});
+                                 GlyphWindow window = {}, const TextPaintRuns &paint = {});
 
     State *state_ = nullptr;
 };

@@ -26,6 +26,16 @@
 
 using namespace nkcanvas;
 
+// A paint run that only colors its glyphs.
+static TextPaintRun color_run(int32_t start, int32_t end, GlyphTint tint) {
+    TextPaintRun run;
+    run.start = start;
+    run.end = end;
+    run.flags = TextPaintColor;
+    run.color = tint;
+    return run;
+}
+
 int main() {
     // A weight or style selects the family's nearest face, and a family without one keeps its
     // regular face rather than a synthesised one.
@@ -124,6 +134,82 @@ int main() {
         if (!engine.layout_utf8("é bold", 1000, options, {run(0, 2, 400), run(2, 6, 700)}, &accented) ||
             accented.lines.size() != 1 || accented.lines[0].text_length != std::strlen("é bold"))
             return 359;
+    }
+    // Paint runs: a mark is drawn before the glyphs, lines after them, each in its own color, and
+    // painting never lays the text out again.
+    {
+        auto fonts = std::make_shared<FontCollection>();
+        if (!fonts->add_font(NKCANVAS_TEST_FONT_PATH)) return 360;
+        TextEngine engine(fonts);
+        TextLayoutOptions options;
+        options.wrap = TextWrapMode::None;
+        TextLayoutResult laid;
+        if (!engine.layout_utf8("Marked words here", 1000, options, &laid)) return 361;
+        const auto builds = engine.layout_build_count();
+        const GlyphTint text{1, 2, 3, 255}, red{255, 0, 0, 255}, blue{0, 0, 255, 255},
+            yellow{255, 255, 0, 255};
+        TextPaintRun painted;
+        painted.start = 7;
+        painted.end = 12;
+        painted.flags = TextPaintUnderline | TextPaintStrikethrough | TextPaintMark |
+                        TextPaintDecorationColor | TextPaintColor;
+        painted.color = red;
+        painted.decoration_color = blue;
+        painted.mark_color = yellow;
+        const auto plain = engine.published_glyphs(laid.id, 0, 0, 1, GlyphMode::Alpha, text);
+        const auto glyphs = engine.published_glyphs(laid.id, 0, 0, 1, GlyphMode::Alpha, text, {painted});
+        if (!plain || !glyphs || engine.layout_build_count() != builds) return 362;
+        std::size_t marks = 0, lines = 0, glyph_quads = 0;
+        bool order = true;
+        float underline_y = 0, strike_y = 0, line_left = 0, line_right = 0;
+        for (const auto &source : glyphs->source_ranges) {
+            const GlyphVertex &corner = glyphs->vertices[source.first_vertex];
+            const GlyphVertex &opposite = glyphs->vertices[source.first_vertex + 2];
+            if (source.kind == GlyphQuadKind::Mark) {
+                order = order && glyph_quads == 0 && lines == 0;
+                ++marks;
+                if (corner.red != 255 || corner.green != 255 || corner.blue != 0) return 363;
+            } else if (source.kind == GlyphQuadKind::Decoration) {
+                ++lines;
+                if (corner.blue != 255 || corner.red != 0) return 364;
+                (lines == 1 ? underline_y : strike_y) = corner.y;
+                line_left = corner.x;
+                line_right = opposite.x;
+            } else {
+                order = order && lines == 0;
+                ++glyph_quads;
+                const bool inside = source.start >= 7 && source.start < 12;
+                if (inside != (corner.red == 255 && corner.green == 0)) return 365;
+            }
+        }
+        if (!order || marks != 1 || lines != 2 || glyph_quads != plain->source_ranges.size())
+            return 366;
+        // The underline sits below the baseline and the strikeout above it, under the run only.
+        const float baseline = laid.baseline + laid.bounds.y;
+        const float run_left = engine.caret({7, 1}).x, run_right = engine.caret({12, 0}).x;
+        if (!(underline_y >= baseline && underline_y < baseline + 8.0f) ||
+            !(strike_y < baseline && strike_y > baseline - 16.0f) ||
+            std::abs(line_left - run_left) > 1.0f || std::abs(line_right - run_right) > 1.0f)
+            return 367;
+        // Colors alone recolor; dropping the decorations drops their quads.
+        TextPaintRun colored_only = painted;
+        colored_only.flags = TextPaintColor;
+        const auto recolored = engine.published_glyphs(laid.id, 0, 0, 1, GlyphMode::Alpha, text, {colored_only});
+        if (!recolored || recolored->source_ranges.size() != plain->source_ranges.size() ||
+            engine.layout_build_count() != builds)
+            return 368;
+        // Rows draw the marks and lines of their own line only.
+        TextLayoutResult two;
+        if (!engine.layout_utf8("First line\nsecond line", 1000, options, &two)) return 369;
+        TextPaintRun across;
+        across.start = 0;
+        across.end = 22;
+        across.flags = TextPaintUnderline;
+        const auto row = engine.published_glyphs_for_line(two.id, 1, 0, 0, 1, GlyphMode::Alpha, text, {across});
+        std::size_t row_lines = 0;
+        for (const auto &source : row ? row->source_ranges : std::vector<GlyphSourceRange>{})
+            row_lines += source.kind == GlyphQuadKind::Decoration;
+        if (!row || row_lines != 1) return 370;
     }
     // Physical terminal cells must not inherit proportional/fallback advances.
     {
@@ -1245,7 +1331,7 @@ int main() {
     const auto before_colors = engine.stats();
     const auto before_builds = engine.layout_build_count();
     const GlyphTint red{255, 0, 0, 255};
-    const std::vector<GlyphColorRange> colors{{0, 2, red}};
+    const TextPaintRuns colors{color_run(0, 2, red)};
     const auto colored = engine.published_glyphs(styled_layout.id, 0, 0, 1, GlyphMode::Alpha,
                                                 {}, colors);
     if (!plain || !colored || !unaffected_line || colored == plain ||
@@ -1272,15 +1358,15 @@ int main() {
         engine.layout_build_count() != before_builds ||
         engine.stats().glyphs_rasterized != before_colors.glyphs_rasterized)
         return 62;
-    const std::vector<GlyphColorRange> overlapping{{0, 2, red}, {1, 3, red}};
-    const std::vector<GlyphColorRange> reversed{{2, 1, red}};
-    const std::vector<GlyphColorRange> negative{{-1, 2, red}};
+    const TextPaintRuns overlapping{color_run(0, 2, red), color_run(1, 3, red)};
+    const TextPaintRuns reversed{color_run(2, 1, red)};
+    const TextPaintRuns negative{color_run(-1, 2, red)};
     if (engine.published_glyphs(styled_layout.id, 0, 0, 1, GlyphMode::Alpha, {}, overlapping) ||
         engine.published_glyphs(styled_layout.id, 0, 0, 1, GlyphMode::Alpha, {}, reversed) ||
         engine.published_glyphs(styled_layout.id, 0, 0, 1, GlyphMode::Alpha, {}, negative))
         return 63;
     auto recolored = *colored;
-    apply_glyph_colors(recolored, {}, {});
+    apply_paint_colors(recolored, {}, {});
     if (std::memcmp(recolored.vertices.data(), plain->vertices.data(),
                     plain->vertices.size() * sizeof(GlyphVertex)) != 0 ||
         colored->vertices[colored->source_ranges.front().first_vertex].green != 0)
@@ -1292,7 +1378,7 @@ int main() {
         return 65;
     // The emoji is a color glyph: its range's tint sets only its opacity, premultiplied like its texels.
     const GlyphTint translucent_red{255, 0, 0, 128};
-    const std::vector<GlyphColorRange> unicode_colors{{1, 2, translucent_red}, {3, 5, red}};
+    const TextPaintRuns unicode_colors{color_run(1, 2, translucent_red), color_run(3, 5, red)};
     const auto unicode = engine.published_glyphs(unicode_layout.id, 0, 0, 1, GlyphMode::Alpha,
                                                 {}, unicode_colors);
     if (!unicode || unicode->source_ranges.empty())
@@ -1335,7 +1421,7 @@ int main() {
         const auto last = rows.published_glyphs_for_line(layout.id, 2, 0, 0, 1, GlyphMode::Alpha);
         if (!first || !middle || !last) return 191;
         const auto builds = rows.layout_build_count();
-        const std::vector<GlyphColorRange> colors{{middle->source_start, middle->source_start + 3, red}};
+        const TextPaintRuns colors{color_run(middle->source_start, middle->source_start + 3, red)};
         const auto changed = rows.published_glyphs_for_line(layout.id, 1, 0, 0, 1, GlyphMode::Alpha, {}, colors);
         if (!changed || changed == middle || rows.layout_build_count() != builds ||
             rows.published_glyphs_for_line(layout.id, 0, 0, 0, 1, GlyphMode::Alpha, {}, colors) != first ||
@@ -1457,9 +1543,9 @@ int main() {
         return 137;
     const auto old_word_row = shifted.published_glyphs_for_line(
         word_layout.id, 20, 0, 0, 1, GlyphMode::Alpha);
-    const std::vector<GlyphColorRange> fixed_colors{{
-        static_cast<int32_t>(word_layout.lines[20].text_offset + 2),
-        static_cast<int32_t>(word_layout.lines[20].text_offset + 4), {255, 0, 0, 255}}};
+    const TextPaintRuns fixed_colors{
+        color_run(static_cast<int32_t>(word_layout.lines[20].text_offset + 2),
+                static_cast<int32_t>(word_layout.lines[20].text_offset + 4), {255, 0, 0, 255})};
     const auto old_colored_row = shifted.published_glyphs_for_line(
         word_layout.id, 20, 0, 0, 1, GlyphMode::Alpha, {}, fixed_colors);
     TextLayoutResult shifted_layout;
@@ -1566,8 +1652,8 @@ int main() {
                                                          GlyphMode::Alpha);
         if (!first || !plain)
             return 148;
-        std::vector<GlyphColorRange> colors{{plain->source_start, plain->source_start + 3,
-                                           {255, 0, 0, 255}}};
+        TextPaintRuns colors{color_run(plain->source_start, plain->source_start + 3,
+                                             {255, 0, 0, 255})};
         const auto colored = rows.published_glyphs_for_line(before.id, 1, 0, 0, 1,
                                                            GlyphMode::Alpha, {}, colors);
         if (!colored || !rows.edit_utf8(0, 1, "ö", &after) || after.id == before.id)
@@ -1694,7 +1780,7 @@ int main() {
             return 236;
 
         // Empty spans publish nothing and never index past the lines, with colour ranges present.
-        const std::vector<GlyphColorRange> spans = {{0, 6, GlyphTint{10, 20, 30, 255}}};
+        const TextPaintRuns spans = {color_run(0, 6, GlyphTint{10, 20, 30, 255})};
         const uint32_t line_total = static_cast<uint32_t>(retained_layout.lines.size());
         for (const uint32_t at : {0u, line_total}) {
             const auto none = retained.published_glyphs_for_lines(

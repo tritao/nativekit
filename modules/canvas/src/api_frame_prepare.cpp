@@ -166,9 +166,10 @@ prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &comman
         if (lines.second - lines.first <= 1) {
             layout.visible_line_glyphs.clear();
             if (!layout.text->prepare_glyphs_for_lines(lines.first, lines.second, 0, 0, scale,
-                                                       nkcanvas::GlyphMode::Alpha, *glyphs))
+                                                       nkcanvas::GlyphMode::Alpha, *glyphs,
+                                                       layout.text_paint_runs))
                 return {};
-            tint_text_glyphs(*glyphs, layout.text_color, layout.text_color_ranges);
+            tint_text_glyphs(*glyphs, layout.text_color, layout.text_paint_runs);
             return glyphs;
         }
         *glyphs = {};
@@ -184,7 +185,7 @@ prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &comman
         for (uint32_t index = lines.first; index < lines.second; ++index) {
             auto row = layout.text->published_glyphs_for_line(
                 glyphs->layout_id, index, 0, 0, scale, nkcanvas::GlyphMode::Alpha,
-                glyph_tint_from_color(layout.text_color), layout.text_color_ranges);
+                glyph_tint_from_color(layout.text_color), layout.text_paint_runs);
             if (!row) {
                 complete = false;
                 break;
@@ -217,9 +218,10 @@ prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &comman
         layout.visible_line_glyphs = std::move(retained_rows);
         if (!complete || !layout.text->prepared_glyphs_current(*glyphs)) {
             if (!layout.text->prepare_glyphs_for_lines(lines.first, lines.second, 0, 0, scale,
-                                                       nkcanvas::GlyphMode::Alpha, *glyphs))
+                                                       nkcanvas::GlyphMode::Alpha, *glyphs,
+                                                       layout.text_paint_runs))
                 return {};
-            tint_text_glyphs(*glyphs, layout.text_color, layout.text_color_ranges);
+            tint_text_glyphs(*glyphs, layout.text_color, layout.text_paint_runs);
         }
     }
     return glyphs;
@@ -743,7 +745,7 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
             auto row = layout->text->published_glyphs_for_line(
                 layout->text->active_layout_id(), row_index, 0, 0, raster_scale,
                 nkcanvas::GlyphMode::Alpha, glyph_tint_from_color(layout->text_color),
-                layout->text_color_ranges, nkcanvas::GlyphPreparation::Rasterize, window);
+                layout->text_paint_runs, nkcanvas::GlyphPreparation::Rasterize, window);
             if (!row) {
                 valid = false;
                 ctx.storage.invalid_reason = "a visible text row could not be prepared";
@@ -948,9 +950,10 @@ nkcanvas_result refresh_prepared_text_binds(PlanPrepareContext &ctx) {
             const auto &old = *bind.glyphs;
             if (!bind.layout->text->prepare_glyphs_for_lines(old.first_line, old.end_line,
                                                              old.origin_x, old.origin_y,
-                                                             old.pixel_scale, old.mode, *refreshed))
+                                                             old.pixel_scale, old.mode, *refreshed,
+                                                             bind.layout->text_paint_runs))
                 return text_resource_failure(NKCANVAS_ERROR_RENDERING);
-            tint_text_glyphs(*refreshed, bind.layout->text_color, bind.layout->text_color_ranges);
+            tint_text_glyphs(*refreshed, bind.layout->text_color, bind.layout->text_paint_runs);
             bind.glyphs = std::move(refreshed);
             if (!ctx.frame_resources.bind_text(bind.id, *bind.glyphs, bind.content_generation))
                 return text_resource_failure(NKCANVAS_ERROR_RENDERING);
@@ -961,7 +964,7 @@ nkcanvas_result refresh_prepared_text_binds(PlanPrepareContext &ctx) {
             bind.glyphs = bind.layout->text->published_glyphs_for_line(
                 bind.layout->text->active_layout_id(), bind.line_index, 0, 0, bind.pixel_scale,
                 nkcanvas::GlyphMode::Alpha, glyph_tint_from_color(bind.layout->text_color),
-                bind.layout->text_color_ranges, nkcanvas::GlyphPreparation::Rasterize, bind.window);
+                bind.layout->text_paint_runs, nkcanvas::GlyphPreparation::Rasterize, bind.window);
             if (!bind.glyphs ||
                 !ctx.frame_resources.bind_text(bind.id, *bind.glyphs, bind.content_generation,
                                                ctx.frame_resources.source_identity(bind.id)))
