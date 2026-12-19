@@ -2747,9 +2747,13 @@ bool canvas_size(const char *selector, CanvasSize *out_size) noexcept {
     if (!selector || !*selector)
         return false;
     // Pumping events, drawing and querying the framebuffer can all ask in one frame.
-    // Only cache when the browser will notify us about layout and DPR changes.
+    // Only cache the CSS size when the browser will notify us about layout changes. The
+    // device pixel ratio is read every time: it costs no layout, and a change of it alone
+    // reaches neither the ResizeObserver nor, under DevTools emulation, the resolution query.
+    const double scale = std::max(1.0, emscripten_get_device_pixel_ratio());
     auto *state = state_for_selector(selector);
-    if (state && state->measured_size.width > 0) {
+    if (state && state->measured_size.width > 0 &&
+        state->measured_size.scale == static_cast<float>(scale)) {
         *out_size = state->measured_size;
         return true;
     }
@@ -2760,7 +2764,6 @@ bool canvas_size(const char *selector, CanvasSize *out_size) noexcept {
         width = state ? state->requested_width : 300;
         height = state ? state->requested_height : 150;
     }
-    const double scale = std::max(1.0, emscripten_get_device_pixel_ratio());
     out_size->width = std::max(1, static_cast<int32_t>(std::lround(width)));
     out_size->height = std::max(1, static_cast<int32_t>(std::lround(height)));
     out_size->framebuffer_width = std::max(1, static_cast<int32_t>(std::lround(width * scale)));
