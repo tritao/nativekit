@@ -180,7 +180,7 @@ struct TextPaintRun {
 
 using TextPaintRuns = std::vector<TextPaintRun>;
 
-bool valid_paint_runs(const TextPaintRuns &runs);
+NKCANVAS_INTERNAL_API bool valid_paint_runs(const TextPaintRuns &runs);
 /** Whether any run draws a mark or a decoration, which glyph preparation adds as quads. */
 bool paint_runs_draw_quads(const TextPaintRuns &runs);
 /** Recolors geometry in place without shaping or rasterization. */
