@@ -13,6 +13,11 @@ enum class FontFamily : uint8_t {
     Monospace = 4,
 };
 
+enum class FontStyle : uint8_t {
+    Normal = 0,
+    Italic = 1,
+};
+
 enum class TextWrapMode : uint8_t {
     None = 0,
     Word,
@@ -36,6 +41,8 @@ struct TextStyle {
     FontFamily family = FontFamily::Default;
     float font_size = 16.0f;
     float letter_spacing = 0.0f;
+    uint16_t font_weight = 400;
+    FontStyle font_style = FontStyle::Normal;
 };
 
 struct ParagraphStyle {

@@ -78,7 +78,7 @@ int main(void) {
         return 6;
     nkcanvas_resource fonts = {0};
     nkcanvas_resource layout = {0};
-    nkcanvas_text_style text_style = {sizeof(text_style), NKCANVAS_FONT_FAMILY_DEFAULT, 24.0f, -0.25f};
+    nkcanvas_text_style text_style = {sizeof(text_style), NKCANVAS_FONT_FAMILY_DEFAULT, 24.0f, -0.25f, 400, NKCANVAS_FONT_STYLE_NORMAL};
     nkcanvas_paragraph_style paragraph_style = {sizeof(paragraph_style), 0.0f,
                                             NKCANVAS_TEXT_WRAP_WORD_CHARACTER, NKCANVAS_TEXT_ALIGN_CENTER,
                                             NKCANVAS_TEXT_DIRECTION_AUTO};

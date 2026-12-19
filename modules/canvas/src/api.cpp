@@ -10,7 +10,7 @@ static_assert(sizeof(nkcanvas_text_metrics) == 5 * sizeof(uint32_t));
 static_assert(sizeof(nkcanvas_text_position) == 2 * sizeof(uint32_t));
 static_assert(sizeof(nkcanvas_text_caret) == 7 * sizeof(uint32_t));
 static_assert(sizeof(nkcanvas_text_rect) == 5 * sizeof(uint32_t));
-static_assert(sizeof(nkcanvas_text_style) == 4 * sizeof(uint32_t));
+static_assert(sizeof(nkcanvas_text_style) == 6 * sizeof(uint32_t));
 static_assert(sizeof(nkcanvas_paragraph_style) == 6 * sizeof(uint32_t));
 static_assert(sizeof(nkcanvas_path_element) == 7 * sizeof(uint32_t));
 static_assert(sizeof(nkcanvas_color) == 4 * sizeof(uint32_t));

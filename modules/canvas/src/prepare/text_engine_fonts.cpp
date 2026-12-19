@@ -12,14 +12,28 @@ using namespace text_engine_detail;
 
 namespace {
 
-skb_font_handle_t load_system_font(skb_font_collection_t *fonts, const std::string &path,
-                                   uint8_t family, SystemFontFallbackState &state) {
+skb_font_handle_t load_one_system_font(skb_font_collection_t *fonts, const std::string &path,
+                                       uint8_t family, SystemFontFallbackState &state) {
     const std::string key = std::to_string(static_cast<unsigned>(family)) + ":" + path;
     const auto previous = state.fonts.find(key);
     if (previous != state.fonts.end())
         return previous->second;
     const auto handle = skb_font_collection_add_font(fonts, path.c_str(), family, nullptr);
     state.fonts.emplace(key, handle);
+    return handle;
+}
+
+// A system text face comes with its family's bold, italic and bold italic faces, so text asking a
+// weight or slant of it gets a real face, matched as the collection matches any other.
+skb_font_handle_t load_system_font(skb_font_collection_t *fonts, const std::string &path,
+                                   uint8_t family, SystemFontFallbackState &state) {
+    const std::string key = std::to_string(static_cast<unsigned>(family)) + ":" + path;
+    if (const auto previous = state.fonts.find(key); previous != state.fonts.end())
+        return previous->second;
+    const auto handle = load_one_system_font(fonts, path, family, state);
+    if (handle && family != SKB_FONT_FAMILY_EMOJI)
+        for (const auto &style : system_font_styles(path))
+            load_one_system_font(fonts, style, family, state);
     return handle;
 }
 

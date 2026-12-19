@@ -170,6 +170,17 @@ bool TextEngine::resource_limited() const {
     return state_->atlas_identity_exhausted;
 }
 
+// Skribidi names weights in steps of 100; a weight between two steps takes the nearer.
+static skb_weight_t skribidi_weight(uint16_t weight) {
+    static constexpr skb_weight_t steps[] = {SKB_WEIGHT_THIN,     SKB_WEIGHT_EXTRALIGHT,
+                                             SKB_WEIGHT_LIGHT,    SKB_WEIGHT_REGULAR,
+                                             SKB_WEIGHT_MEDIUM,   SKB_WEIGHT_SEMIBOLD,
+                                             SKB_WEIGHT_BOLD,     SKB_WEIGHT_EXTRABOLD,
+                                             SKB_WEIGHT_HEAVY};
+    const int step = (static_cast<int>(weight) + 50) / 100;
+    return steps[std::clamp(step, 1, 9) - 1];
+}
+
 // Wide enough that no line of an unwrapped measurement is cut by the layout width.
 static constexpr float kIntrinsicLayoutWidth = 1000000.0f;
 
@@ -191,8 +202,9 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
     const float key_floats[] = {options.font_size, options.letter_spacing, options.line_height};
     cache_key.append(reinterpret_cast<const char *>(key_floats), sizeof(key_floats));
     cache_key.append(reinterpret_cast<const char *>(&options.tab_width), sizeof(options.tab_width));
-    const uint32_t key_family = static_cast<uint32_t>(options.family);
-    cache_key.append(reinterpret_cast<const char *>(&key_family), sizeof(key_family));
+    const uint32_t key_face[] = {static_cast<uint32_t>(options.family), options.font_weight,
+                                 static_cast<uint32_t>(options.font_style)};
+    cache_key.append(reinterpret_cast<const char *>(key_face), sizeof(key_face));
     const uint32_t key_direction = static_cast<uint32_t>(options.direction);
     cache_key.append(reinterpret_cast<const char *>(&key_direction), sizeof(key_direction));
     if (const auto cached = state_->intrinsic_cache.find(cache_key);
@@ -269,6 +281,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
                                   cached.options.line_height == options.line_height &&
                                   cached.options.tab_width == options.tab_width &&
                                   cached.options.family == options.family &&
+                                  cached.options.font_weight == options.font_weight &&
+                                  cached.options.font_style == options.font_style &&
                                   cached.options.direction == options.direction;
         if (same_shaping && !reflow_source)
             reflow_source = cached.layout;
@@ -317,6 +331,9 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     const skb_attribute_t attributes[] = {
         skb_attribute_make_font_size(options.font_size),
         skb_attribute_make_font_family(static_cast<uint8_t>(options.family)),
+        skb_attribute_make_font_weight(skribidi_weight(options.font_weight)),
+        skb_attribute_make_font_style(options.font_style == FontStyle::Italic ? SKB_STYLE_ITALIC
+                                                                              : SKB_STYLE_NORMAL),
         skb_attribute_make_letter_spacing(options.letter_spacing),
         skb_attribute_make_line_height(line_height_type, options.line_height),
         skb_attribute_make_paint_color(SKB_PAINT_TEXT, SKB_PAINT_STATE_DEFAULT,

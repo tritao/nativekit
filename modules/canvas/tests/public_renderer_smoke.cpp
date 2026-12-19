@@ -1020,7 +1020,7 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
         const std::string long_word(100000, 'a');
         nkcanvas_resource long_text{};
         nkcanvas_display_list long_list{};
-        nkcanvas_text_style style{sizeof(style), NKCANVAS_FONT_FAMILY_DEFAULT, 18.0f, 0.0f};
+        nkcanvas_text_style style{sizeof(style), NKCANVAS_FONT_FAMILY_DEFAULT, 18.0f, 0.0f, 400, NKCANVAS_FONT_STYLE_NORMAL};
         nkcanvas_paragraph_style paragraph{sizeof(paragraph), 0.0f, NKCANVAS_TEXT_WRAP_NONE,
                                        NKCANVAS_TEXT_ALIGN_START, NKCANVAS_TEXT_DIRECTION_AUTO};
         if (nkcanvas_text_layout_create_styled(fonts, long_word.c_str(), 200.0f, &style,
@@ -1046,7 +1046,7 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
         const std::string wrapped_word(100000, 'a');
         nkcanvas_resource wrapped_text{};
         nkcanvas_display_list wrapped_list{};
-        nkcanvas_text_style style{sizeof(style), NKCANVAS_FONT_FAMILY_DEFAULT, 18.0f, 0.0f};
+        nkcanvas_text_style style{sizeof(style), NKCANVAS_FONT_FAMILY_DEFAULT, 18.0f, 0.0f, 400, NKCANVAS_FONT_STYLE_NORMAL};
         nkcanvas_paragraph_style paragraph{sizeof(paragraph), 0.0f, NKCANVAS_TEXT_WRAP_WORD_CHARACTER,
                                        NKCANVAS_TEXT_ALIGN_START, NKCANVAS_TEXT_DIRECTION_AUTO};
         if (nkcanvas_text_layout_create_styled(fonts, wrapped_word.c_str(), 200.0f, &style,

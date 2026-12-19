@@ -243,6 +243,8 @@ if(NK_BUILD_TESTS)
     target_include_directories(nativekit_canvas_text_engine_test PRIVATE src)
     target_compile_definitions(nativekit_canvas_text_engine_test PRIVATE
         NKCANVAS_TEST_FONT_PATH="${NKCANVAS_VENDOR_DIR}/skribidi/example/data/IBMPlexSans-Regular.ttf"
+        NKCANVAS_TEST_BOLD_FONT_PATH="${NKCANVAS_VENDOR_DIR}/skribidi/example/data/IBMPlexSans-Bold.ttf"
+        NKCANVAS_TEST_ITALIC_FONT_PATH="${NKCANVAS_VENDOR_DIR}/skribidi/example/data/IBMPlexSans-Italic.ttf"
         NKCANVAS_TEST_MONO_FONT_PATH="${NKCANVAS_VENDOR_DIR}/skribidi/example/data/IBMPlexMono-Regular.ttf"
         NKCANVAS_TEST_COLOR_FONT_PATH="${NKCANVAS_VENDOR_DIR}/skribidi/example/data/NotoColorEmoji-Regular.ttf"
         NKCANVAS_TEST_BITMAP_EMOJI_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/NotoColorEmoji-CBDT-subset.ttf")

@@ -628,6 +628,15 @@ enum NK_ENUM(nkcanvas_font_family) {
     NKCANVAS_FONT_FAMILY_MONOSPACE = 4
 };
 
+/** Slant of the face a text style asks for; the family's nearest face is used. */
+typedef uint32_t nkcanvas_font_style;
+enum NK_ENUM(nkcanvas_font_style) {
+    /** Upright text. */
+    NKCANVAS_FONT_STYLE_NORMAL = 0,
+    /** Italic text. */
+    NKCANVAS_FONT_STYLE_ITALIC = 1
+};
+
 /** Word-breaking policy used by both explicit and automatic text layouts. */
 typedef uint32_t nkcanvas_text_wrap;
 enum NK_ENUM(nkcanvas_text_wrap) {
@@ -674,6 +683,10 @@ typedef struct nkcanvas_text_style {
     float font_size;
     /** Additional horizontal spacing between adjacent characters. */
     float letter_spacing;
+    /** Weight from 100 to 900, matched to the family's faces in steps of 100; 400 is regular. */
+    uint32_t font_weight;
+    /** Slant matched to the family's faces. */
+    nkcanvas_font_style font_style;
 } nkcanvas_text_style;
 
 /** Paragraph-level wrapping, alignment, and line-height inputs. */

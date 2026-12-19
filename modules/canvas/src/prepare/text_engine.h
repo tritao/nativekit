@@ -48,6 +48,8 @@ struct TextLayoutOptions {
     float letter_spacing = 0.0f;
     float line_height = 0.0f;
     uint32_t tab_width = 0;
+    uint16_t font_weight = 400;
+    FontStyle font_style = FontStyle::Normal;
     FontFamily family = FontFamily::Default;
     TextWrapMode wrap = TextWrapMode::WordCharacter;
     TextAlignment alignment = TextAlignment::Start;

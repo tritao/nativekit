@@ -1,5 +1,7 @@
 #include "prepare/text_engine.h"
 #include "prepare/text_raster.h"
+#include "prepare/system_fonts.h"
+#include "skribidi/skb_common.h"
 
 #include <algorithm>
 #include <cstring>
@@ -25,6 +27,40 @@
 using namespace nkcanvas;
 
 int main() {
+    // A weight or style selects the family's nearest face, and a family without one keeps its
+    // regular face rather than a synthesised one.
+    {
+        const auto advance = [](TextEngine &engine, uint16_t weight, FontStyle style) {
+            TextLayoutOptions options;
+            options.wrap = TextWrapMode::None;
+            options.font_weight = weight;
+            options.font_style = style;
+            TextIntrinsicMetrics metrics;
+            return engine.measure_intrinsic_utf8("Weights and styles", options, &metrics)
+                       ? metrics.advance_x
+                       : -1.0f;
+        };
+        auto regular_only = std::make_shared<FontCollection>();
+        if (!regular_only->add_font(NKCANVAS_TEST_FONT_PATH)) return 340;
+        TextEngine plain(regular_only);
+        const float regular = advance(plain, 400, FontStyle::Normal);
+        if (regular <= 0.0f || advance(plain, 700, FontStyle::Normal) != regular ||
+            advance(plain, 400, FontStyle::Italic) != regular)
+            return 341;
+        auto faces = std::make_shared<FontCollection>();
+        if (!faces->add_font(NKCANVAS_TEST_FONT_PATH) || !faces->add_font(NKCANVAS_TEST_BOLD_FONT_PATH) ||
+            !faces->add_font(NKCANVAS_TEST_ITALIC_FONT_PATH))
+            return 342;
+        TextEngine styled(faces);
+        if (advance(styled, 400, FontStyle::Normal) != regular) return 343;
+        const float bold = advance(styled, 700, FontStyle::Normal);
+        const float italic = advance(styled, 400, FontStyle::Italic);
+        if (!(bold > regular) || italic <= 0.0f || italic == regular) return 344;
+        // Weights between the steps take the nearest face, and the measure cache keys the face.
+        if (advance(styled, 650, FontStyle::Normal) != bold ||
+            advance(styled, 449, FontStyle::Normal) != regular)
+            return 345;
+    }
     // Physical terminal cells must not inherit proportional/fallback advances.
     {
         auto fonts = std::make_shared<FontCollection>();
@@ -936,6 +972,30 @@ int main() {
                                               [](const GlyphBatch &batch) { return batch.mode == GlyphMode::Color; });
         if (system_color && !color_glyph_image(system, system_glyphs))
             return 412;
+    }
+    // A system family comes with its bold face where the platform has one, so bold text that falls
+    // back to it is bold.
+    {
+        std::string latin;
+        for (const auto &font : system_font_fallbacks())
+            if (!font.emoji && font.script_tag == SKB_TAG_STR("Latn")) {
+                latin = font.path;
+                break;
+            }
+        if (!latin.empty()) {
+            for (const auto &style : system_font_styles(latin))
+                if (style.empty() || style == latin) return 413;
+            auto system_only = std::make_shared<FontCollection>();
+            if (!system_only->add_system_fallbacks()) return 414;
+            TextEngine system(system_only);
+            TextLayoutOptions options;
+            options.wrap = TextWrapMode::None;
+            TextIntrinsicMetrics regular, bold;
+            if (!system.measure_intrinsic_utf8("Weights and styles", options, &regular)) return 415;
+            options.font_weight = 700;
+            if (!system.measure_intrinsic_utf8("Weights and styles", options, &bold)) return 416;
+            if (!system_font_styles(latin).empty() && bold.advance_x == regular.advance_x) return 417;
+        }
     }
 
     const char *unicode_samples[] = {

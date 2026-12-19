@@ -393,6 +393,148 @@ std::vector<SystemFontFallback> discover_system_font_fallbacks() {
     return fonts;
 }
 
+std::vector<std::string> system_font_styles(const std::string &path) {
+    std::vector<std::string> styles;
+#if defined(NKCANVAS_HAS_FONTCONFIG)
+    if (path.empty() || !FcInit())
+        return styles;
+    FcPattern *query = FcPatternCreate();
+    FcObjectSet *objects = FcObjectSetBuild(FC_FAMILY, nullptr);
+    FcFontSet *found = nullptr;
+    if (query && objects) {
+        FcPatternAddString(query, FC_FILE, reinterpret_cast<const FcChar8 *>(path.c_str()));
+        found = FcFontList(nullptr, query, objects);
+    }
+    FcChar8 *family = nullptr;
+    std::string family_name;
+    if (found && found->nfont > 0 &&
+        FcPatternGetString(found->fonts[0], FC_FAMILY, 0, &family) == FcResultMatch && family)
+        family_name = reinterpret_cast<const char *>(family);
+    if (found)
+        FcFontSetDestroy(found);
+    if (objects)
+        FcObjectSetDestroy(objects);
+    if (query)
+        FcPatternDestroy(query);
+    if (family_name.empty())
+        return styles;
+    const struct {
+        int weight;
+        int slant;
+    } wanted[] = {{FC_WEIGHT_BOLD, FC_SLANT_ROMAN},
+                  {FC_WEIGHT_REGULAR, FC_SLANT_ITALIC},
+                  {FC_WEIGHT_BOLD, FC_SLANT_ITALIC}};
+    for (const auto &style : wanted) {
+        FcPattern *pattern = FcPatternCreate();
+        if (!pattern)
+            continue;
+        FcPatternAddString(pattern, FC_FAMILY,
+                           reinterpret_cast<const FcChar8 *>(family_name.c_str()));
+        FcPatternAddInteger(pattern, FC_WEIGHT, style.weight);
+        FcPatternAddInteger(pattern, FC_SLANT, style.slant);
+        FcConfigSubstitute(nullptr, pattern, FcMatchPattern);
+        FcDefaultSubstitute(pattern);
+        FcResult result = FcResultNoMatch;
+        FcPattern *match = FcFontMatch(nullptr, pattern, &result);
+        FcPatternDestroy(pattern);
+        if (!match)
+            continue;
+        // Fontconfig answers with its nearest face; only the family's own face of that style counts.
+        FcChar8 *file = nullptr, *matched_family = nullptr;
+        int weight = 0, slant = 0;
+        if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file &&
+            FcPatternGetString(match, FC_FAMILY, 0, &matched_family) == FcResultMatch &&
+            matched_family && family_name == reinterpret_cast<const char *>(matched_family) &&
+            FcPatternGetInteger(match, FC_WEIGHT, 0, &weight) == FcResultMatch &&
+            FcPatternGetInteger(match, FC_SLANT, 0, &slant) == FcResultMatch &&
+            (weight >= FC_WEIGHT_DEMIBOLD) == (style.weight == FC_WEIGHT_BOLD) &&
+            (slant != FC_SLANT_ROMAN) == (style.slant == FC_SLANT_ITALIC)) {
+            const std::string face(reinterpret_cast<const char *>(file));
+            if (face != path && std::find(styles.begin(), styles.end(), face) == styles.end())
+                styles.push_back(face);
+        }
+        FcPatternDestroy(match);
+    }
+#elif defined(__APPLE__)
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+        nullptr, reinterpret_cast<const UInt8 *>(path.c_str()),
+        static_cast<CFIndex>(path.size()), false);
+    if (!url)
+        return styles;
+    CFArrayRef descriptors = CTFontManagerCreateFontDescriptorsFromURL(url);
+    CFRelease(url);
+    if (!descriptors)
+        return styles;
+    CFStringRef family = nullptr;
+    if (CFArrayGetCount(descriptors) > 0)
+        family = static_cast<CFStringRef>(CTFontDescriptorCopyAttribute(
+            static_cast<CTFontDescriptorRef>(CFArrayGetValueAtIndex(descriptors, 0)),
+            kCTFontFamilyNameAttribute));
+    CFRelease(descriptors);
+    if (!family)
+        return styles;
+    const CTFontSymbolicTraits wanted[] = {kCTFontTraitBold, kCTFontTraitItalic,
+                                           kCTFontTraitBold | kCTFontTraitItalic};
+    for (const CTFontSymbolicTraits traits : wanted) {
+        const uint32_t trait_bits = traits;
+        CFNumberRef trait_number = CFNumberCreate(nullptr, kCFNumberSInt32Type, &trait_bits);
+        const void *trait_keys[] = {kCTFontSymbolicTrait};
+        const void *trait_values[] = {trait_number};
+        CFDictionaryRef trait_dictionary =
+            CFDictionaryCreate(nullptr, trait_keys, trait_values, 1, &kCFTypeDictionaryKeyCallBacks,
+                               &kCFTypeDictionaryValueCallBacks);
+        const void *keys[] = {kCTFontFamilyNameAttribute, kCTFontTraitsAttribute};
+        const void *values[] = {family, trait_dictionary};
+        CFDictionaryRef attributes =
+            CFDictionaryCreate(nullptr, keys, values, 2, &kCFTypeDictionaryKeyCallBacks,
+                               &kCFTypeDictionaryValueCallBacks);
+        CTFontDescriptorRef request = CTFontDescriptorCreateWithAttributes(attributes);
+        CFRelease(attributes);
+        CFRelease(trait_dictionary);
+        CFRelease(trait_number);
+        if (!request)
+            continue;
+        CTFontDescriptorRef match = CTFontDescriptorCreateMatchingFontDescriptor(request, nullptr);
+        CFRelease(request);
+        if (!match)
+            continue;
+        // CoreText answers with its nearest face; only the family's own face of that style counts.
+        CFStringRef matched_family =
+            static_cast<CFStringRef>(CTFontDescriptorCopyAttribute(match, kCTFontFamilyNameAttribute));
+        CFDictionaryRef matched_traits =
+            static_cast<CFDictionaryRef>(CTFontDescriptorCopyAttribute(match, kCTFontTraitsAttribute));
+        uint32_t matched_bits = 0;
+        if (matched_traits) {
+            const auto number = static_cast<CFNumberRef>(
+                CFDictionaryGetValue(matched_traits, kCTFontSymbolicTrait));
+            if (number)
+                CFNumberGetValue(number, kCFNumberSInt32Type, &matched_bits);
+        }
+        const uint32_t style_bits = kCTFontTraitBold | kCTFontTraitItalic;
+        CFURLRef face_url = static_cast<CFURLRef>(CTFontDescriptorCopyAttribute(match, kCTFontURLAttribute));
+        if (face_url && matched_family && CFEqual(matched_family, family) &&
+            (matched_bits & style_bits) == (trait_bits & style_bits)) {
+            char face[PATH_MAX] = {};
+            if (CFURLGetFileSystemRepresentation(face_url, true, reinterpret_cast<UInt8 *>(face),
+                                                 sizeof(face)) &&
+                path != face && std::find(styles.begin(), styles.end(), face) == styles.end())
+                styles.emplace_back(face);
+        }
+        if (face_url)
+            CFRelease(face_url);
+        if (matched_traits)
+            CFRelease(matched_traits);
+        if (matched_family)
+            CFRelease(matched_family);
+        CFRelease(match);
+    }
+    CFRelease(family);
+#else
+    (void)path;
+#endif
+    return styles;
+}
+
 const std::vector<SystemFontFallback> &system_font_fallbacks() {
     static const std::vector<SystemFontFallback> fonts = discover_system_font_fallbacks();
     return fonts;

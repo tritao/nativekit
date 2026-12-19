@@ -131,6 +131,8 @@ struct TextEngine::State {
         mix(&options.line_height, sizeof(options.line_height));
         mix(&options.tab_width, sizeof(options.tab_width));
         mix(&options.family, sizeof(options.family));
+        mix(&options.font_weight, sizeof(options.font_weight));
+        mix(&options.font_style, sizeof(options.font_style));
         mix(&options.direction, sizeof(options.direction));
         mix(&font_generation, sizeof(font_generation));
         return hash;

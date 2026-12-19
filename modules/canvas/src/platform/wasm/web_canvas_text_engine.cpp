@@ -30,7 +30,8 @@ namespace {
 // The browser side is JavaScript, which ClangFormat would read as C++.
 // clang-format off
 EM_JS(void, nkcanvas_canvas_register_font,
-      (const char *family_ptr, int family_len, const uint8_t *data_ptr, int byte_len), {
+      (const char *family_ptr, int family_len, const uint8_t *data_ptr, int byte_len, int weight,
+       int italic), {
           if (typeof FontFace === "undefined" || typeof document === "undefined" || !document.fonts)
               return;
           var state = Module._nkuiText || (Module._nkuiText = {});
@@ -38,7 +39,8 @@ EM_JS(void, nkcanvas_canvas_register_font,
           var family = state.td.decode(HEAPU8.subarray(family_ptr, family_ptr + family_len));
           var copy = HEAPU8.slice(data_ptr, data_ptr + byte_len);
           try {
-              var face = new FontFace(family, copy.buffer);
+              var face = new FontFace(family, copy.buffer,
+                                      {weight: String(weight), style: italic ? "italic" : "normal"});
               document.fonts.add(face);
               face.load().then(function() {
                   Module._nkuiFontEpoch = ((Module._nkuiFontEpoch || 0) + 1) | 0;
@@ -330,10 +332,8 @@ uint32_t read32(const uint8_t *p) {
            (static_cast<uint32_t>(p[2]) << 8) | p[3];
 }
 
-// The code point ranges a font's character map covers, sorted and merged; empty when it has no
-// readable Unicode map.
-std::vector<std::pair<uint32_t, uint32_t>> font_coverage(const std::vector<uint8_t> &font) {
-    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+// The offset of the table `tag` in a font file (the first font of a collection), or 0.
+std::size_t font_table(const std::vector<uint8_t> &font, uint32_t tag) {
     const uint8_t *d = font.data();
     const std::size_t n = font.size();
     const auto fits = [n](std::size_t offset, std::size_t length) {
@@ -343,15 +343,85 @@ std::vector<std::pair<uint32_t, uint32_t>> font_coverage(const std::vector<uint8
     if (fits(0, 16) && read32(d) == 0x74746366u)
         base = read32(d + 12); // 'ttcf': its first font
     if (!fits(base, 12))
-        return ranges;
-    std::size_t cmap = 0;
+        return 0;
     for (uint16_t i = 0, count = read16(d + base + 4); i < count; ++i) {
         const std::size_t record = base + 12 + 16u * i;
         if (!fits(record, 16))
-            return ranges;
-        if (read32(d + record) == 0x636D6170u)
-            cmap = read32(d + record + 8); // 'cmap'
+            return 0;
+        if (read32(d + record) == tag)
+            return read32(d + record + 8);
     }
+    return 0;
+}
+
+// What a face declares about itself, as Skribidi reads it: its family name, weight and slant.
+struct FaceTraits {
+    std::string family;
+    uint16_t weight = 400;
+    bool italic = false;
+};
+
+FaceTraits font_traits(const std::vector<uint8_t> &font) {
+    FaceTraits traits;
+    const uint8_t *d = font.data();
+    const std::size_t n = font.size();
+    const auto fits = [n](std::size_t offset, std::size_t length) {
+        return offset <= n && length <= n - offset;
+    };
+    if (const std::size_t os2 = font_table(font, 0x4F532F32u); os2 && fits(os2, 64)) { // 'OS/2'
+        const uint16_t weight = read16(d + os2 + 4);
+        if (weight >= 1 && weight <= 1000)
+            traits.weight = weight;
+        traits.italic = (read16(d + os2 + 62) & 0x0201u) != 0; // ITALIC or OBLIQUE
+    } else if (const std::size_t head = font_table(font, 0x68656164u); head && fits(head, 46)) {
+        traits.italic = (read16(d + head + 44) & 0x2u) != 0; // macStyle italic
+    }
+    // The typographic family (name 16) groups a family's weights; else the legacy family (1).
+    const std::size_t name = font_table(font, 0x6E616D65u); // 'name'
+    if (!name || !fits(name, 6))
+        return traits;
+    const std::size_t strings = name + read16(d + name + 4);
+    for (const uint16_t wanted : {uint16_t{16}, uint16_t{1}}) {
+        for (uint16_t i = 0, count = read16(d + name + 2); i < count; ++i) {
+            const std::size_t record = name + 6 + 12u * i;
+            if (!fits(record, 12))
+                break;
+            const uint16_t platform = read16(d + record), id = read16(d + record + 6);
+            const uint16_t length = read16(d + record + 8);
+            const std::size_t text = strings + read16(d + record + 10);
+            if (id != wanted || !fits(text, length) || (platform != 3 && platform != 0 && platform != 1))
+                continue;
+            std::string family;
+            if (platform == 1) {
+                family.assign(reinterpret_cast<const char *>(d + text), length);
+            } else {
+                for (std::size_t at = 0; at + 1 < length; at += 2) {
+                    const uint16_t unit = read16(d + text + at);
+                    if (unit < 0x80)
+                        family.push_back(static_cast<char>(unit));
+                    else
+                        family.push_back('_'); // a CSS family name only needs to group faces
+                }
+            }
+            if (!family.empty()) {
+                traits.family = std::move(family);
+                return traits;
+            }
+        }
+    }
+    return traits;
+}
+
+// The code point ranges a font's character map covers, sorted and merged; empty when it has no
+// readable Unicode map.
+std::vector<std::pair<uint32_t, uint32_t>> font_coverage(const std::vector<uint8_t> &font) {
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    const uint8_t *d = font.data();
+    const std::size_t n = font.size();
+    const auto fits = [n](std::size_t offset, std::size_t length) {
+        return offset <= n && length <= n - offset;
+    };
+    const std::size_t cmap = font_table(font, 0x636D6170u); // 'cmap'
     if (!cmap || !fits(cmap, 4))
         return ranges;
     std::size_t best = 0;
@@ -453,8 +523,24 @@ void apply_glyph_colors(PreparedGlyphs &glyphs, GlyphTint base,
 struct FontCollection::State {
     struct Face {
         FontFamily family = FontFamily::Default;
+        // The CSS family its files are registered under.
         std::string name;
+        // The family name the files declare, which groups their weights and styles.
+        std::string source_family;
         std::vector<std::pair<uint32_t, uint32_t>> coverage;
+
+        void add_coverage(const std::vector<std::pair<uint32_t, uint32_t>> &ranges) {
+            coverage.insert(coverage.end(), ranges.begin(), ranges.end());
+            std::sort(coverage.begin(), coverage.end());
+            std::vector<std::pair<uint32_t, uint32_t>> merged;
+            for (const auto &range : coverage) {
+                if (!merged.empty() && range.first <= merged.back().second + 1)
+                    merged.back().second = std::max(merged.back().second, range.second);
+                else
+                    merged.push_back(range);
+            }
+            coverage = std::move(merged);
+        }
 
         bool covers(uint32_t cp) const {
             const auto after = std::upper_bound(
@@ -497,9 +583,12 @@ struct FontCollection::State {
         return out;
     }
 
-    static std::string size_prefix(float font_size) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.3fpx ", font_size);
+    // The CSS font's style, weight and size, before its families.
+    static std::string face_prefix(const TextLayoutOptions &options) {
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "%s%u %.3fpx ",
+                      options.font_style == FontStyle::Italic ? "italic " : "",
+                      static_cast<unsigned>(options.font_weight), options.font_size);
         return buf;
     }
 
@@ -515,8 +604,9 @@ struct FontCollection::State {
         }
     }
 
-    std::string css_font(FontFamily family, float font_size) const {
-        std::string out = size_prefix(font_size);
+    std::string css_font(const TextLayoutOptions &options) const {
+        const FontFamily family = options.family;
+        std::string out = face_prefix(options);
         for (const auto *face : fallback(family))
             out += "\"" + face->name + "\", ";
         out += system_fonts(family);
@@ -531,9 +621,9 @@ struct FontCollection::State {
 
     // One face alone, or the system's fonts when face is null: what a line's metrics are measured
     // with.
-    std::string face_font(const Face *face, FontFamily family, float font_size) const {
-        return size_prefix(font_size) +
-               (face ? "\"" + face->name + "\"" : std::string(system_fonts(family)));
+    std::string face_font(const Face *face, const TextLayoutOptions &options) const {
+        return face_prefix(options) +
+               (face ? "\"" + face->name + "\"" : std::string(system_fonts(options.family)));
     }
 };
 
@@ -569,16 +659,32 @@ bool FontCollection::add_font_from_shared_data(const char *name,
     if (!state_ || !data || data->empty())
         return false;
     (void)name;
-    char fam[32];
-    const int fam_len = std::snprintf(fam, sizeof(fam), "nkcanvas_f_%u", state_->next_font_id++);
-    nkcanvas_canvas_register_font(fam, fam_len, data->data(), static_cast<int>(data->size()));
-    State::Face face;
-    face.family = family == FontFamily::Emoji || family == FontFamily::Monospace
-                      ? family
-                      : FontFamily::Default;
-    face.name = fam;
-    face.coverage = font_coverage(*data);
-    state_->faces.push_back(std::move(face));
+    const FontFamily role = family == FontFamily::Emoji || family == FontFamily::Monospace
+                                ? family
+                                : FontFamily::Default;
+    // The faces of one family share one CSS family, told apart by their weight and style
+    // descriptors, so the browser matches a weight as Skribidi does.
+    auto traits = font_traits(*data);
+    auto coverage = font_coverage(*data);
+    State::Face *group = nullptr;
+    if (!traits.family.empty())
+        for (auto &face : state_->faces)
+            if (face.family == role && face.source_family == traits.family)
+                group = &face;
+    if (!group) {
+        char fam[32];
+        std::snprintf(fam, sizeof(fam), "nkcanvas_f_%u", state_->next_font_id++);
+        State::Face face;
+        face.family = role;
+        face.name = fam;
+        face.source_family = traits.family;
+        state_->faces.push_back(std::move(face));
+        group = &state_->faces.back();
+    }
+    nkcanvas_canvas_register_font(group->name.data(), static_cast<int>(group->name.size()),
+                                  data->data(), static_cast<int>(data->size()), traits.weight,
+                                  traits.italic ? 1 : 0);
+    group->add_coverage(coverage);
     ++state_->generation;
     ++state_->load_count;
     return true;
@@ -987,7 +1093,7 @@ struct TextEngine::State {
     }
 
     std::string layout_font(const RetainedLayout &layout) const {
-        return font_collection->state_->css_font(layout.options.family, layout.options.font_size);
+        return font_collection->state_->css_font(layout.options);
     }
 
     // The width of [start, end) of the text, measured on its own.
@@ -1146,10 +1252,10 @@ struct TextEngine::State {
     // A line's ascent and descent are the largest of the faces its text is drawn with, as in
     // Skribidi; spaces and controls take the face of the text around them, and a line of none takes
     // the family's first face.
-    LineMetrics line_metrics(FontFamily family, float font_size, const uint32_t *cps,
+    LineMetrics line_metrics(const TextLayoutOptions &options, const uint32_t *cps,
                              std::size_t count) {
         const auto &collection = *font_collection->state_;
-        const auto order = collection.fallback(family);
+        const auto order = collection.fallback(options.family);
         std::vector<bool> used(order.size() + 1, false);
         bool any = false;
         for (std::size_t i = 0; i < count; ++i) {
@@ -1168,8 +1274,8 @@ struct TextEngine::State {
         for (std::size_t face = 0; face < used.size(); ++face) {
             if (!used[face])
                 continue;
-            const auto font = collection.face_font(face < order.size() ? order[face] : nullptr,
-                                                   family, font_size);
+            const auto font =
+                collection.face_font(face < order.size() ? order[face] : nullptr, options);
             const auto m = measure(font, 0.0f, "M", 1);
             metrics.ascent = std::max(metrics.ascent, m.ascent);
             metrics.descent = std::max(metrics.descent, m.descent);
@@ -1246,7 +1352,7 @@ struct TextEngine::State {
         layout.graphemes_ready = false;
 
         const auto font_css =
-            font_collection->state_->css_font(layout.options.family, layout.options.font_size);
+            font_collection->state_->css_font(layout.options);
         const float ls = layout.options.letter_spacing;
 
         const bool wrap = layout.options.wrap != TextWrapMode::None &&
@@ -1257,8 +1363,7 @@ struct TextEngine::State {
 
         auto push_line = [&](int32_t s, int32_t e, int32_t raw_e, float w) {
             const auto metrics =
-                line_metrics(layout.options.family, layout.options.font_size,
-                             t.codepoints.data() + s, static_cast<std::size_t>(e - s));
+                line_metrics(layout.options, t.codepoints.data() + s, static_cast<std::size_t>(e - s));
             const float natural_h = std::max(1.0f, metrics.ascent + metrics.descent);
             const float line_h = layout.options.line_height > 0.0f ? layout.options.line_height
                                                                    : std::ceil(natural_h);
@@ -1439,7 +1544,7 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
     if (!valid() || !result || !std::isfinite(options.font_size) || options.font_size <= 0.0f)
         return false;
     const auto font_css =
-        state_->font_collection->state_->css_font(options.family, options.font_size);
+        state_->font_collection->state_->css_font(options);
     Utf8Text t;
     t.set(text);
     const int32_t n = t.count();
@@ -1462,7 +1567,7 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
                                         .width
                                   : 0.0f;
         const auto metrics =
-            state_->line_metrics(options.family, options.font_size, t.codepoints.data() + pos,
+            state_->line_metrics(options, t.codepoints.data() + pos,
                                  static_cast<std::size_t>(end - pos));
         const float natural_h = std::max(1.0f, metrics.ascent + metrics.descent);
         const float line_h =
@@ -1518,7 +1623,9 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
         const uint32_t packed = static_cast<uint32_t>(options.family) |
                                 (static_cast<uint32_t>(options.wrap) << 4) |
                                 (static_cast<uint32_t>(options.alignment) << 8) |
-                                (static_cast<uint32_t>(options.direction) << 12);
+                                (static_cast<uint32_t>(options.direction) << 12) |
+                                (static_cast<uint32_t>(options.font_style) << 16) |
+                                (static_cast<uint32_t>(options.font_weight) << 20);
         key.append(reinterpret_cast<const char *>(&packed), sizeof(packed));
         key.append(s);
         auto hit = state_->layout_by_key.find(key);
@@ -1815,8 +1922,7 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
         static_cast<std::size_t>(line_index) < layout->line_revisions.size())
         snapshot->line_revision = layout->line_revisions[static_cast<std::size_t>(line_index)];
 
-    const auto font_css = state_->font_collection->state_->css_font(layout->options.family,
-                                                                    layout->options.font_size);
+    const auto font_css = state_->font_collection->state_->css_font(layout->options);
     const float ls = layout->options.letter_spacing;
     const auto &t = layout->text;
 

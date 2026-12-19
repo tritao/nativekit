@@ -53,12 +53,15 @@ bool text_options_from_api(const nkcanvas_text_style *text_style,
         paragraph_style->direction < NKCANVAS_TEXT_DIRECTION_AUTO ||
         paragraph_style->direction > NKCANVAS_TEXT_DIRECTION_RTL ||
         !std::isfinite(text_style->font_size) || text_style->font_size <= 0.0f ||
-        !std::isfinite(text_style->letter_spacing) ||
+        !std::isfinite(text_style->letter_spacing) || text_style->font_weight < 100 ||
+        text_style->font_weight > 900 || text_style->font_style > NKCANVAS_FONT_STYLE_ITALIC ||
         !std::isfinite(paragraph_style->line_height) || paragraph_style->line_height < 0.0f)
         return false;
     out.family = static_cast<nkcanvas::FontFamily>(text_style->family);
     out.font_size = text_style->font_size;
     out.letter_spacing = text_style->letter_spacing;
+    out.font_weight = static_cast<uint16_t>(text_style->font_weight);
+    out.font_style = static_cast<nkcanvas::FontStyle>(text_style->font_style);
     out.line_height = paragraph_style->line_height;
     out.tab_width =
         paragraph_style->struct_size >= sizeof(*paragraph_style) ? paragraph_style->tab_width : 0;
