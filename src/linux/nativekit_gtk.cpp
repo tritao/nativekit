@@ -2272,10 +2272,13 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
     auto *resource = static_cast<GtkSurfaceResource *>(data);
     if (!resource || !nk::core::is_runtime_generation(resource->generation))
         return TRUE;
+    const int scale = gtk_widget_get_scale_factor(GTK_WIDGET(area));
+    const int target_width = gtk_widget_get_allocated_width(GTK_WIDGET(area)) * scale;
+    const int target_height = gtk_widget_get_allocated_height(GTK_WIDGET(area)) * scale;
     /* With a render thread the area shows the last frame it completed; a new one comes with a later
      * signal. */
     if (resource->offscreen)
-        resource->offscreen->copy_shown_into_current_framebuffer();
+        resource->offscreen->copy_shown_into_current_framebuffer(target_width, target_height);
     if (!resource->frame_callback)
         return TRUE;
     const bool scheduled = std::exchange(resource->frame_render_scheduled, false);
@@ -2288,14 +2291,12 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
             resource->frame_requests.request();
         return TRUE;
     }
-    const int scale = gtk_widget_get_scale_factor(GTK_WIDGET(area));
     nk::core::run_surface_frame([&] {
         const auto callback = resource->frame_callback;
         void *user_data = resource->frame_user_data;
         if (!callback || !nk::core::is_runtime_generation(resource->generation))
             return;
-        callback(resource->handle, gtk_widget_get_allocated_width(GTK_WIDGET(area)) * scale,
-                 gtk_widget_get_allocated_height(GTK_WIDGET(area)) * scale, user_data);
+        callback(resource->handle, target_width, target_height, user_data);
         // Return to the host after rendering so animation requests and managed
         // input can be processed before waiting for another frame-clock tick.
         nk::core::wake_events();

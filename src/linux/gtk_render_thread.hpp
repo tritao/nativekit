@@ -92,10 +92,13 @@ class OffscreenFrames {
     bool show(nk_surface_frame frame) noexcept;
 
     /**
-     * Copies the image shown into the area's framebuffer, bound and current in the area's render
-     * signal, and fences the copy. Does nothing before a frame was shown. Platform thread.
+     * Copies the image shown into the area's framebuffer (`target_width` × `target_height` pixels),
+     * bound and current in the area's render signal, and fences the copy. When the area grew since
+     * the last completed frame, anchors the image at the top-left and extends its edges across the
+     * newly exposed strips so uninitialized framebuffer memory is never shown. Does nothing before
+     * a frame was shown. Platform thread.
      */
-    void copy_shown_into_current_framebuffer() noexcept;
+    void copy_shown_into_current_framebuffer(int32_t target_width, int32_t target_height) noexcept;
 
     /** Deletes the images' objects of the render context; render thread, or the main thread once it
      * has stopped. */

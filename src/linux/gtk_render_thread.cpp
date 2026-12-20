@@ -567,9 +567,10 @@ bool OffscreenFrames::show(nk_surface_frame frame) noexcept {
     return false;
 }
 
-void OffscreenFrames::copy_shown_into_current_framebuffer() noexcept {
+void OffscreenFrames::copy_shown_into_current_framebuffer(int32_t target_width,
+                                                          int32_t target_height) noexcept {
     std::lock_guard lock(mutex_);
-    if (shown_ < 0)
+    if (shown_ < 0 || target_width <= 0 || target_height <= 0)
         return;
     Image &image = images_[shown_];
     if (!image.drawn || !image.width || !image.height)
@@ -589,8 +590,33 @@ void OffscreenFrames::copy_shown_into_current_framebuffer() noexcept {
         const bool scissor = gl.is_enabled(gl_scissor_test) != 0;
         if (scissor)
             gl.disable(gl_scissor_test);
-        gl.blit_framebuffer(0, 0, image.width, image.height, 0, 0, image.width, image.height,
-                            gl_color_buffer_bit, gl_nearest);
+        if (image.width == target_width && image.height == target_height) {
+            gl.blit_framebuffer(0, 0, image.width, image.height, 0, 0, target_width, target_height,
+                                gl_color_buffer_bit, gl_nearest);
+        } else {
+            // Anchor the previous frame at the top-left (OpenGL y=0 is bottom-left) and extend its
+            // edge texels into any newly exposed right/bottom strips so uninitialized framebuffer
+            // memory is never visible during live resize.
+            const int32_t copy_w = image.width < target_width ? image.width : target_width;
+            const int32_t copy_h = image.height < target_height ? image.height : target_height;
+            const int32_t src_y0 = image.height - copy_h;
+            const int32_t dst_y0 = target_height - copy_h;
+            gl.blit_framebuffer(0, src_y0, copy_w, image.height, 0, dst_y0, copy_w, target_height,
+                                gl_color_buffer_bit, gl_nearest);
+            if (target_width > copy_w) {
+                gl.blit_framebuffer(image.width - 1, src_y0, image.width, image.height, copy_w,
+                                    dst_y0, target_width, target_height, gl_color_buffer_bit,
+                                    gl_nearest);
+            }
+            if (target_height > copy_h) {
+                gl.blit_framebuffer(0, 0, copy_w, 1, 0, 0, copy_w, dst_y0, gl_color_buffer_bit,
+                                    gl_nearest);
+            }
+            if (target_width > copy_w && target_height > copy_h) {
+                gl.blit_framebuffer(image.width - 1, 0, image.width, 1, copy_w, 0, target_width,
+                                    dst_y0, gl_color_buffer_bit, gl_nearest);
+            }
+        }
         if (scissor)
             gl.enable(gl_scissor_test);
         gl.framebuffer_texture_2d(gl_read_framebuffer, gl_color_attachment0, gl_texture_2d, 0, 0);
