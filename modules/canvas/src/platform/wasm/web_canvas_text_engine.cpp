@@ -262,6 +262,8 @@ constexpr int32_t kMaxAtlasPages = 8;
 constexpr int32_t kAtlasPad = 1;
 constexpr int32_t kRunScratchBytes = 1024 * 256;
 constexpr std::size_t kMaxMeasureCache = 4096;
+// The side of the block of full coverage that marks and lines sample.
+constexpr int32_t kSolidBlock = 4;
 
 struct Utf8Text {
     std::string utf8;
@@ -354,11 +356,22 @@ std::size_t font_table(const std::vector<uint8_t> &font, uint32_t tag) {
     return 0;
 }
 
-// What a face declares about itself, as Skribidi reads it: its family name, weight and slant.
+// Where a face draws its lines, in ems, positive downward from the baseline, as Skribidi reads them
+// through HarfBuzz; a line's offset is its top edge, a strikeout's its middle.
+struct DecorationMetrics {
+    float underline_offset = 0.1f;
+    float underline_size = 0.05f;
+    float strikeout_offset = -0.3f;
+    float strikeout_size = 0.05f;
+};
+
+// What a face declares about itself, as Skribidi reads it: its family name, weight, slant and
+// lines.
 struct FaceTraits {
     std::string family;
     uint16_t weight = 400;
     bool italic = false;
+    DecorationMetrics decoration;
 };
 
 FaceTraits font_traits(const std::vector<uint8_t> &font) {
@@ -368,13 +381,28 @@ FaceTraits font_traits(const std::vector<uint8_t> &font) {
     const auto fits = [n](std::size_t offset, std::size_t length) {
         return offset <= n && length <= n - offset;
     };
+    const auto signed16 = [](const uint8_t *p) {
+        return static_cast<float>(static_cast<int16_t>(read16(p)));
+    };
+    float upem = 0.0f;
+    if (const std::size_t head = font_table(font, 0x68656164u); head && fits(head, 20)) // 'head'
+        upem = static_cast<float>(read16(d + head + 18));
     if (const std::size_t os2 = font_table(font, 0x4F532F32u); os2 && fits(os2, 64)) { // 'OS/2'
         const uint16_t weight = read16(d + os2 + 4);
         if (weight >= 1 && weight <= 1000)
             traits.weight = weight;
         traits.italic = (read16(d + os2 + 62) & 0x0201u) != 0; // ITALIC or OBLIQUE
+        if (upem > 0.0f) {
+            traits.decoration.strikeout_size = signed16(d + os2 + 26) / upem;
+            traits.decoration.strikeout_offset = -signed16(d + os2 + 28) / upem;
+        }
     } else if (const std::size_t head = font_table(font, 0x68656164u); head && fits(head, 46)) {
         traits.italic = (read16(d + head + 44) & 0x2u) != 0; // macStyle italic
+    }
+    if (const std::size_t post = font_table(font, 0x706F7374u);
+        post && fits(post, 12) && upem > 0.0f) { // 'post'
+        traits.decoration.underline_offset = -signed16(d + post + 8) / upem;
+        traits.decoration.underline_size = signed16(d + post + 10) / upem;
     }
     // The typographic family (name 16) groups a family's weights; else the legacy family (1).
     const std::size_t name = font_table(font, 0x6E616D65u); // 'name'
@@ -389,7 +417,8 @@ FaceTraits font_traits(const std::vector<uint8_t> &font) {
             const uint16_t platform = read16(d + record), id = read16(d + record + 6);
             const uint16_t length = read16(d + record + 8);
             const std::size_t text = strings + read16(d + record + 10);
-            if (id != wanted || !fits(text, length) || (platform != 3 && platform != 0 && platform != 1))
+            if (id != wanted || !fits(text, length) ||
+                (platform != 3 && platform != 0 && platform != 1))
                 continue;
             std::string family;
             if (platform == 1) {
@@ -492,6 +521,31 @@ struct FontCollection::State {
         // The family name the files declare, which groups their weights and styles.
         std::string source_family;
         std::vector<std::pair<uint32_t, uint32_t>> coverage;
+        // Each file's weight, slant and lines.
+        struct Style {
+            uint16_t weight = 400;
+            bool italic = false;
+            DecorationMetrics decoration;
+        };
+        std::vector<Style> styles;
+
+        // The lines of the style the browser draws a weight and slant with: the slant first, then
+        // the nearest weight, as CSS matches them.
+        DecorationMetrics decoration(uint16_t weight, bool italic) const {
+            const Style *best = nullptr;
+            const auto distance = [weight](const Style &style) {
+                const int diff = static_cast<int>(style.weight) - static_cast<int>(weight);
+                // CSS prefers lighter faces below 400 and heavier ones above 500.
+                const bool preferred = weight > 500 ? diff >= 0 : weight < 400 ? diff <= 0 : true;
+                return std::abs(diff) + (preferred ? 0 : 1000);
+            };
+            for (const auto &style : styles)
+                if (!best || (style.italic == italic) > (best->italic == italic) ||
+                    ((style.italic == italic) == (best->italic == italic) &&
+                     distance(style) < distance(*best)))
+                    best = &style;
+            return best ? best->decoration : DecorationMetrics{};
+        }
 
         void add_coverage(const std::vector<std::pair<uint32_t, uint32_t>> &ranges) {
             coverage.insert(coverage.end(), ranges.begin(), ranges.end());
@@ -649,6 +703,7 @@ bool FontCollection::add_font_from_shared_data(const char *name,
                                   data->data(), static_cast<int>(data->size()), traits.weight,
                                   traits.italic ? 1 : 0);
     group->add_coverage(coverage);
+    group->styles.push_back({traits.weight, traits.italic, traits.decoration});
     ++state_->generation;
     ++state_->load_count;
     return true;
@@ -745,8 +800,9 @@ struct AtlasPage {
     }
 };
 
-// A run's raster, w by h texels, in the atlas as columns of at most one page's width: a run wider than a page (a long
-// line at a high device pixel ratio) is cut into slices, each on a page of its own or beside others.
+// A run's raster, w by h texels, in the atlas as columns of at most one page's width: a run wider
+// than a page (a long line at a high device pixel ratio) is cut into slices, each on a page of its
+// own or beside others.
 struct RunSlice {
     uint8_t page_index = 0;
     uint32_t generation = 0;
@@ -769,13 +825,24 @@ struct CachedRun {
     }
 };
 
-// One bidi level's text on a line, in visual order; x is from the line's left edge.
+// A code point range shaped in one style: the layout's options with its shaping run's face, size
+// and spacing, and the CSS font they make. A layout of one style has one span over its text.
+struct StyleSpan {
+    int32_t start = 0;
+    int32_t end = 0;
+    TextLayoutOptions options{};
+    std::string font;
+};
+
+// The text of one bidi level and one style on a line, in visual order; x is from the line's left
+// edge.
 struct VisualRun {
     int32_t cp_start = 0;
     int32_t cp_end = 0;
     bool rtl = false;
     float x = 0.0f;
     float width = 0.0f;
+    uint32_t span = 0;
 };
 
 // Skribidi's caret affinities, which TextPosition carries.
@@ -823,6 +890,9 @@ struct RetainedLayout {
     uint64_t font_generation = 0;
     uint64_t grid_revision = 0;
     TextLayoutOptions options{};
+    // The shaping runs in their one form, none for a text of one style, and the spans they make.
+    TextShapingRuns runs;
+    std::vector<StyleSpan> spans;
     float layout_width = 0.0f;
     Utf8Text text;
     std::vector<LineRecord> lines;
@@ -915,8 +985,9 @@ struct TextEngine::State {
         return m;
     }
 
-    // Finds room for the slice, h texels tall (each at most a page's size less its padding): on a page with room, else on a new
-    // page while there may be more, else on page 0 recycled with a new generation, which drops the runs on it.
+    // Finds room for the slice, h texels tall (each at most a page's size less its padding): on a
+    // page with room, else on a new page while there may be more, else on page 0 recycled with a
+    // new generation, which drops the runs on it.
     bool place(RunSlice &slice, int32_t h) {
         for (std::size_t i = 0; i < pages.size(); ++i)
             if (pages[i].allocate(slice.w, h, slice.x, slice.y)) {
@@ -974,7 +1045,8 @@ struct TextEngine::State {
         if (found != run_cache.end()) {
             const auto &run = found->second;
             if (std::all_of(run.slices.begin(), run.slices.end(), [&](const RunSlice &slice) {
-                    return slice.page_index < pages.size() && pages[slice.page_index].generation == slice.generation;
+                    return slice.page_index < pages.size() &&
+                           pages[slice.page_index].generation == slice.generation;
                 }))
                 return &run;
             run_cache.erase(found);
@@ -988,8 +1060,8 @@ struct TextEngine::State {
                 static_cast<int>(utf8_len), rtl ? 1 : 0, scale.value, kAtlasPad,
                 scratch_alpha.data(), static_cast<int>(scratch_alpha.size()), &w, &h, &ox, &oy))
             return nullptr;
-        // A raster taller than a page can never be placed: refused before any page is added or recycled, so trying
-        // again changes nothing in the atlas.
+        // A raster taller than a page can never be placed: refused before any page is added or
+        // recycled, so trying again changes nothing in the atlas.
         if (w <= 0 || h <= 0 || h + 2 > kAtlasSize)
             return nullptr;
 
@@ -998,8 +1070,8 @@ struct TextEngine::State {
         run.h = h;
         run.ox = ox;
         run.oy = oy;
-        // Recycling page 0 for a later slice drops the earlier ones placed there: the run is placed again, once, on
-        // the emptied page.
+        // Recycling page 0 for a later slice drops the earlier ones placed there: the run is placed
+        // again, once, on the emptied page.
         const auto current = [&] {
             return std::all_of(run.slices.begin(), run.slices.end(), [&](const RunSlice &slice) {
                 return pages[slice.page_index].generation == slice.generation;
@@ -1022,7 +1094,8 @@ struct TextEngine::State {
         for (const auto &slice : run.slices) {
             auto &page = pages[slice.page_index];
             for (int row = 0; row < h; ++row)
-                std::memcpy(page.pixels.data() + static_cast<std::size_t>(slice.y + row) * kAtlasSize + slice.x,
+                std::memcpy(page.pixels.data() +
+                                static_cast<std::size_t>(slice.y + row) * kAtlasSize + slice.x,
                             scratch_alpha.data() + static_cast<std::size_t>(row) * w + slice.column,
                             static_cast<std::size_t>(slice.w));
             page.mark_dirty(slice.x, slice.y, slice.w, h);
@@ -1032,6 +1105,37 @@ struct TextEngine::State {
         stats.atlas_bytes = pages.size() * static_cast<uint64_t>(kAtlasSize) * kAtlasSize;
         auto [it, _] = run_cache.emplace(std::move(key), run);
         return &it->second;
+    }
+
+    // A block of full coverage in the atlas: marks and lines sample its middle, so they are drawn
+    // with the glyphs, in their batches, as the native engine draws them.
+    const CachedRun *solid_block() {
+        sync_font_epoch();
+        // No run's key starts with a NUL: each starts with its CSS font.
+        static const std::string key("\0solid", 6);
+        auto found = run_cache.find(key);
+        if (found != run_cache.end()) {
+            const auto &slice = found->second.slices.front();
+            if (slice.page_index < pages.size() &&
+                pages[slice.page_index].generation == slice.generation)
+                return &found->second;
+            run_cache.erase(found);
+        }
+        RunSlice slice{};
+        slice.w = kSolidBlock;
+        if (!place(slice, kSolidBlock))
+            return nullptr;
+        auto &page = pages[slice.page_index];
+        for (int32_t row = 0; row < kSolidBlock; ++row)
+            std::memset(page.pixels.data() + static_cast<std::size_t>(slice.y + row) * kAtlasSize +
+                            slice.x,
+                        255, kSolidBlock);
+        page.mark_dirty(slice.x, slice.y, kSolidBlock, kSolidBlock);
+        CachedRun run{};
+        run.w = kSolidBlock;
+        run.h = kSolidBlock;
+        run.slices.push_back(slice);
+        return &run_cache.emplace(key, std::move(run)).first->second;
     }
 
     RetainedLayout *find_layout(TextLayoutId id) const {
@@ -1056,19 +1160,61 @@ struct TextEngine::State {
         layout.in_unheld = true;
     }
 
-    std::string layout_font(const RetainedLayout &layout) const {
-        return font_collection->state_->css_font(layout.options);
+    // The spans of a text of `count` code points laid out from `options` and its shaping runs in
+    // their one form.
+    std::vector<StyleSpan> make_spans(const TextLayoutOptions &options, const TextShapingRuns &runs,
+                                      int32_t count) const {
+        const auto &collection = *font_collection->state_;
+        std::vector<StyleSpan> spans;
+        if (runs.empty()) {
+            spans.push_back({0, count, options, collection.css_font(options)});
+            return spans;
+        }
+        spans.reserve(runs.size());
+        for (const auto &run : runs) {
+            TextLayoutOptions style = options;
+            style.font_size = run.font_size;
+            style.letter_spacing = run.letter_spacing;
+            style.font_weight = run.font_weight;
+            style.font_style = run.font_style;
+            style.family = run.family;
+            spans.push_back({run.start, run.end, style, collection.css_font(style)});
+        }
+        return spans;
     }
 
-    // The width of [start, end) of the text, measured on its own.
-    float text_width(const RetainedLayout &layout, const std::string &font_css, int32_t start,
-                     int32_t end) {
-        if (end <= start)
-            return 0.0f;
-        const std::size_t b0 = layout.text.byte_at(start);
-        return measure(font_css, layout.options.letter_spacing, layout.text.utf8.data() + b0,
-                       layout.text.byte_at(end) - b0)
-            .width;
+    // The span holding `offset`; the last one past the text's end.
+    static std::size_t span_at(const std::vector<StyleSpan> &spans, int32_t offset) {
+        const auto it =
+            std::partition_point(spans.begin(), spans.end(),
+                                 [offset](const StyleSpan &span) { return span.end <= offset; });
+        return it == spans.end() ? spans.size() - 1 : static_cast<std::size_t>(it - spans.begin());
+    }
+
+    // Calls `visit(span, start, end)` for each span's part of [start, end), in text order.
+    template <typename Visit>
+    static void for_each_span(const std::vector<StyleSpan> &spans, int32_t start, int32_t end,
+                              Visit &&visit) {
+        for (std::size_t i = span_at(spans, start); i < spans.size() && spans[i].start < end; ++i) {
+            const int32_t from = std::max(start, spans[i].start);
+            const int32_t to = std::min(end, spans[i].end);
+            if (from < to)
+                visit(i, from, to);
+        }
+    }
+
+    // The width of [start, end) of the text, each span's part measured on its own, as Skribidi
+    // shapes each run apart.
+    float range_width(const Utf8Text &text, const std::vector<StyleSpan> &spans, int32_t start,
+                      int32_t end) {
+        float width = 0.0f;
+        for_each_span(spans, start, end, [&](std::size_t span, int32_t from, int32_t to) {
+            const std::size_t b0 = text.byte_at(from);
+            width += measure(spans[span].font, spans[span].options.letter_spacing,
+                             text.utf8.data() + b0, text.byte_at(to) - b0)
+                         .width;
+        });
+        return width;
     }
 
     const std::vector<int32_t> &graphemes(const RetainedLayout &layout) const {
@@ -1133,7 +1279,6 @@ struct TextEngine::State {
             return line.edges;
         auto &edges = line.edges;
         edges.clear();
-        const auto font_css = layout_font(layout);
         const auto &starts = graphemes(layout);
         std::vector<int32_t> run_starts;
         std::vector<float> lefts, rights;
@@ -1147,9 +1292,10 @@ struct TextEngine::State {
             lefts.assign(run_starts.size(), 0.0f);
             rights.assign(run_starts.size(), 0.0f);
             const std::size_t b0 = layout.text.byte_at(run.cp_start);
+            const StyleSpan &style = layout.spans[run.span];
             const float span_width = nkcanvas_canvas_grapheme_edges(
-                font_css.c_str(), static_cast<int>(font_css.size()), layout.options.letter_spacing,
-                layout.text.utf8.data() + b0,
+                style.font.c_str(), static_cast<int>(style.font.size()),
+                style.options.letter_spacing, layout.text.utf8.data() + b0,
                 static_cast<int>(layout.text.byte_at(run.cp_end) - b0), run.rtl ? 1 : 0,
                 run_starts.data(), count, lefts.data(), rights.data());
             // The span and the canvas measure the same shaping; scale keeps the edges on the drawn
@@ -1247,9 +1393,44 @@ struct TextEngine::State {
         return metrics;
     }
 
-    // Splits each line into bidi runs in visual order; text without right-to-left content stays one
-    // run a line.
-    void resolve_runs(RetainedLayout &layout, const std::string &font_css) {
+    // A line's ascent and descent: the largest over the spans on it, as Skribidi takes them over
+    // its runs. A line of no text takes the span at its start.
+    LineMetrics range_metrics(const Utf8Text &text, const std::vector<StyleSpan> &spans,
+                              int32_t start, int32_t end) {
+        LineMetrics metrics{};
+        bool any = false;
+        for_each_span(spans, start, end, [&](std::size_t span, int32_t from, int32_t to) {
+            const auto m = line_metrics(spans[span].options, text.codepoints.data() + from,
+                                        static_cast<std::size_t>(to - from));
+            metrics.ascent = std::max(metrics.ascent, m.ascent);
+            metrics.descent = std::max(metrics.descent, m.descent);
+            any = true;
+        });
+        return any ? metrics : line_metrics(spans[span_at(spans, start)].options, nullptr, 0);
+    }
+
+    // Appends [start, end) of a line, of one bidi level, as a run for each span it crosses, in
+    // visual order from x; returns the x past them.
+    float push_runs(RetainedLayout &layout, LineRecord &line, int32_t start, int32_t end, bool rtl,
+                    float x) {
+        const std::size_t first = line.runs.size();
+        for_each_span(layout.spans, start, end, [&](std::size_t span, int32_t from, int32_t to) {
+            line.runs.push_back({from, to, rtl, 0.0f,
+                                 range_width(layout.text, layout.spans, from, to),
+                                 static_cast<uint32_t>(span)});
+        });
+        if (rtl)
+            std::reverse(line.runs.begin() + static_cast<std::ptrdiff_t>(first), line.runs.end());
+        for (std::size_t i = first; i < line.runs.size(); ++i) {
+            line.runs[i].x = x;
+            x += line.runs[i].width;
+        }
+        return x;
+    }
+
+    // Splits each line into runs of one bidi level and one style, in visual order; text without
+    // right-to-left content keeps its lines' widths.
+    void resolve_runs(RetainedLayout &layout) {
         const auto &cps = layout.text.codepoints;
         bool bidi = layout.options.direction == TextDirection::Rtl;
         for (std::size_t i = 0; i < cps.size() && !bidi; ++i) {
@@ -1261,8 +1442,7 @@ struct TextEngine::State {
         layout.rtl = layout.options.direction == TextDirection::Rtl;
         if (!bidi) {
             for (auto &line : layout.lines)
-                if (line.cp_end > line.cp_start)
-                    line.runs.push_back({line.cp_start, line.cp_end, false, 0.0f, line.width});
+                push_runs(layout, line, line.cp_start, line.cp_end, false, 0.0f);
             return;
         }
         const SBLevel base = layout.options.direction == TextDirection::Rtl   ? SBLevel(1)
@@ -1289,16 +1469,10 @@ struct TextEngine::State {
                                           static_cast<SBUInteger>(line.cp_end - line.cp_start));
                 const SBRun *runs = SBLineGetRunsPtr(bidi_line);
                 float x = 0.0f;
-                for (SBUInteger r = 0; r < SBLineGetRunCount(bidi_line); ++r) {
-                    VisualRun run{};
-                    run.cp_start = static_cast<int32_t>(runs[r].offset);
-                    run.cp_end = static_cast<int32_t>(runs[r].offset + runs[r].length);
-                    run.rtl = (runs[r].level & 1) != 0;
-                    run.x = x;
-                    run.width = text_width(layout, font_css, run.cp_start, run.cp_end);
-                    x += run.width;
-                    line.runs.push_back(run);
-                }
+                for (SBUInteger r = 0; r < SBLineGetRunCount(bidi_line); ++r)
+                    x = push_runs(layout, line, static_cast<int32_t>(runs[r].offset),
+                                  static_cast<int32_t>(runs[r].offset + runs[r].length),
+                                  (runs[r].level & 1) != 0, x);
                 line.width = x;
                 SBLineRelease(bidi_line);
             }
@@ -1314,10 +1488,7 @@ struct TextEngine::State {
         layout.result.lines.clear();
         layout.graphemes.clear();
         layout.graphemes_ready = false;
-
-        const auto font_css =
-            font_collection->state_->css_font(layout.options);
-        const float ls = layout.options.letter_spacing;
+        layout.spans = make_spans(layout.options, layout.runs, layout.text.count());
 
         const bool wrap = layout.options.wrap != TextWrapMode::None &&
                           std::isfinite(layout.layout_width) && layout.layout_width > 0.0f;
@@ -1325,9 +1496,11 @@ struct TextEngine::State {
         const auto &t = layout.text;
         const int32_t total = t.count();
 
+        const auto width_of = [&](int32_t s, int32_t e) {
+            return range_width(t, layout.spans, s, e);
+        };
         auto push_line = [&](int32_t s, int32_t e, int32_t raw_e, float w) {
-            const auto metrics =
-                line_metrics(layout.options, t.codepoints.data() + s, static_cast<std::size_t>(e - s));
+            const auto metrics = range_metrics(t, layout.spans, s, e);
             const float natural_h = std::max(1.0f, metrics.ascent + metrics.descent);
             const float line_h = layout.options.line_height > 0.0f ? layout.options.line_height
                                                                    : std::ceil(natural_h);
@@ -1367,10 +1540,7 @@ struct TextEngine::State {
                 } else {
                     int32_t line_start = pos;
                     while (line_start < para_end) {
-                        const std::size_t b0 = t.byte_at(line_start);
-                        const std::size_t b1 = t.byte_at(para_end);
-                        const float full_w =
-                            measure(font_css, ls, t.utf8.data() + b0, b1 - b0).width;
+                        const float full_w = width_of(line_start, para_end);
                         if (!wrap || full_w <= max_w) {
                             push_line(line_start, para_end, next_pos, full_w);
                             line_start = para_end;
@@ -1380,8 +1550,7 @@ struct TextEngine::State {
                         int32_t lo = line_start + 1, hi = para_end;
                         while (lo < hi) {
                             const int32_t mid = lo + ((hi - lo + 1) >> 1);
-                            const std::size_t bm = t.byte_at(mid);
-                            if (measure(font_css, ls, t.utf8.data() + b0, bm - b0).width <= max_w)
+                            if (width_of(line_start, mid) <= max_w)
                                 lo = mid;
                             else
                                 hi = mid - 1;
@@ -1402,11 +1571,7 @@ struct TextEngine::State {
                             vis_end > line_start &&
                             is_whitespace_cp(t.codepoints[static_cast<std::size_t>(vis_end - 1)]))
                             --vis_end;
-                        const std::size_t bv = t.byte_at(vis_end);
-                        const float lw =
-                            vis_end > line_start
-                                ? measure(font_css, ls, t.utf8.data() + b0, bv - b0).width
-                                : 0.0f;
+                        const float lw = width_of(line_start, vis_end);
                         push_line(line_start, vis_end, break_at == para_end ? next_pos : break_at,
                                   lw);
                         line_start = break_at;
@@ -1419,7 +1584,7 @@ struct TextEngine::State {
             }
         }
 
-        resolve_runs(layout, font_css);
+        resolve_runs(layout);
 
         float max_line_w = 0.0f;
         for (const auto &l : layout.lines)
@@ -1505,13 +1670,23 @@ bool TextEngine::add_system_fallbacks() {
 
 bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOptions &options,
                                         TextIntrinsicMetrics *result) {
-    if (!valid() || !result || !std::isfinite(options.font_size) || options.font_size <= 0.0f)
+    return measure_intrinsic_utf8(text, options, {}, result);
+}
+
+bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOptions &given_options,
+                                        const TextShapingRuns &given_runs,
+                                        TextIntrinsicMetrics *result) {
+    if (!valid() || !result || !std::isfinite(given_options.font_size) ||
+        given_options.font_size <= 0.0f)
         return false;
-    const auto font_css =
-        state_->font_collection->state_->css_font(options);
     Utf8Text t;
     t.set(text);
     const int32_t n = t.count();
+    TextLayoutOptions options = given_options;
+    TextShapingRuns runs = given_runs;
+    if (!normalize_shaping_runs(n, options, runs))
+        return false;
+    const auto spans = state_->make_spans(options, runs, n);
 
     // Each hard line measures as layout_utf8 lays it out unwrapped.
     float max_w = 0.0f;
@@ -1524,15 +1699,8 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
         int32_t end = pos;
         while (end < n && !is_hard_break_cp(t.codepoints[static_cast<std::size_t>(end)]))
             ++end;
-        const std::size_t b0 = t.byte_at(pos);
-        const float w = end > pos ? state_
-                                        ->measure(font_css, options.letter_spacing,
-                                                  t.utf8.data() + b0, t.byte_at(end) - b0)
-                                        .width
-                                  : 0.0f;
-        const auto metrics =
-            state_->line_metrics(options, t.codepoints.data() + pos,
-                                 static_cast<std::size_t>(end - pos));
+        const float w = state_->range_width(t, spans, pos, end);
+        const auto metrics = state_->range_metrics(t, spans, pos, end);
         const float natural_h = std::max(1.0f, metrics.ascent + metrics.descent);
         const float line_h =
             options.line_height > 0.0f ? options.line_height : std::ceil(natural_h);
@@ -1556,29 +1724,6 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
     return true;
 }
 
-// Text of one style only: runs of more than one style are refused until the browser engine lays
-// them out.
-bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOptions &options,
-                                        const TextShapingRuns &runs, TextIntrinsicMetrics *result) {
-    TextLayoutOptions normalized = options;
-    TextShapingRuns normalized_runs = runs;
-    if (!text || !normalize_shaping_runs(utf8_codepoint_count(text), normalized, normalized_runs) ||
-        !normalized_runs.empty())
-        return false;
-    return measure_intrinsic_utf8(text, normalized, result);
-}
-
-bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOptions &options,
-                             const TextShapingRuns &runs, TextLayoutResult *result) {
-    TextLayoutOptions normalized = options;
-    TextShapingRuns normalized_runs = runs;
-    const char *source = text ? text : "";
-    if (!normalize_shaping_runs(utf8_codepoint_count(source), normalized, normalized_runs) ||
-        !normalized_runs.empty())
-        return false;
-    return layout_utf8(source, width, normalized, result);
-}
-
 bool TextEngine::layout_utf8(const char *text, float width, float font_size) {
     TextLayoutOptions opts{};
     opts.font_size = font_size;
@@ -1591,9 +1736,18 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
 
 bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOptions &options,
                              TextLayoutResult *result) {
-    if (!valid() || !std::isfinite(options.font_size) || options.font_size <= 0.0f)
+    return layout_utf8(text, width, options, {}, result);
+}
+
+bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOptions &given_options,
+                             const TextShapingRuns &given_runs, TextLayoutResult *result) {
+    if (!valid() || !std::isfinite(given_options.font_size) || given_options.font_size <= 0.0f)
         return false;
     const char *s = text ? text : "";
+    TextLayoutOptions options = given_options;
+    TextShapingRuns runs = given_runs;
+    if (!normalize_shaping_runs(utf8_codepoint_count(s), options, runs))
+        return false;
     const uint64_t fgen = state_->font_collection->generation();
 
     std::string key;
@@ -1614,6 +1768,18 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
                                 (static_cast<uint32_t>(options.font_style) << 16) |
                                 (static_cast<uint32_t>(options.font_weight) << 20);
         key.append(reinterpret_cast<const char *>(&packed), sizeof(packed));
+        for (const TextShapingRun &run : runs) {
+            const int32_t range[] = {run.start, run.end};
+            const float sizes[] = {run.font_size, run.letter_spacing};
+            const uint32_t face = static_cast<uint32_t>(run.family) |
+                                  (static_cast<uint32_t>(run.font_style) << 8) |
+                                  (static_cast<uint32_t>(run.font_weight) << 16);
+            key.append(reinterpret_cast<const char *>(range), sizeof(range));
+            key.append(reinterpret_cast<const char *>(sizes), sizeof(sizes));
+            key.append(reinterpret_cast<const char *>(&face), sizeof(face));
+        }
+        // The text ends the key after a NUL, which it cannot hold, so no run table reads as text.
+        key.push_back('\0');
         key.append(s);
         auto hit = state_->layout_by_key.find(key);
         if (hit != state_->layout_by_key.end()) {
@@ -1636,6 +1802,7 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     layout->generation = 1;
     layout->font_generation = fgen;
     layout->options = options;
+    layout->runs = std::move(runs);
     layout->layout_width = width;
     layout->text.set(s);
     layout->cache_key = key;
@@ -1658,7 +1825,8 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
     if (!valid() || state_->mutability == TextLayoutMutability::Immutable)
         return false;
     auto *layout = state_->active_layout();
-    if (!layout)
+    // A layout of more than one style is laid out again with new runs, never edited.
+    if (!layout || !layout->runs.empty())
         return false;
     const int32_t count = layout->text.count();
     const int32_t s = std::clamp(start, 0, count);
@@ -1741,14 +1909,14 @@ bool TextEngine::prepare_glyph_atlas(TextLayoutId id, int32_t line_index, float 
                                    mode, tmp);
 }
 
-// Paint runs recolor what is prepared here; marks and lines are not drawn by this engine yet.
 bool TextEngine::prepare_glyphs(float origin_x, float origin_y, float pixel_scale, GlyphMode mode,
-                                PreparedGlyphs &output, const TextPaintRuns &) {
+                                PreparedGlyphs &output, const TextPaintRuns &paint) {
     const auto *layout = state_ ? state_->active_layout() : nullptr;
     if (!layout)
         return false;
     return prepare_glyphs_internal(layout->id, origin_x, origin_y, pixel_scale, mode, output, 0,
-                                   static_cast<int32_t>(layout->lines.size()), 0.0f, 0.0f);
+                                   static_cast<int32_t>(layout->lines.size()), 0.0f, 0.0f, -1, -1,
+                                   GlyphPreparation::Rasterize, {}, paint);
 }
 
 std::pair<uint32_t, uint32_t> TextEngine::visible_lines(float min_y, float max_y) const {
@@ -1794,14 +1962,14 @@ std::vector<TextRect> TextEngine::line_rects(int32_t start, int32_t end, float m
 
 bool TextEngine::prepare_glyphs_for_lines(uint32_t first, uint32_t end, float origin_x,
                                           float origin_y, float pixel_scale, GlyphMode mode,
-                                          PreparedGlyphs &output,
-                                          const TextPaintRuns &) {
+                                          PreparedGlyphs &output, const TextPaintRuns &paint) {
     const auto *layout = state_ ? state_->active_layout() : nullptr;
     if (!layout || first > end || end > layout->lines.size())
         return false;
     return prepare_glyphs_internal(layout->id, origin_x, origin_y, pixel_scale, mode, output,
                                    static_cast<int32_t>(first), static_cast<int32_t>(end), 0.0f,
-                                   0.0f, static_cast<int32_t>(first), static_cast<int32_t>(end));
+                                   0.0f, static_cast<int32_t>(first), static_cast<int32_t>(end),
+                                   GlyphPreparation::Rasterize, {}, paint);
 }
 
 bool TextEngine::prepare_glyphs_for_line(uint32_t line_index, float origin_x, float origin_y,
@@ -1817,19 +1985,20 @@ bool TextEngine::prepare_glyphs_for_line(uint32_t line_index, float origin_x, fl
 bool TextEngine::prepare_glyphs_for_line(TextLayoutId id, uint32_t line_index, float origin_x,
                                          float origin_y, float pixel_scale, GlyphMode mode,
                                          PreparedGlyphs &output, GlyphPreparation preparation,
-                                         GlyphWindow window, const TextPaintRuns &) {
+                                         GlyphWindow window, const TextPaintRuns &paint) {
     const auto *layout = state_ ? state_->find_layout(id) : nullptr;
     if (!layout || line_index >= layout->lines.size())
         return false;
-    return prepare_glyphs_internal(id, origin_x, origin_y, pixel_scale, mode, output,
-                                   static_cast<int32_t>(line_index),
-                                   static_cast<int32_t>(line_index + 1), 0.0f, 0.0f,
-                                   static_cast<int32_t>(line_index), -1, preparation, window);
+    return prepare_glyphs_internal(
+        id, origin_x, origin_y, pixel_scale, mode, output, static_cast<int32_t>(line_index),
+        static_cast<int32_t>(line_index + 1), 0.0f, 0.0f, static_cast<int32_t>(line_index), -1,
+        preparation, window, paint);
 }
 
-std::shared_ptr<const PreparedGlyphs> TextEngine::published_glyphs(
-    TextLayoutId id, float origin_x, float origin_y, float pixel_scale, GlyphMode mode,
-    GlyphTint tint, const TextPaintRuns &ranges, GlyphPreparation preparation) {
+std::shared_ptr<const PreparedGlyphs>
+TextEngine::published_glyphs(TextLayoutId id, float origin_x, float origin_y, float pixel_scale,
+                             GlyphMode mode, GlyphTint tint, const TextPaintRuns &ranges,
+                             GlyphPreparation preparation) {
     return publish_glyphs(id, -1, origin_x, origin_y, pixel_scale, mode, tint, ranges, -1,
                           preparation);
 }
@@ -1913,25 +2082,67 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
         static_cast<std::size_t>(line_index) < layout->line_revisions.size())
         snapshot->line_revision = layout->line_revisions[static_cast<std::size_t>(line_index)];
 
-    const auto font_css = state_->font_collection->state_->css_font(layout->options);
-    const float ls = layout->options.letter_spacing;
     const auto &t = layout->text;
+    const float inv = 1.0f / static_cast<float>(kAtlasSize);
+    const bool draws_quads = paint_runs_draw_quads(ranges);
+    // Taken before any run is rasterized, which could recycle the page it is on.
+    const CachedRun *solid = draws_quads ? state_->solid_block() : nullptr;
+
+    // Appends a quad, corners from the top left clockwise, to its page's batch.
+    const auto append_quad = [&](const AtlasPage &page, const std::array<GlyphVertex, 4> &corners,
+                                 GlyphSourceRange source) {
+        const uint32_t v0 = static_cast<uint32_t>(snapshot->vertices.size());
+        const uint32_t i0 = static_cast<uint32_t>(snapshot->indices.size());
+        snapshot->vertices.insert(snapshot->vertices.end(), corners.begin(), corners.end());
+        for (uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u})
+            snapshot->indices.push_back(v0 + index);
+        source.first_vertex = v0;
+        source.vertex_count = 4;
+        snapshot->source_ranges.push_back(source);
+        if (!snapshot->batches.empty() && snapshot->batches.back().atlas.value == page.id.value &&
+            snapshot->batches.back().atlas_generation == page.generation &&
+            snapshot->batches.back().mode == GlyphMode::Alpha) {
+            snapshot->batches.back().vertex_count += 4;
+            snapshot->batches.back().index_count += 6;
+        } else {
+            snapshot->batches.push_back({page.id, page.generation, GlyphMode::Alpha, v0, 4, i0, 6});
+        }
+    };
+
+    // A solid rectangle, from the origin, over the solid block's middle texel.
+    const auto append_solid = [&](float x, float y, float w, float h, GlyphQuadKind kind,
+                                  int32_t start, int32_t end) {
+        if (!solid || !(w > 0.0f) || !(h > 0.0f))
+            return;
+        const auto &slice = solid->slices.front();
+        const float u = (static_cast<float>(slice.x) + kSolidBlock * 0.5f) * inv;
+        const float v = (static_cast<float>(slice.y) + kSolidBlock * 0.5f) * inv;
+        x += origin_x;
+        y += origin_y;
+        append_quad(state_->pages[slice.page_index],
+                    {GlyphVertex{x, y, u, v, 255, 255, 255, 255},
+                     GlyphVertex{x + w, y, u, v, 255, 255, 255, 255},
+                     GlyphVertex{x + w, y + h, u, v, 255, 255, 255, 255},
+                     GlyphVertex{x, y + h, u, v, 255, 255, 255, 255}},
+                    {0, 4, start, end, kind});
+    };
 
     // A run is rasterized once, so its letters keep their joined shapes; its quad is cut at the
     // graphemes' edges, each piece naming its grapheme, so a color range tints exactly its
     // graphemes as per-glyph quads would.
     auto emit_run = [&](const LineRecord &line, const VisualRun &run, float line_x,
                         float baseline_y) {
+        const StyleSpan &style = layout->spans[run.span];
         const std::size_t b0 = t.byte_at(run.cp_start);
         const std::size_t b1 = t.byte_at(run.cp_end);
-        const auto *raster = state_->rasterize_or_get(font_css, ls, t.utf8.data() + b0, b1 - b0,
-                                                      run.rtl, raster_scale);
+        const auto *raster =
+            state_->rasterize_or_get(style.font, style.options.letter_spacing, t.utf8.data() + b0,
+                                     b1 - b0, run.rtl, raster_scale);
         if (!raster)
             return;
         const float x0 = origin_x + line_x + run.x + raster->ox;
         const float y0 = origin_y + baseline_y + raster->oy;
         const float y1 = y0 + static_cast<float>(raster->h) / raster_scale.value;
-        const float inv = 1.0f / static_cast<float>(kAtlasSize);
         const auto x_at = [&](int32_t column) {
             return x0 + static_cast<float>(column) / raster_scale.value;
         };
@@ -1942,31 +2153,17 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
                 const int32_t to = std::min(right, slice.column + slice.w);
                 if (from >= to && !(left == right && from == left))
                     continue;
-                const auto &page = state_->pages[slice.page_index];
                 const float v_top = static_cast<float>(slice.y) * inv;
                 const float v_bot = static_cast<float>(slice.y + raster->h) * inv;
                 const auto u_at = [&](int32_t column) {
                     return static_cast<float>(slice.x + column - slice.column) * inv;
                 };
-                const uint32_t v0 = static_cast<uint32_t>(snapshot->vertices.size());
-                const uint32_t i0 = static_cast<uint32_t>(snapshot->indices.size());
-                snapshot->vertices.push_back({x_at(from), y0, u_at(from), v_top, 255, 255, 255, 255});
-                snapshot->vertices.push_back({x_at(to), y0, u_at(to), v_top, 255, 255, 255, 255});
-                snapshot->vertices.push_back({x_at(to), y1, u_at(to), v_bot, 255, 255, 255, 255});
-                snapshot->vertices.push_back({x_at(from), y1, u_at(from), v_bot, 255, 255, 255, 255});
-                for (uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u})
-                    snapshot->indices.push_back(v0 + index);
-                snapshot->source_ranges.push_back({v0, 4, piece.start, piece.end});
-                if (!snapshot->batches.empty() &&
-                    snapshot->batches.back().atlas.value == page.id.value &&
-                    snapshot->batches.back().atlas_generation == page.generation &&
-                    snapshot->batches.back().mode == GlyphMode::Alpha) {
-                    snapshot->batches.back().vertex_count += 4;
-                    snapshot->batches.back().index_count += 6;
-                } else {
-                    snapshot->batches.push_back(
-                        {page.id, page.generation, GlyphMode::Alpha, v0, 4, i0, 6});
-                }
+                append_quad(state_->pages[slice.page_index],
+                            {GlyphVertex{x_at(from), y0, u_at(from), v_top, 255, 255, 255, 255},
+                             GlyphVertex{x_at(to), y0, u_at(to), v_top, 255, 255, 255, 255},
+                             GlyphVertex{x_at(to), y1, u_at(to), v_bot, 255, 255, 255, 255},
+                             GlyphVertex{x_at(from), y1, u_at(from), v_bot, 255, 255, 255, 255}},
+                            {0, 4, piece.start, piece.end});
                 if (left == right)
                     break;
             }
@@ -1992,15 +2189,168 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
         }
     };
 
+    // The code point ranges where a line meets the paint runs with any of `flags`, as
+    // `visit(run, start, end)`.
+    const auto for_each_painted = [&](const LineRecord &line, uint8_t flags, auto &&visit) {
+        auto run =
+            std::partition_point(ranges.begin(), ranges.end(), [&](const TextPaintRun &value) {
+                return value.end <= line.cp_start;
+            });
+        for (; run != ranges.end() && run->start < line.cp_raw_end; ++run) {
+            const int32_t start = std::max(run->start, line.cp_start);
+            const int32_t end = std::min(run->end, line.cp_raw_end);
+            if ((run->flags & flags) && start < end)
+                visit(*run, start, end);
+        }
+    };
+    // Calls `piece(x, width)` for each visual piece of [start, end) on a line, from the line's left
+    // edge, spanning the graphemes that start in it: a run's part, merged with the next run's when
+    // the range crosses from one to the other, as Skribidi reports a range's bounds.
+    const auto for_each_piece = [&](const LineRecord &line, int32_t start, int32_t end,
+                                    auto &&piece) {
+        const auto &edges = state_->line_edges(*layout, line);
+        float open_left = 0.0f, open_right = 0.0f;
+        bool open = false;
+        for (const auto &run : line.runs) {
+            const int32_t from = std::max(start, run.cp_start);
+            const int32_t to = std::min(end, run.cp_end);
+            float left = std::numeric_limits<float>::infinity();
+            float right = -std::numeric_limits<float>::infinity();
+            // Whether the range holds the run's leftmost and rightmost graphemes.
+            bool holds_left = false, holds_right = false;
+            float run_left = std::numeric_limits<float>::infinity();
+            float run_right = -std::numeric_limits<float>::infinity();
+            for (const auto &edge : edges) {
+                if (edge.start < run.cp_start || edge.start >= run.cp_end)
+                    continue;
+                const bool held = edge.start >= from && edge.start < to;
+                if (edge.left < run_left) {
+                    run_left = edge.left;
+                    holds_left = held;
+                }
+                if (edge.right > run_right) {
+                    run_right = edge.right;
+                    holds_right = held;
+                }
+                if (held) {
+                    left = std::min(left, edge.left);
+                    right = std::max(right, edge.right);
+                }
+            }
+            if (!(left < right)) {
+                if (open)
+                    piece(open_left, open_right - open_left);
+                open = false;
+                continue;
+            }
+            if (open && holds_left) {
+                open_right = right;
+            } else {
+                if (open)
+                    piece(open_left, open_right - open_left);
+                open_left = left;
+                open_right = right;
+            }
+            open = holds_right;
+            if (!open)
+                piece(open_left, open_right - open_left);
+        }
+        if (open)
+            piece(open_left, open_right - open_left);
+    };
+    // A decorated range's lines, as the native engine places them from its glyphs' faces: the
+    // underline below the lowest face's, the strikeout through the faces' average, each as thick
+    // as their average. Offsets are from the baseline, in layout units.
+    struct LineDecoration {
+        float underline = -std::numeric_limits<float>::infinity();
+        float underline_size = 0.0f;
+        float strikeout = 0.0f;
+        float strikeout_size = 0.0f;
+        int32_t glyphs = 0;
+    };
+    const auto &collection = *state_->font_collection->state_;
+    const auto decoration_of = [&](int32_t start, int32_t end) {
+        LineDecoration noted;
+        std::size_t span = layout->spans.size();
+        decltype(collection.fallback(FontFamily::Default)) order;
+        std::size_t face = 0;
+        for (int32_t at = start; at < end; ++at) {
+            const uint32_t cp = t.codepoints[static_cast<std::size_t>(at)];
+            if (is_hard_break_cp(cp))
+                continue;
+            if (const std::size_t here = State::span_at(layout->spans, at); here != span) {
+                span = here;
+                order = collection.fallback(layout->spans[span].options.family);
+                face = 0;
+            }
+            // Spaces and controls take the face of the text before them.
+            if (cp >= 0x20u && !is_whitespace_cp(cp)) {
+                face = 0;
+                while (face < order.size() && !order[face]->covers(cp))
+                    ++face;
+            }
+            const auto &options = layout->spans[span].options;
+            const DecorationMetrics metrics =
+                face < order.size()
+                    ? order[face]->decoration(options.font_weight,
+                                              options.font_style == FontStyle::Italic)
+                    : DecorationMetrics{};
+            noted.underline =
+                std::max(noted.underline, metrics.underline_offset * options.font_size);
+            noted.underline_size += metrics.underline_size * options.font_size;
+            noted.strikeout += metrics.strikeout_offset * options.font_size;
+            noted.strikeout_size += metrics.strikeout_size * options.font_size;
+            ++noted.glyphs;
+        }
+        return noted;
+    };
+    // A line at least a device pixel thick, on whole device pixels.
+    const auto snap = [&](float value) {
+        return std::round(value * raster_scale.value) / raster_scale.value;
+    };
+    const auto thick = [&](float value) {
+        return std::max(1.0f, std::round(value * raster_scale.value)) / raster_scale.value;
+    };
+
     // One line's glyphs are placed from the line's top-left corner, and a range of lines' from the
-    // layout's, as the native engine places them.
+    // layout's, as the native engine places them. Marks go under every glyph, lines over them.
     const bool line_origin = line_index >= 0 && end_line < 0;
     for (int32_t li = first; li < last; ++li) {
         const auto &line = layout->lines[static_cast<std::size_t>(li)];
         const float line_x = line_origin ? 0.0f : line.x;
-        const float by = (line_origin ? 0.0f : line.y) + line.baseline;
+        const float top = line_origin ? 0.0f : line.y;
+        const float by = top + line.baseline;
+        if (draws_quads)
+            for_each_painted(line, TextPaintMark,
+                             [&](const TextPaintRun &, int32_t start, int32_t end) {
+                                 for_each_piece(line, start, end, [&](float x, float w) {
+                                     append_solid(line_x + x, top, w, line.height,
+                                                  GlyphQuadKind::Mark, start, end);
+                                 });
+                             });
         for (const auto &run : line.runs)
             emit_run(line, run, line_x, by);
+        if (!draws_quads)
+            continue;
+        for_each_painted(line, TextPaintUnderline | TextPaintStrikethrough,
+                         [&](const TextPaintRun &run, int32_t start, int32_t end) {
+                             const LineDecoration noted = decoration_of(start, end);
+                             if (noted.glyphs == 0)
+                                 return;
+                             const float glyphs = static_cast<float>(noted.glyphs);
+                             for_each_piece(line, start, end, [&](float x, float w) {
+                                 if (run.flags & TextPaintUnderline)
+                                     append_solid(line_x + x, snap(by + noted.underline), w,
+                                                  thick(noted.underline_size / glyphs),
+                                                  GlyphQuadKind::Decoration, start, end);
+                                 if (run.flags & TextPaintStrikethrough) {
+                                     const float size = thick(noted.strikeout_size / glyphs);
+                                     append_solid(line_x + x,
+                                                  snap(by + noted.strikeout / glyphs - size * 0.5f),
+                                                  w, size, GlyphQuadKind::Decoration, start, end);
+                                 }
+                             });
+                         });
     }
 
     (void)mode;
@@ -2033,9 +2383,9 @@ bool TextEngine::prepare_glyphs_internal(TextLayoutId id, float origin_x, float 
                                          int32_t line_start, int32_t line_end, float, float,
                                          int32_t line_index, int32_t end_line,
                                          GlyphPreparation preparation, GlyphWindow window,
-                                         const TextPaintRuns &) {
+                                         const TextPaintRuns &paint) {
     auto snap = publish_glyphs(id, line_index < 0 ? line_start : line_index, origin_x, origin_y,
-                               pixel_scale, mode, {}, {}, line_index < 0 ? line_end : end_line,
+                               pixel_scale, mode, {}, paint, line_index < 0 ? line_end : end_line,
                                preparation, window);
     if (!snap)
         return false;

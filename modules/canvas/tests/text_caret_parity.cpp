@@ -1,11 +1,15 @@
 // Sweeps hit tests across mixed-direction lines and lists the caret stops they land on, in order. That sequence
 // depends on which graphemes a line holds and in what visual order, not on how wide they are, so the Skribidi engine
 // and the web canvas engine must report the same one: this program runs as a native test and as a browser page.
+// Lines of more than one weight, size or slant must stop alike too, and a line's paint runs must draw the same marks and
+// lines over the same ranges, one quad for each visual piece a range makes.
 #include "prepare/text_engine.h"
 
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -22,9 +26,33 @@ namespace {
 struct Case {
     const char *text;
     TextDirection direction;
-    // Each stop the sweep reaches, left to right: code-point offset, affinity, then the caret's direction.
+    // Each stop the sweep reaches, left to right: code-point offset, affinity, then the caret's direction. A case with
+    // paint runs then lists, after " |", each mark (M) or line (D) range with its number of quads.
     const char *expected;
+    TextShapingRuns runs = {};
+    TextPaintRuns paint = {};
 };
+
+TextShapingRun styled(int32_t start, int32_t end, float size, uint16_t weight = 400,
+                      FontStyle style = FontStyle::Normal) {
+    TextShapingRun run;
+    run.start = start;
+    run.end = end;
+    run.font_size = size;
+    run.font_weight = weight;
+    run.font_style = style;
+    return run;
+}
+
+TextPaintRun painted(int32_t start, int32_t end, uint8_t flags) {
+    TextPaintRun run;
+    run.start = start;
+    run.end = end;
+    run.flags = flags;
+    run.color = {200, 40, 40, 255};
+    run.mark_color = {255, 230, 0, 255};
+    return run;
+}
 
 const Case kCases[] = {
     {"abc \u05e9\u05dc\u05d5\u05dd def", TextDirection::Auto,
@@ -47,6 +75,29 @@ const Case kCases[] = {
      "5:1:2 4:2:2 4:1:2 16:1:1 16:2:1 17:1:1 17:2:1 18:1:1 18:2:1 19:1:1 19:2:1 19:4:1"},
     {"abc def", TextDirection::Rtl,
      "6:4:2 0:1:1 0:2:1 1:1:1 1:2:1 2:1:1 2:2:1 3:1:1 3:2:1 4:1:1 4:2:1 5:1:1 5:2:1 6:1:1 6:2:1 0:3:2"},
+    // A bold word between regular ones.
+    {"abc def ghi", TextDirection::Auto,
+     "0:3:1 0:1:1 0:2:1 1:1:1 1:2:1 2:1:1 2:2:1 3:1:1 3:2:1 4:1:1 4:2:1 5:1:1 5:2:1 6:1:1 6:2:1 7:1:1 7:2:1 "
+     "8:1:1 8:2:1 9:1:1 9:2:1 10:1:1 10:2:1 10:4:1",
+     {styled(0, 4, 16.0f), styled(4, 7, 16.0f, 700), styled(7, 11, 16.0f)}},
+    // Sizes change at the bidi boundaries and inside the right-to-left word.
+    {"Hello \u05e9\u05dc\u05d5\u05dd big", TextDirection::Auto,
+     "0:3:1 0:1:1 0:2:1 1:1:1 1:2:1 2:1:1 2:2:1 3:1:1 3:2:1 4:1:1 4:2:1 5:1:1 5:2:1 9:2:2 9:1:2 8:2:2 8:1:2 "
+     "7:2:2 7:1:2 6:2:2 6:1:2 10:1:1 10:2:1 11:1:1 11:2:1 12:1:1 12:2:1 13:1:1 13:2:1 13:4:1",
+     {styled(0, 6, 16.0f), styled(6, 8, 24.0f), styled(8, 10, 12.0f), styled(10, 14, 20.0f)}},
+    // Slant and size change inside a word.
+    {"wordsplit", TextDirection::Auto,
+     "0:3:1 0:1:1 0:2:1 1:1:1 1:2:1 2:1:1 2:2:1 3:1:1 3:2:1 4:1:1 4:2:1 5:1:1 5:2:1 6:1:1 6:2:1 7:1:1 7:2:1 "
+     "8:1:1 8:2:1 8:4:1",
+     {styled(0, 4, 16.0f), styled(4, 9, 20.0f, 400, FontStyle::Italic)}},
+    // Paint runs split a line across its bidi runs and inside words: the stops are the plain line's, and a range
+    // that crosses from one run into the next makes one piece.
+    {"abc \u05e9\u05dc\u05d5\u05dd def", TextDirection::Auto,
+     "0:3:1 0:1:1 0:2:1 1:1:1 1:2:1 2:1:1 2:2:1 3:1:1 3:2:1 7:2:2 7:1:2 6:2:2 6:1:2 5:2:2 5:1:2 4:2:2 4:1:2 "
+     "8:1:1 8:2:1 9:1:1 9:2:1 10:1:1 10:2:1 11:1:1 11:2:1 11:4:1 | D6-10x4 M2-3x1 M3-6x2",
+     {},
+     {painted(1, 2, TextPaintColor), painted(2, 3, TextPaintColor | TextPaintMark), painted(3, 6, TextPaintMark),
+      painted(6, 10, TextPaintUnderline | TextPaintStrikethrough | TextPaintColor)}},
 };
 
 std::string sweep(TextEngine &engine, const Case &test) {
@@ -55,7 +106,8 @@ std::string sweep(TextEngine &engine, const Case &test) {
     options.wrap = TextWrapMode::None;
     options.direction = test.direction;
     TextLayoutResult layout;
-    if (!engine.layout_utf8(test.text, 4096.0f, options, &layout) || layout.lines.size() != 1) return "no layout";
+    if (!engine.layout_utf8(test.text, 4096.0f, options, test.runs, &layout) || layout.lines.size() != 1)
+        return "no layout";
     const float y = layout.bounds.y + layout.bounds.height * 0.5f;
     std::string stops;
     TextPosition last{-1, 0};
@@ -72,6 +124,24 @@ std::string sweep(TextEngine &engine, const Case &test) {
         last = position;
         last_direction = direction;
     }
+    if (test.paint.empty()) return stops;
+    const auto glyphs = engine.published_glyphs(layout.id, 0.0f, 0.0f, 1.0f, GlyphMode::Alpha, {}, test.paint);
+    if (!glyphs) return stops + " | no glyphs";
+    // Each mark and line range, with its quads, which must lie within the line.
+    std::map<std::tuple<char, int32_t, int32_t>, int> quads;
+    const TextRect line = layout.lines.front().bounds;
+    for (const auto &source : glyphs->source_ranges) {
+        if (source.kind == GlyphQuadKind::Glyph) continue;
+        ++quads[{source.kind == GlyphQuadKind::Mark ? 'M' : 'D', source.start, source.end}];
+        for (uint32_t i = source.first_vertex; i < source.first_vertex + source.vertex_count; ++i) {
+            const float y = glyphs->vertices[i].y;
+            if (y < line.y - 0.01f || y > line.y + line.height + 0.01f) return stops + " | quad outside the line";
+        }
+    }
+    stops += " |";
+    for (const auto &[range, count] : quads)
+        stops += ' ' + std::string(1, std::get<0>(range)) + std::to_string(std::get<1>(range)) + '-' +
+                 std::to_string(std::get<2>(range)) + 'x' + std::to_string(count);
     return stops;
 }
 
@@ -86,8 +156,8 @@ void report(const char *result) {
 
 int main() {
     auto fonts = std::make_shared<FontCollection>();
-    for (const char *name : {"IBMPlexSans-Regular.ttf", "IBMPlexSansArabic-Regular.ttf",
-                             "IBMPlexSansHebrew-Regular.ttf"})
+    for (const char *name : {"IBMPlexSans-Regular.ttf", "IBMPlexSans-Bold.ttf", "IBMPlexSans-Italic.ttf",
+                             "IBMPlexSansArabic-Regular.ttf", "IBMPlexSansHebrew-Regular.ttf"})
         if (!fonts->add_font((std::string(NKCANVAS_TEST_FONT_DIR) + "/" + name).c_str())) {
             report("failed: font");
             return 1;

@@ -255,7 +255,8 @@ if(NK_BUILD_TESTS)
 
     # One program checks that both text engines place carets alike: a test natively, a page the web suite opens.
     set(NKCANVAS_CARET_PARITY_FONTS
-        IBMPlexSans-Regular.ttf IBMPlexSansArabic-Regular.ttf IBMPlexSansHebrew-Regular.ttf)
+        IBMPlexSans-Regular.ttf IBMPlexSans-Bold.ttf IBMPlexSans-Italic.ttf IBMPlexSansArabic-Regular.ttf
+        IBMPlexSansHebrew-Regular.ttf)
     add_executable(nativekit_canvas_caret_parity tests/text_caret_parity.cpp ${NKCANVAS_TEXT_ENGINE_SOURCES})
     target_include_directories(nativekit_canvas_caret_parity PRIVATE src)
     target_compile_features(nativekit_canvas_caret_parity PRIVATE cxx_std_20)
