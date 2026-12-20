@@ -208,10 +208,10 @@ vec4 box_shadow() {
         float high = local.y + half_extent.y;
         float start = clamp(-3.0 * sigma, low, high);
         float finish = clamp(3.0 * sigma, low, high);
-        float step_size = (finish - start) / 4.0;
+        float step_size = (finish - start) / 16.0;
         float y = start + step_size * 0.5;
         alpha = 0.0;
-        for (int index = 0; index < 4; index++) {
+        for (int index = 0; index < 16; index++) {
             alpha += shadow_row(local.x, local.y - y, sigma, corner, half_extent) *
                      gaussian(y, sigma) * step_size;
             y += step_size;
