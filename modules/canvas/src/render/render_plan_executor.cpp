@@ -228,12 +228,11 @@ std::pair<int, int> surface_request_size(const RenderPlan &plan, ResourceId surf
     float requested_width = 0.0f;
     float requested_height = 0.0f;
     for (const auto &pass : plan.passes) {
-        for (const auto &command : pass.commands) {
-            // A surface is composited by a pass's own command, never by a run's.
+        visit_commands(pass, [&](const RenderCommand &command, const std::array<float, 2> &) {
             if (command.kind != RenderCommandKind::CompositeTarget ||
                 command.resource.value != surface.value || command.width <= 0.0f ||
                 command.height <= 0.0f)
-                continue;
+                return true;
             const auto &m = command.transform;
             const float width = std::abs(m[0]) * command.width + std::abs(m[2]) * command.height;
             const float height = std::abs(m[1]) * command.width + std::abs(m[3]) * command.height;
@@ -241,16 +240,26 @@ std::pair<int, int> surface_request_size(const RenderPlan &plan, ResourceId surf
                 requested_width = std::max(requested_width, width);
                 requested_height = std::max(requested_height, height);
             }
-        }
+            return true;
+        });
     }
     if (!(requested_width > 0.0f) || !(requested_height > 0.0f))
         return {window.width, window.height};
-    const auto bounded_extent = [](float value, int maximum) {
-        const double rounded = std::ceil(static_cast<double>(value));
+    double width = static_cast<double>(requested_width);
+    double height = static_cast<double>(requested_height);
+    const double max_width = static_cast<double>(window.width);
+    const double max_height = static_cast<double>(window.height);
+    if (width > max_width || height > max_height) {
+        const double scale = std::min(max_width / width, max_height / height);
+        width *= scale;
+        height *= scale;
+    }
+    const auto bounded_extent = [](double value, int maximum) {
+        const double rounded = std::ceil(value);
         return static_cast<int>(std::clamp(rounded, 1.0, static_cast<double>(maximum)));
     };
-    return {bounded_extent(requested_width, window.width),
-            bounded_extent(requested_height, window.height)};
+    return {bounded_extent(width, window.width),
+            bounded_extent(height, window.height)};
 }
 
 } // namespace
