@@ -63,15 +63,15 @@ void main() {
         return;
     }
     vec2 direction = value.y > 0.5 ? vec2(0.0, value.w) : vec2(value.z, 0.0);
-    // Sample symmetrically at half-step intervals so linear filtering fills
-    // the interval between neighboring Gaussian samples. Six pairs provide
-    // a smooth 13-tap effective kernel while keeping the pass separable and
-    // bounded on every backend.
-    float sample_step = max(1.0, sigma * 0.5);
+    // Sample symmetrically across [-3*sigma, +3*sigma] with up to 24 taps per
+    // side so UI blurs (sigma <= 8) sample every texel with zero staircase bands.
+    float radius = 3.0 * sigma;
+    float sample_step = max(1.0, radius / 24.0);
     vec4 result = source;
     float weight_sum = 1.0;
-    for (int index = 1; index <= 6; index++) {
-        float offset_in_texels = (float(index) - 0.5) * sample_step;
+    for (int index = 1; index <= 24; index++) {
+        float offset_in_texels = float(index) * sample_step;
+        if (offset_in_texels > radius + sample_step) break;
         float normalized = offset_in_texels / sigma;
         float weight = exp(-0.5 * normalized * normalized);
         vec2 offset = direction * offset_in_texels;
@@ -128,10 +128,12 @@ void main() {
     float alpha = source_alpha(center);
     float weight_sum = 1.0;
     if (parameters.x > 0.0001) {
-        float sample_step = max(1.0, parameters.x * 0.5);
+        float radius = 3.0 * parameters.x;
+        float sample_step = max(1.0, radius / 24.0);
         vec2 direction = parameters.y > 0.5 ? vec2(0.0, texel.y) : vec2(texel.x, 0.0);
-        for (int index = 1; index <= 6; index++) {
-            float offset_in_texels = (float(index) - 0.5) * sample_step;
+        for (int index = 1; index <= 24; index++) {
+            float offset_in_texels = float(index) * sample_step;
+            if (offset_in_texels > radius + sample_step) break;
             float normalized = offset_in_texels / parameters.x;
             float weight = exp(-0.5 * normalized * normalized);
             vec2 offset = direction * offset_in_texels;
