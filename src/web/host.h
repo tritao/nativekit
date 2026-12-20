@@ -331,4 +331,17 @@ bool start_frame_loop(FrameCallback callback, void *user_data) noexcept;
 void stop_frame_loop(FrameCallback callback, void *user_data) noexcept;
 void stop_frame_loop() noexcept;
 
+bool webview_create(uint32_t id, const char *selector, int32_t x, int32_t y, int32_t width,
+                    int32_t height, bool visible, const char *initial_url) noexcept;
+void webview_destroy(uint32_t id) noexcept;
+bool webview_show(uint32_t id, bool visible) noexcept;
+bool webview_set_bounds(uint32_t id, int32_t x, int32_t y, int32_t width, int32_t height) noexcept;
+bool webview_navigate(uint32_t id, const char *url) noexcept;
+bool webview_set_html(uint32_t id, const char *html, const char *base_url) noexcept;
+bool webview_go_back(uint32_t id) noexcept;
+bool webview_go_forward(uint32_t id) noexcept;
+bool webview_reload(uint32_t id) noexcept;
+bool webview_stop(uint32_t id) noexcept;
+bool webview_eval(uint32_t id, uint32_t request, const char *script) noexcept;
+
 } // namespace nk::web
