@@ -20,9 +20,9 @@ struct SystemFontFallback {
 const std::vector<SystemFontFallback> &system_font_fallbacks();
 
 /**
- * The files of the bold, italic and bold italic faces of the family the font at `path` belongs to, those the platform
- * has, so a weight or slant asked of a system family finds a real face. Empty where the platform's candidates already
- * hold a family's styles (Windows) or offers none.
+ * The files of the bold, italic and bold italic faces of the family the font at `path` belongs to,
+ * those the platform has, so a weight or slant asked of a system family finds a real face. Empty
+ * where the platform's candidates already hold a family's styles (Windows) or offers none.
  */
 std::vector<std::string> system_font_styles(const std::string &path);
 

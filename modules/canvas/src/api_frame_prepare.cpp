@@ -948,10 +948,9 @@ nkcanvas_result refresh_prepared_text_binds(PlanPrepareContext &ctx) {
         if (!bind.layout->text->prepared_glyphs_current(*bind.glyphs)) {
             auto refreshed = std::make_shared<nkcanvas::PreparedGlyphs>();
             const auto &old = *bind.glyphs;
-            if (!bind.layout->text->prepare_glyphs_for_lines(old.first_line, old.end_line,
-                                                             old.origin_x, old.origin_y,
-                                                             old.pixel_scale, old.mode, *refreshed,
-                                                             bind.layout->text_paint_runs))
+            if (!bind.layout->text->prepare_glyphs_for_lines(
+                    old.first_line, old.end_line, old.origin_x, old.origin_y, old.pixel_scale,
+                    old.mode, *refreshed, bind.layout->text_paint_runs))
                 return text_resource_failure(NKCANVAS_ERROR_RENDERING);
             tint_text_glyphs(*refreshed, bind.layout->text_color, bind.layout->text_paint_runs);
             bind.glyphs = std::move(refreshed);

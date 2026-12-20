@@ -77,8 +77,8 @@ using TextShapingRuns = std::vector<TextShapingRun>;
 
 /**
  * Checks `runs` against a text of `text_count` code points and puts them in their one form: equal
- * neighbours merged, and a single run folded into `options`, leaving no runs, so a text of one style
- * is laid out, cached and edited as one shaped by its options. False for runs that are not
+ * neighbours merged, and a single run folded into `options`, leaving no runs, so a text of one
+ * style is laid out, cached and edited as one shaped by its options. False for runs that are not
  * nonempty, in order and covering the text, or that hold an invalid size, spacing or weight.
  */
 bool normalize_shaping_runs(int32_t text_count, TextLayoutOptions &options, TextShapingRuns &runs);
@@ -367,8 +367,7 @@ class NKCANVAS_INTERNAL_API TextEngine {
     std::shared_ptr<const PreparedGlyphs>
     published_glyphs_for_lines(TextLayoutId id, uint32_t first, uint32_t end, float origin_x,
                                float origin_y, float pixel_scale, GlyphMode mode,
-                               GlyphTint tint = {},
-                               const TextPaintRuns &paint = {});
+                               GlyphTint tint = {}, const TextPaintRuns &paint = {});
     bool prepare_glyphs_for_line(uint32_t line_index, float origin_x, float origin_y,
                                  float pixel_scale, GlyphMode mode, PreparedGlyphs &output);
     bool prepare_glyphs_for_line(TextLayoutId id, uint32_t line_index, float origin_x,
@@ -388,8 +387,7 @@ class NKCANVAS_INTERNAL_API TextEngine {
      */
     std::shared_ptr<const PreparedGlyphs>
     published_glyphs(TextLayoutId id, float origin_x, float origin_y, float pixel_scale,
-                     GlyphMode mode, GlyphTint tint = {},
-                     const TextPaintRuns &paint = {},
+                     GlyphMode mode, GlyphTint tint = {}, const TextPaintRuns &paint = {},
                      GlyphPreparation preparation = GlyphPreparation::Rasterize);
     std::shared_ptr<const PreparedGlyphs> published_glyphs_for_line(
         TextLayoutId id, uint32_t line_index, float origin_x, float origin_y, float pixel_scale,
@@ -429,12 +427,10 @@ class NKCANVAS_INTERNAL_API TextEngine {
     struct State;
 
   private:
-    std::shared_ptr<const PreparedGlyphs>
-    publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, float origin_y,
-                   float pixel_scale, GlyphMode mode, GlyphTint tint,
-                   const TextPaintRuns &paint, int32_t end_line = -1,
-                   GlyphPreparation preparation = GlyphPreparation::Rasterize,
-                   GlyphWindow window = {});
+    std::shared_ptr<const PreparedGlyphs> publish_glyphs(
+        TextLayoutId id, int32_t line_index, float origin_x, float origin_y, float pixel_scale,
+        GlyphMode mode, GlyphTint tint, const TextPaintRuns &paint, int32_t end_line = -1,
+        GlyphPreparation preparation = GlyphPreparation::Rasterize, GlyphWindow window = {});
     bool prepare_glyphs_internal(TextLayoutId id, float origin_x, float origin_y, float pixel_scale,
                                  GlyphMode mode, PreparedGlyphs &output, int32_t line_start,
                                  int32_t line_end, float line_x, float line_y,

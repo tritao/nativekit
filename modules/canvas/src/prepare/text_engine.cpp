@@ -173,11 +173,10 @@ bool TextEngine::resource_limited() const {
 
 // Skribidi names weights in steps of 100; a weight between two steps takes the nearer.
 static skb_weight_t skribidi_weight(uint16_t weight) {
-    static constexpr skb_weight_t steps[] = {SKB_WEIGHT_THIN,     SKB_WEIGHT_EXTRALIGHT,
-                                             SKB_WEIGHT_LIGHT,    SKB_WEIGHT_REGULAR,
-                                             SKB_WEIGHT_MEDIUM,   SKB_WEIGHT_SEMIBOLD,
-                                             SKB_WEIGHT_BOLD,     SKB_WEIGHT_EXTRABOLD,
-                                             SKB_WEIGHT_HEAVY};
+    static constexpr skb_weight_t steps[] = {
+        SKB_WEIGHT_THIN,    SKB_WEIGHT_EXTRALIGHT, SKB_WEIGHT_LIGHT,
+        SKB_WEIGHT_REGULAR, SKB_WEIGHT_MEDIUM,     SKB_WEIGHT_SEMIBOLD,
+        SKB_WEIGHT_BOLD,    SKB_WEIGHT_EXTRABOLD,  SKB_WEIGHT_HEAVY};
     const int step = (static_cast<int>(weight) + 50) / 100;
     return steps[std::clamp(step, 1, 9) - 1];
 }
@@ -282,8 +281,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
                              const TextShapingRuns &given_runs, TextLayoutResult *result) {
     if (!valid() || !text || !std::isfinite(width) || width <= 0.0f ||
         !std::isfinite(given_options.font_size) || given_options.font_size <= 0.0f ||
-        !std::isfinite(given_options.letter_spacing) ||
-        !std::isfinite(given_options.line_height) || given_options.line_height < 0.0f)
+        !std::isfinite(given_options.letter_spacing) || !std::isfinite(given_options.line_height) ||
+        given_options.line_height < 0.0f)
         return false;
     TextLayoutOptions options = given_options;
     TextShapingRuns runs = given_runs;
@@ -292,8 +291,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     TextScratchScope scratch(state_->temporary);
     const uint64_t font_generation = state_->font_collection->generation();
     const std::string_view key_text(text);
-    auto [first_candidate, last_candidate] =
-        state_->layout_index.equal_range(State::layout_key(key_text, options, runs, font_generation));
+    auto [first_candidate, last_candidate] = state_->layout_index.equal_range(
+        State::layout_key(key_text, options, runs, font_generation));
     // A layout of the same text shaped the same way, at another width, wrap mode or alignment: a
     // miss lays it out again from its shaping instead of shaping the text again.
     std::shared_ptr<const skb_layout_t> reflow_source;
@@ -303,17 +302,16 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
             continue;
         auto &entry = *found;
         auto &cached = *entry.second;
-        const bool same_shaping = cached.font_generation == font_generation &&
-                                  cached.text == text &&
-                                  cached.options.font_size == options.font_size &&
-                                  cached.options.letter_spacing == options.letter_spacing &&
-                                  cached.options.line_height == options.line_height &&
-                                  cached.options.tab_width == options.tab_width &&
-                                  cached.options.family == options.family &&
-                                  cached.options.font_weight == options.font_weight &&
-                                  cached.options.font_style == options.font_style &&
-                                  cached.options.direction == options.direction &&
-                                  cached.runs == runs;
+        const bool same_shaping =
+            cached.font_generation == font_generation && cached.text == text &&
+            cached.options.font_size == options.font_size &&
+            cached.options.letter_spacing == options.letter_spacing &&
+            cached.options.line_height == options.line_height &&
+            cached.options.tab_width == options.tab_width &&
+            cached.options.family == options.family &&
+            cached.options.font_weight == options.font_weight &&
+            cached.options.font_style == options.font_style &&
+            cached.options.direction == options.direction && cached.runs == runs;
         if (same_shaping && !reflow_source)
             reflow_source = cached.layout;
         const bool same_placement = cached.width == width && cached.options.wrap == options.wrap &&
@@ -361,16 +359,15 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     using RunAttributes = std::array<skb_attribute_t, 7>;
     const auto run_attributes = [&](float font_size, FontFamily family, uint16_t weight,
                                     FontStyle style, float letter_spacing) {
-        return RunAttributes{
-            skb_attribute_make_font_size(font_size),
-            skb_attribute_make_font_family(static_cast<uint8_t>(family)),
-            skb_attribute_make_font_weight(skribidi_weight(weight)),
-            skb_attribute_make_font_style(style == FontStyle::Italic ? SKB_STYLE_ITALIC
-                                                                     : SKB_STYLE_NORMAL),
-            skb_attribute_make_letter_spacing(letter_spacing),
-            skb_attribute_make_line_height(line_height_type, options.line_height),
-            skb_attribute_make_paint_color(SKB_PAINT_TEXT, SKB_PAINT_STATE_DEFAULT,
-                                           skb_rgba(255, 255, 255, 255))};
+        return RunAttributes{skb_attribute_make_font_size(font_size),
+                             skb_attribute_make_font_family(static_cast<uint8_t>(family)),
+                             skb_attribute_make_font_weight(skribidi_weight(weight)),
+                             skb_attribute_make_font_style(
+                                 style == FontStyle::Italic ? SKB_STYLE_ITALIC : SKB_STYLE_NORMAL),
+                             skb_attribute_make_letter_spacing(letter_spacing),
+                             skb_attribute_make_line_height(line_height_type, options.line_height),
+                             skb_attribute_make_paint_color(SKB_PAINT_TEXT, SKB_PAINT_STATE_DEFAULT,
+                                                            skb_rgba(255, 255, 255, 255))};
     };
     const RunAttributes attributes =
         run_attributes(options.font_size, options.family, options.font_weight, options.font_style,

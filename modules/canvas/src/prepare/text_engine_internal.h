@@ -150,7 +150,8 @@ struct TextEngine::State {
     }
 
     void index_layout(TextLayoutId id, const RetainedLayout &layout) {
-        layout_index.emplace(layout_key(layout.text, layout.options, layout.runs, layout.font_generation), id);
+        layout_index.emplace(
+            layout_key(layout.text, layout.options, layout.runs, layout.font_generation), id);
     }
 
     void unindex_layout(TextLayoutId id, const RetainedLayout &layout) {

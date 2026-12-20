@@ -202,10 +202,11 @@ extern "C" nkcanvas_result nkcanvas_text_layout_create_styled(
     return create_text_layout_locked(fonts, text ? text : "", width, options, out_layout);
 }
 
-extern "C" nkcanvas_result nkcanvas_text_layout_create_runs(
-    nkcanvas_resource fonts, const char *text, float width, const nkcanvas_text_run *runs,
-    uint32_t run_count, const nkcanvas_paragraph_style *paragraph_style,
-    nkcanvas_resource *out_layout) {
+extern "C" nkcanvas_result
+nkcanvas_text_layout_create_runs(nkcanvas_resource fonts, const char *text, float width,
+                                 const nkcanvas_text_run *runs, uint32_t run_count,
+                                 const nkcanvas_paragraph_style *paragraph_style,
+                                 nkcanvas_resource *out_layout) {
     nkcanvas::TextLayoutOptions options;
     nkcanvas::TextShapingRuns shaping_runs;
     if (!out_layout || !std::isfinite(width) || width <= 0.0f)
@@ -258,9 +259,10 @@ nkcanvas_text_layout_update(nkcanvas_resource layout, const char *text, float wi
     return update_text_layout(layout, text, width, options, {});
 }
 
-extern "C" nkcanvas_result nkcanvas_text_layout_update_runs(
-    nkcanvas_resource layout, const char *text, float width, const nkcanvas_text_run *runs,
-    uint32_t run_count, const nkcanvas_paragraph_style *paragraph_style) {
+extern "C" nkcanvas_result
+nkcanvas_text_layout_update_runs(nkcanvas_resource layout, const char *text, float width,
+                                 const nkcanvas_text_run *runs, uint32_t run_count,
+                                 const nkcanvas_paragraph_style *paragraph_style) {
     if (!std::isfinite(width) || width <= 0.0f)
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     nkcanvas::TextLayoutOptions options;
@@ -322,7 +324,8 @@ extern "C" nkcanvas_result nkcanvas_text_layout_set_paint_runs(nkcanvas_resource
     paint.reserve(count);
     for (uint32_t index = 0; index < count; ++index) {
         const auto &run = runs[index];
-        const bool decorated = run.flags & (NKCANVAS_TEXT_PAINT_UNDERLINE | NKCANVAS_TEXT_PAINT_STRIKETHROUGH);
+        const bool decorated =
+            run.flags & (NKCANVAS_TEXT_PAINT_UNDERLINE | NKCANVAS_TEXT_PAINT_STRIKETHROUGH);
         if (run.flags > 0xFF || run.end > slot->text->text_count() ||
             ((run.flags & NKCANVAS_TEXT_PAINT_COLOR) && !valid_text_color(run.color)) ||
             (decorated && (run.flags & NKCANVAS_TEXT_PAINT_DECORATION_COLOR) &&

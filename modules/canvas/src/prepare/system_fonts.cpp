@@ -439,7 +439,8 @@ std::vector<std::string> system_font_styles(const std::string &path) {
         FcPatternDestroy(pattern);
         if (!match)
             continue;
-        // Fontconfig answers with its nearest face; only the family's own face of that style counts.
+        // Fontconfig answers with its nearest face; only the family's own face of that style
+        // counts.
         FcChar8 *file = nullptr, *matched_family = nullptr;
         int weight = 0, slant = 0;
         if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file &&
@@ -457,8 +458,8 @@ std::vector<std::string> system_font_styles(const std::string &path) {
     }
 #elif defined(__APPLE__)
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(
-        nullptr, reinterpret_cast<const UInt8 *>(path.c_str()),
-        static_cast<CFIndex>(path.size()), false);
+        nullptr, reinterpret_cast<const UInt8 *>(path.c_str()), static_cast<CFIndex>(path.size()),
+        false);
     if (!url)
         return styles;
     CFArrayRef descriptors = CTFontManagerCreateFontDescriptorsFromURL(url);
@@ -499,10 +500,10 @@ std::vector<std::string> system_font_styles(const std::string &path) {
         if (!match)
             continue;
         // CoreText answers with its nearest face; only the family's own face of that style counts.
-        CFStringRef matched_family =
-            static_cast<CFStringRef>(CTFontDescriptorCopyAttribute(match, kCTFontFamilyNameAttribute));
-        CFDictionaryRef matched_traits =
-            static_cast<CFDictionaryRef>(CTFontDescriptorCopyAttribute(match, kCTFontTraitsAttribute));
+        CFStringRef matched_family = static_cast<CFStringRef>(
+            CTFontDescriptorCopyAttribute(match, kCTFontFamilyNameAttribute));
+        CFDictionaryRef matched_traits = static_cast<CFDictionaryRef>(
+            CTFontDescriptorCopyAttribute(match, kCTFontTraitsAttribute));
         uint32_t matched_bits = 0;
         if (matched_traits) {
             const auto number = static_cast<CFNumberRef>(
@@ -511,7 +512,8 @@ std::vector<std::string> system_font_styles(const std::string &path) {
                 CFNumberGetValue(number, kCFNumberSInt32Type, &matched_bits);
         }
         const uint32_t style_bits = kCTFontTraitBold | kCTFontTraitItalic;
-        CFURLRef face_url = static_cast<CFURLRef>(CTFontDescriptorCopyAttribute(match, kCTFontURLAttribute));
+        CFURLRef face_url =
+            static_cast<CFURLRef>(CTFontDescriptorCopyAttribute(match, kCTFontURLAttribute));
         if (face_url && matched_family && CFEqual(matched_family, family) &&
             (matched_bits & style_bits) == (trait_bits & style_bits)) {
             char face[PATH_MAX] = {};

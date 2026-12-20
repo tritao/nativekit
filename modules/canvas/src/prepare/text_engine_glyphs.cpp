@@ -141,15 +141,17 @@ bool append_solid_quad(RenderGlyphContext &render, float x, float y, float width
     const skb_image_t *atlas = skb_image_atlas_get_texture(render.state->atlas, solid.texture_idx);
     if (!batch || !atlas)
         return false;
-    const float u = (solid.texture.x + solid.texture.width * 0.5f) / static_cast<float>(atlas->width);
+    const float u =
+        (solid.texture.x + solid.texture.width * 0.5f) / static_cast<float>(atlas->width);
     const float v =
         (solid.texture.y + solid.texture.height * 0.5f) / static_cast<float>(atlas->height);
     const uint32_t base = static_cast<uint32_t>(render.output->vertices.size());
     render.output->source_ranges.push_back({base, 4, start, end, kind});
     const float left = render.origin_x + x;
     const float top = render.origin_y + y;
-    for (const auto [vx, vy] : {std::pair{left, top}, std::pair{left + width, top},
-                                std::pair{left + width, top + height}, std::pair{left, top + height}})
+    for (const auto [vx, vy] :
+         {std::pair{left, top}, std::pair{left + width, top}, std::pair{left + width, top + height},
+          std::pair{left, top + height}})
         render.output->vertices.push_back({vx, vy, u, v, 255, 255, 255, 255});
     const uint32_t indices[] = {base, base + 1, base + 2, base, base + 2, base + 3};
     render.output->indices.insert(render.output->indices.end(), std::begin(indices),
@@ -225,9 +227,9 @@ void for_each_painted_range(const RenderGlyphContext &render, int32_t line, uint
 
 // The line a code point is on.
 int32_t line_of(const std::vector<skb_range_t> &lines, int32_t offset) {
-    auto line = std::partition_point(lines.begin(), lines.end(), [offset](const skb_range_t &range) {
-        return range.end <= offset;
-    });
+    auto line =
+        std::partition_point(lines.begin(), lines.end(),
+                             [offset](const skb_range_t &range) { return range.end <= offset; });
     return line == lines.end() ? -1 : static_cast<int32_t>(line - lines.begin());
 }
 
@@ -341,8 +343,8 @@ void note_decoration_face(RenderGlyphContext &render, const skb_layout_render_gl
 bool append_decorated_glyph(const skb_layout_render_glyph_t *glyph, void *context) {
     auto &render = *static_cast<RenderGlyphContext *>(context);
     if (!is_line_break_glyph(render.layout, *glyph) &&
-        (render.line_start < 0 || (glyph->text_range.end > render.line_start &&
-                                   glyph->text_range.start < render.line_end)))
+        (render.line_start < 0 ||
+         (glyph->text_range.end > render.line_start && glyph->text_range.start < render.line_end)))
         note_decoration_face(render, *glyph);
     return append_render_glyph(glyph, context);
 }
@@ -401,8 +403,8 @@ bool TextEngine::prepare_glyphs(float origin_x, float origin_y, float pixel_scal
     if (!valid_paint_runs(paint))
         return false;
     return prepare_glyphs_internal(state_->active_layout_id, origin_x, origin_y, pixel_scale, mode,
-                                   output, -1, -1, 0.0f, 0.0f, -1, -1,
-                                   GlyphPreparation::Rasterize, {}, paint);
+                                   output, -1, -1, 0.0f, 0.0f, -1, -1, GlyphPreparation::Rasterize,
+                                   {}, paint);
 }
 
 bool TextEngine::prepare_glyphs_for_lines(uint32_t first, uint32_t end, float origin_x,
@@ -444,15 +446,15 @@ bool TextEngine::prepare_glyphs_for_line(TextLayoutId id, uint32_t line_index, f
         return false;
     const auto &line = layout->result.lines[line_index];
     const auto range = layout->line_ranges[line_index];
-    return prepare_glyphs_internal(id, origin_x, origin_y, pixel_scale, mode, output, range.start,
-                                   range.end, line.bounds.x, line.bounds.y,
-                                   static_cast<int32_t>(line_index), -1, preparation, window,
-                                   paint);
+    return prepare_glyphs_internal(
+        id, origin_x, origin_y, pixel_scale, mode, output, range.start, range.end, line.bounds.x,
+        line.bounds.y, static_cast<int32_t>(line_index), -1, preparation, window, paint);
 }
 
-std::shared_ptr<const PreparedGlyphs> TextEngine::published_glyphs(
-    TextLayoutId id, float origin_x, float origin_y, float pixel_scale, GlyphMode mode,
-    GlyphTint tint, const TextPaintRuns &ranges, GlyphPreparation preparation) {
+std::shared_ptr<const PreparedGlyphs>
+TextEngine::published_glyphs(TextLayoutId id, float origin_x, float origin_y, float pixel_scale,
+                             GlyphMode mode, GlyphTint tint, const TextPaintRuns &ranges,
+                             GlyphPreparation preparation) {
     return publish_glyphs(id, -1, origin_x, origin_y, pixel_scale, mode, tint, ranges, -1,
                           preparation);
 }
@@ -609,8 +611,7 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
     const bool prepared =
         end_line >= 0
             ? prepare_glyphs_internal(id, origin_x, origin_y, pixel_scale, mode, *snapshot, -1, -1,
-                                      0, 0, line_index, end_line, preparation, {},
-                                      relevant_ranges)
+                                      0, 0, line_index, end_line, preparation, {}, relevant_ranges)
         : line_index < 0
             ? prepare_glyphs_internal(id, origin_x, origin_y, pixel_scale, mode, *snapshot, -1, -1,
                                       0.0f, 0.0f, -1, -1, preparation, {}, relevant_ranges)
@@ -722,17 +723,15 @@ bool TextEngine::prepare_glyphs_internal(TextLayoutId id, float origin_x, float 
     if (draws_quads) {
         bool marked = true;
         for (int32_t line = lines.start; line < lines.end && marked; ++line)
-            for_each_painted_range(render, line, TextPaintMark,
-                                   [&](std::size_t, const TextPaintRun &, int32_t start, int32_t end) {
-                                       for_each_piece(render, line, start, end,
-                                                      [&](float x, float y, float w, float h) {
-                                                          marked = marked &&
-                                                                   append_solid_quad(
-                                                                       render, x, y, w, h,
-                                                                       GlyphQuadKind::Mark, start,
-                                                                       end);
-                                                      });
-                                   });
+            for_each_painted_range(
+                render, line, TextPaintMark,
+                [&](std::size_t, const TextPaintRun &, int32_t start, int32_t end) {
+                    for_each_piece(
+                        render, line, start, end, [&](float x, float y, float w, float h) {
+                            marked = marked && append_solid_quad(render, x, y, w, h,
+                                                                 GlyphQuadKind::Mark, start, end);
+                        });
+                });
         if (!marked)
             return false;
     }
@@ -742,7 +741,9 @@ bool TextEngine::prepare_glyphs_internal(TextLayoutId id, float origin_x, float 
         return false;
     if (draws_quads) {
         // A line at least a device pixel thick, on whole device pixels.
-        const auto snap = [&](float value) { return std::round(value * pixel_scale) / pixel_scale; };
+        const auto snap = [&](float value) {
+            return std::round(value * pixel_scale) / pixel_scale;
+        };
         const auto thick = [&](float value) {
             return std::max(1.0f, std::round(value * pixel_scale)) / pixel_scale;
         };
@@ -761,18 +762,18 @@ bool TextEngine::prepare_glyphs_internal(TextLayoutId id, float origin_x, float 
                     for_each_piece(render, line, start, end, [&](float x, float, float w, float) {
                         if (run.flags & TextPaintUnderline) {
                             const float size = thick(face.underline_size / faces);
-                            decorated = decorated &&
-                                        append_solid_quad(render, x, snap(baseline + face.underline),
-                                                          w, size, GlyphQuadKind::Decoration,
-                                                          start, end);
+                            decorated =
+                                decorated &&
+                                append_solid_quad(render, x, snap(baseline + face.underline), w,
+                                                  size, GlyphQuadKind::Decoration, start, end);
                         }
                         if (run.flags & TextPaintStrikethrough) {
                             const float size = thick(face.strikeout_size / faces);
-                            decorated =
-                                decorated &&
-                                append_solid_quad(render, x,
-                                                  snap(baseline + face.strikeout / faces - size * 0.5f),
-                                                  w, size, GlyphQuadKind::Decoration, start, end);
+                            decorated = decorated &&
+                                        append_solid_quad(
+                                            render, x,
+                                            snap(baseline + face.strikeout / faces - size * 0.5f),
+                                            w, size, GlyphQuadKind::Decoration, start, end);
                         }
                     });
                 });
