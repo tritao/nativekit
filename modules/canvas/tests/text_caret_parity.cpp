@@ -5,6 +5,7 @@
 // lines over the same ranges, one quad for each visual piece a range makes.
 #include "prepare/text_engine.h"
 
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <memory>
@@ -41,6 +42,14 @@ TextShapingRun styled(int32_t start, int32_t end, float size, uint16_t weight = 
     run.font_size = size;
     run.font_weight = weight;
     run.font_style = style;
+    return run;
+}
+
+// An inline object of `width` by `height` at code point `at`.
+TextShapingRun object(int32_t at, float width, float height) {
+    TextShapingRun run = styled(at, at + 1, 16.0f);
+    run.object_width = width;
+    run.object_height = height;
     return run;
 }
 
@@ -90,6 +99,12 @@ const Case kCases[] = {
      "0:3:1 0:1:1 0:2:1 1:1:1 1:2:1 2:1:1 2:2:1 3:1:1 3:2:1 4:1:1 4:2:1 5:1:1 5:2:1 6:1:1 6:2:1 7:1:1 7:2:1 "
      "8:1:1 8:2:1 8:4:1",
      {styled(0, 4, 16.0f), styled(4, 9, 20.0f, 400, FontStyle::Italic)}},
+    // Inline objects, two side by side and one in the right-to-left word, are one grapheme each.
+    {"ab\ufffc\ufffccd \u05e9\u05dc\ufffc\u05d5\u05dd", TextDirection::Auto,
+     "0:3:1 0:1:1 0:2:1 1:1:1 1:2:1 2:1:1 2:2:1 3:1:1 3:2:1 4:1:1 4:2:1 5:1:1 5:2:1 6:1:1 6:2:1 11:2:2 11:1:2 "
+     "10:2:2 10:1:2 9:2:2 9:1:2 8:2:2 8:1:2 7:2:2 7:1:2 11:4:1",
+     {styled(0, 2, 16.0f), object(2, 20.0f, 24.0f), object(3, 12.0f, 12.0f), styled(4, 9, 16.0f),
+      object(9, 16.0f, 30.0f), styled(10, 12, 16.0f)}},
     // Paint runs split a line across its bidi runs and inside words: the stops are the plain line's, and a range
     // that crosses from one run into the next makes one piece.
     {"abc \u05e9\u05dc\u05d5\u05dd def", TextDirection::Auto,
@@ -180,6 +195,29 @@ std::string two_lines(TextEngine &engine) {
     return counts == "0:M0D1 1:M1D2" ? "" : "quads per line: " + counts;
 }
 
+// Where inline objects sit: each one's width, its top from the baseline and its height, and then the line's height, a
+// tall object raising it. Objects centre on half the cap height of the text after them, else before them.
+std::string object_boxes(TextEngine &engine) {
+    const char *text = "Ab\ufffc cd \ufffc\ufffc";
+    const TextShapingRuns runs = {styled(0, 2, 16.0f), object(2, 20.0f, 12.0f), styled(3, 7, 24.0f),
+                                  object(7, 10.0f, 40.0f), object(8, 14.0f, 14.0f)};
+    TextLayoutOptions options;
+    options.font_size = 16.0f;
+    options.wrap = TextWrapMode::None;
+    TextLayoutResult layout;
+    if (!engine.layout_utf8(text, 4096.0f, options, runs, &layout) || layout.lines.size() != 1 ||
+        !layout.has_baseline)
+        return "no layout";
+    const auto rounded = [](float value) { return std::to_string(static_cast<int>(std::lround(value * 2.0f))); };
+    std::string boxes;
+    for (const int32_t at : {2, 7, 8}) {
+        TextRect box;
+        if (!engine.object_rect(at, box)) return "no object at " + std::to_string(at);
+        boxes += rounded(box.width) + ',' + rounded(box.y - layout.baseline) + ',' + rounded(box.height) + ' ';
+    }
+    return boxes + rounded(layout.lines.front().bounds.height);
+}
+
 void report(const char *result) {
 #ifdef __EMSCRIPTEN__
     EM_ASM({ document.documentElement.dataset.nkcanvasCaretParity = UTF8ToString($0); }, result);
@@ -210,6 +248,11 @@ int main() {
     if (!lines.empty()) {
         ++failures;
         std::fprintf(stderr, "two-line paint: %s\n", lines.c_str());
+    }
+    const std::string boxes = object_boxes(engine);
+    if (boxes != "40,-29,24 20,-57,80 28,-31,28 80") {
+        ++failures;
+        std::fprintf(stderr, "object boxes (half pixels): %s\n", boxes.c_str());
     }
     report(failures == 0 ? "passed" : "failed");
     return failures == 0 ? 0 : 1;

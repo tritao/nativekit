@@ -120,7 +120,8 @@ bool text_runs_from_api(const char *text, const nkcanvas_text_run *runs, uint32_
             return false;
         out_runs.push_back({runs[index].start, runs[index].end, run_options.font_size,
                             run_options.letter_spacing, run_options.font_weight,
-                            run_options.font_style, run_options.family});
+                            run_options.font_style, run_options.family, runs[index].object_width,
+                            runs[index].object_height});
     }
     return true;
 }

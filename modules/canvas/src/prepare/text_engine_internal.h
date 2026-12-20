@@ -144,6 +144,8 @@ struct TextEngine::State {
             mix(&run.font_weight, sizeof(run.font_weight));
             mix(&run.font_style, sizeof(run.font_style));
             mix(&run.family, sizeof(run.family));
+            mix(&run.object_width, sizeof(run.object_width));
+            mix(&run.object_height, sizeof(run.object_height));
         }
         mix(&font_generation, sizeof(font_generation));
         return hash;

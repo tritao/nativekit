@@ -70,6 +70,16 @@ struct TextShapingRun {
     uint16_t font_weight = 400;
     FontStyle font_style = FontStyle::Normal;
     FontFamily family = FontFamily::Default;
+    /**
+     * For an inline object, the box it takes in the line, both positive; zero for text. An object
+     * covers one code point, the object replacement character, and sits centred on the text beside
+     * it; nothing is drawn for it, its owner draws into the box the layout reports for its code
+     * point.
+     */
+    float object_width = 0.0f;
+    float object_height = 0.0f;
+
+    bool is_object() const { return object_width > 0.0f; }
 };
 
 /** A text's shaping runs; none for a text shaped by its options alone. */
@@ -77,9 +87,10 @@ using TextShapingRuns = std::vector<TextShapingRun>;
 
 /**
  * Checks `runs` against a text of `text_count` code points and puts them in their one form: equal
- * neighbours merged, and a single run folded into `options`, leaving no runs, so a text of one
- * style is laid out, cached and edited as one shaped by its options. False for runs that are not
- * nonempty, in order and covering the text, or that hold an invalid size, spacing or weight.
+ * text neighbours merged, and a single text run folded into `options`, leaving no runs, so a text
+ * of one style is laid out, cached and edited as one shaped by its options. False for runs that are
+ * not nonempty, in order and covering the text, that hold an invalid size, spacing or weight, or
+ * for an object run that does not cover exactly one code point or has no finite size.
  */
 bool normalize_shaping_runs(int32_t text_count, TextLayoutOptions &options, TextShapingRuns &runs);
 
@@ -412,6 +423,12 @@ class NKCANVAS_INTERNAL_API TextEngine {
     int32_t move_word(int32_t offset, int32_t direction, bool mac_style) const;
     int32_t move_paragraph(int32_t offset, int32_t direction, bool mac_style) const;
     std::vector<TextRect> selection_rects(TextPosition start, TextPosition end) const;
+    /**
+     * The box of the inline object at code point `offset` in the active layout, where it sits in
+     * its line; false where no object is shown there, as for text or an object a truncated line
+     * cuts.
+     */
+    bool object_rect(int32_t offset, TextRect &out) const;
     uint64_t font_collection_generation() const;
     uint64_t layout_generation() const;
     /** Identifier of the layout that prepare_glyphs() prepares; zero when none is active. */

@@ -320,6 +320,24 @@ int32_t TextEngine::move_paragraph(int32_t offset, int32_t direction, bool mac_s
     return previous_start;
 }
 
+bool TextEngine::object_rect(int32_t offset, TextRect &out) const {
+    const auto *layout = active_layout(*state_);
+    if (!layout)
+        return false;
+    const skb_layout_t *shaped = layout->layout.get();
+    for (int32_t index = 0, count = skb_layout_get_layout_runs_count(shaped); index < count;
+         ++index) {
+        const skb_layout_run_t run = skb_layout_get_layout_run_at(shaped, index);
+        if (run.type != SKB_CONTENT_RUN_OBJECT ||
+            run.cluster_range.end <= run.cluster_range.start ||
+            skb_layout_get_cluster_at(shaped, run.cluster_range.start).text_offset != offset)
+            continue;
+        out = {run.bounds.x, run.bounds.y, run.bounds.width, run.bounds.height};
+        return true;
+    }
+    return false;
+}
+
 std::vector<TextRect> TextEngine::selection_rects(TextPosition start, TextPosition end) const {
     std::vector<TextRect> rectangles;
     const auto *layout = active_layout(*state_);

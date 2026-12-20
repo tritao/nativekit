@@ -931,11 +931,18 @@ NKCANVAS_API nkcanvas_result nkcanvas_text_layout_update(
     const nkcanvas_text_style *text_style, const nkcanvas_paragraph_style *paragraph_style);
 
 /** A half-open code point range of a text shaped with its own font, size, weight, slant and
- * spacing. */
+ * spacing; or an inline object. */
 typedef struct nkcanvas_text_run {
     int32_t start;
     int32_t end;
     nkcanvas_text_style style;
+    /**
+     * For an inline object, the box it takes in the line, both positive; zero for text. An object
+     * covers one code point, the object replacement character U+FFFC, sits centred on the text
+     * beside it, and draws nothing: its owner draws into the box its code point covers.
+     */
+    float object_width;
+    float object_height;
 } nkcanvas_text_run;
 
 /**

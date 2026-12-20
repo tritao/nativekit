@@ -219,7 +219,8 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
     cache_key.append(reinterpret_cast<const char *>(&key_direction), sizeof(key_direction));
     for (const TextShapingRun &run : runs) {
         const int32_t key_range[] = {run.start, run.end};
-        const float key_run_floats[] = {run.font_size, run.letter_spacing};
+        const float key_run_floats[] = {run.font_size, run.letter_spacing, run.object_width,
+                                        run.object_height};
         const uint32_t key_run_face[] = {static_cast<uint32_t>(run.family), run.font_weight,
                                          static_cast<uint32_t>(run.font_style)};
         cache_key.append(reinterpret_cast<const char *>(key_range), sizeof(key_range));
@@ -405,13 +406,19 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
                 return false;
             per_run.push_back(run_attributes(run.font_size, run.family, run.font_weight,
                                              run.font_style, run.letter_spacing));
+            const skb_attribute_set_t run_attributes_set{
+                per_run.back().data(), static_cast<int32_t>(per_run.back().size())};
+            // An object stands for its one code point: Skribidi puts the replacement character in
+            // its place.
+            if (run.is_object()) {
+                content.push_back(skb_content_run_make_object(
+                    0, run.object_width, run.object_height, run_attributes_set, 0));
+                continue;
+            }
             const std::size_t start = offsets[static_cast<std::size_t>(run.start)];
             const std::size_t end = offsets[static_cast<std::size_t>(run.end)];
             content.push_back(skb_content_run_make_utf8(
-                text + start, static_cast<int32_t>(end - start),
-                skb_attribute_set_t{per_run.back().data(),
-                                    static_cast<int32_t>(per_run.back().size())},
-                0));
+                text + start, static_cast<int32_t>(end - start), run_attributes_set, 0));
         }
         native = skb_layout_create_from_runs(state_->temporary, &params, content.data(),
                                              static_cast<int32_t>(content.size()));

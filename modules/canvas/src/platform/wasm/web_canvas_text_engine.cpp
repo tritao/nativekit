@@ -372,6 +372,9 @@ struct FaceTraits {
     uint16_t weight = 400;
     bool italic = false;
     DecorationMetrics decoration;
+    // The height of its capitals in ems, which inline objects centre on half of; HarfBuzz's
+    // fallback without one.
+    float cap_height = 0.7f;
 };
 
 FaceTraits font_traits(const std::vector<uint8_t> &font) {
@@ -395,6 +398,9 @@ FaceTraits font_traits(const std::vector<uint8_t> &font) {
         if (upem > 0.0f) {
             traits.decoration.strikeout_size = signed16(d + os2 + 26) / upem;
             traits.decoration.strikeout_offset = -signed16(d + os2 + 28) / upem;
+            // sCapHeight, from version 2 of the table on.
+            if (read16(d + os2) >= 2 && fits(os2, 90) && signed16(d + os2 + 88) > 0.0f)
+                traits.cap_height = signed16(d + os2 + 88) / upem;
         }
     } else if (const std::size_t head = font_table(font, 0x68656164u); head && fits(head, 46)) {
         traits.italic = (read16(d + head + 44) & 0x2u) != 0; // macStyle italic
@@ -526,12 +532,25 @@ struct FontCollection::State {
             uint16_t weight = 400;
             bool italic = false;
             DecorationMetrics decoration;
+            float cap_height = 0.7f;
         };
         std::vector<Style> styles;
 
-        // The lines of the style the browser draws a weight and slant with: the slant first, then
-        // the nearest weight, as CSS matches them.
+        // The lines of the style the browser draws a weight and slant with.
         DecorationMetrics decoration(uint16_t weight, bool italic) const {
+            const Style *best = style_for(weight, italic);
+            return best ? best->decoration : DecorationMetrics{};
+        }
+
+        // The cap height, in ems, of the style the browser draws a weight and slant with.
+        float cap_height(uint16_t weight, bool italic) const {
+            const Style *best = style_for(weight, italic);
+            return best ? best->cap_height : FaceTraits{}.cap_height;
+        }
+
+        // The style the browser draws a weight and slant with: the slant first, then the nearest
+        // weight, as CSS matches them.
+        const Style *style_for(uint16_t weight, bool italic) const {
             const Style *best = nullptr;
             const auto distance = [weight](const Style &style) {
                 const int diff = static_cast<int>(style.weight) - static_cast<int>(weight);
@@ -544,7 +563,7 @@ struct FontCollection::State {
                     ((style.italic == italic) == (best->italic == italic) &&
                      distance(style) < distance(*best)))
                     best = &style;
-            return best ? best->decoration : DecorationMetrics{};
+            return best;
         }
 
         void add_coverage(const std::vector<std::pair<uint32_t, uint32_t>> &ranges) {
@@ -703,7 +722,7 @@ bool FontCollection::add_font_from_shared_data(const char *name,
                                   data->data(), static_cast<int>(data->size()), traits.weight,
                                   traits.italic ? 1 : 0);
     group->add_coverage(coverage);
-    group->styles.push_back({traits.weight, traits.italic, traits.decoration});
+    group->styles.push_back({traits.weight, traits.italic, traits.decoration, traits.cap_height});
     ++state_->generation;
     ++state_->load_count;
     return true;
@@ -832,6 +851,11 @@ struct StyleSpan {
     int32_t end = 0;
     TextLayoutOptions options{};
     std::string font;
+    // For an inline object, its box; zero for text.
+    float object_width = 0.0f;
+    float object_height = 0.0f;
+
+    bool is_object() const { return object_width > 0.0f; }
 };
 
 // The text of one bidi level and one style on a line, in visual order; x is from the line's left
@@ -1178,7 +1202,8 @@ struct TextEngine::State {
             style.font_weight = run.font_weight;
             style.font_style = run.font_style;
             style.family = run.family;
-            spans.push_back({run.start, run.end, style, collection.css_font(style)});
+            spans.push_back({run.start, run.end, style, collection.css_font(style),
+                             run.object_width, run.object_height});
         }
         return spans;
     }
@@ -1209,6 +1234,11 @@ struct TextEngine::State {
                       int32_t end) {
         float width = 0.0f;
         for_each_span(spans, start, end, [&](std::size_t span, int32_t from, int32_t to) {
+            // An object is its box, whatever character stands for it.
+            if (spans[span].is_object()) {
+                width += spans[span].object_width;
+                return;
+            }
             const std::size_t b0 = text.byte_at(from);
             width += measure(spans[span].font, spans[span].options.letter_spacing,
                              text.utf8.data() + b0, text.byte_at(to) - b0)
@@ -1283,6 +1313,11 @@ struct TextEngine::State {
         std::vector<int32_t> run_starts;
         std::vector<float> lefts, rights;
         for (const auto &run : line.runs) {
+            // An object is one grapheme across its box.
+            if (layout.spans[run.span].is_object()) {
+                edges.push_back({run.cp_start, run.cp_end, run.x, run.x + run.width, run.rtl});
+                continue;
+            }
             run_starts.clear();
             run_starts.push_back(0);
             for (auto it = std::upper_bound(starts.begin(), starts.end(), run.cp_start);
@@ -1400,6 +1435,13 @@ struct TextEngine::State {
         LineMetrics metrics{};
         bool any = false;
         for_each_span(spans, start, end, [&](std::size_t span, int32_t from, int32_t to) {
+            if (spans[span].is_object()) {
+                const auto m = object_metrics(spans, span, start, end);
+                metrics.ascent = std::max(metrics.ascent, m.ascent);
+                metrics.descent = std::max(metrics.descent, m.descent);
+                any = true;
+                return;
+            }
             const auto m = line_metrics(spans[span].options, text.codepoints.data() + from,
                                         static_cast<std::size_t>(to - from));
             metrics.ascent = std::max(metrics.ascent, m.ascent);
@@ -1407,6 +1449,34 @@ struct TextEngine::State {
             any = true;
         });
         return any ? metrics : line_metrics(spans[span_at(spans, start)].options, nullptr, 0);
+    }
+
+    // How far the object of span `span` reaches above and below the baseline of a line of
+    // [start, end): centred on half the cap height of the text after it on the line, else of the
+    // text before it, else on the baseline, as Skribidi aligns objects by default.
+    LineMetrics object_metrics(const std::vector<StyleSpan> &spans, std::size_t span, int32_t start,
+                               int32_t end) const {
+        const StyleSpan &object = spans[span];
+        const StyleSpan *reference = nullptr;
+        for (std::size_t i = span + 1; !reference && i < spans.size() && spans[i].start < end; ++i)
+            if (!spans[i].is_object())
+                reference = &spans[i];
+        for (std::size_t i = span; !reference && i-- > 0 && spans[i].end > start;)
+            if (!spans[i].is_object())
+                reference = &spans[i];
+        float centre = 0.0f;
+        if (reference) {
+            const auto &collection = *font_collection->state_;
+            const auto order = collection.fallback(reference->options.family);
+            const float cap =
+                order.empty()
+                    ? FaceTraits{}.cap_height
+                    : order[0]->cap_height(reference->options.font_weight,
+                                           reference->options.font_style == FontStyle::Italic);
+            centre = cap * reference->options.font_size * 0.5f;
+        }
+        const float half = object.object_height * 0.5f;
+        return {centre + half, half - centre};
     }
 
     // Appends [start, end) of a line, of one bidi level, as a run for each span it crosses, in
@@ -1770,7 +1840,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
         key.append(reinterpret_cast<const char *>(&packed), sizeof(packed));
         for (const TextShapingRun &run : runs) {
             const int32_t range[] = {run.start, run.end};
-            const float sizes[] = {run.font_size, run.letter_spacing};
+            const float sizes[] = {run.font_size, run.letter_spacing, run.object_width,
+                                   run.object_height};
             const uint32_t face = static_cast<uint32_t>(run.family) |
                                   (static_cast<uint32_t>(run.font_style) << 8) |
                                   (static_cast<uint32_t>(run.font_weight) << 16);
@@ -2133,6 +2204,9 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
     auto emit_run = [&](const LineRecord &line, const VisualRun &run, float line_x,
                         float baseline_y) {
         const StyleSpan &style = layout->spans[run.span];
+        // An object draws nothing: its owner draws into its box.
+        if (style.is_object())
+            return;
         const std::size_t b0 = t.byte_at(run.cp_start);
         const std::size_t b1 = t.byte_at(run.cp_end);
         const auto *raster =
@@ -2636,6 +2710,24 @@ int32_t TextEngine::move_paragraph(int32_t offset, int32_t direction, bool) cons
             --p;
     }
     return p;
+}
+
+bool TextEngine::object_rect(int32_t offset, TextRect &out) const {
+    const auto *layout = state_ ? state_->active_layout() : nullptr;
+    if (!layout)
+        return false;
+    for (const auto &line : layout->lines)
+        for (const auto &run : line.runs) {
+            const StyleSpan &span = layout->spans[run.span];
+            if (!span.is_object() || run.cp_start != offset)
+                continue;
+            const auto metrics =
+                state_->object_metrics(layout->spans, run.span, line.cp_start, line.cp_end);
+            out = {line.x + run.x, line.y + line.baseline - metrics.ascent, span.object_width,
+                   span.object_height};
+            return true;
+        }
+    return false;
 }
 
 std::vector<TextRect> TextEngine::selection_rects(TextPosition start, TextPosition end) const {

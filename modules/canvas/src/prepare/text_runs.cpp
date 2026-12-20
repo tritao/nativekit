@@ -26,11 +26,16 @@ bool normalize_shaping_runs(int32_t text_count, TextLayoutOptions &options, Text
         if (run.start != next || run.end <= run.start || run.end > text_count ||
             !std::isfinite(run.font_size) || run.font_size <= 0.0f ||
             !std::isfinite(run.letter_spacing) || run.font_weight < 100 || run.font_weight > 900 ||
-            static_cast<uint8_t>(run.font_style) > static_cast<uint8_t>(FontStyle::Italic))
+            static_cast<uint8_t>(run.font_style) > static_cast<uint8_t>(FontStyle::Italic) ||
+            !std::isfinite(run.object_width) || !std::isfinite(run.object_height) ||
+            run.object_width < 0.0f || run.object_height < 0.0f ||
+            (run.object_width > 0.0f) != (run.object_height > 0.0f) ||
+            (run.is_object() && run.end != run.start + 1))
             return false;
         next = run.end;
         TextShapingRun style = run;
-        if (!merged.empty()) {
+        // Each object is its own run: two side by side are two boxes.
+        if (!merged.empty() && !run.is_object()) {
             TextShapingRun &last = merged.back();
             style.start = last.start;
             style.end = last.end;
@@ -43,7 +48,7 @@ bool normalize_shaping_runs(int32_t text_count, TextLayoutOptions &options, Text
     }
     if (next != text_count)
         return false;
-    if (merged.size() == 1) {
+    if (merged.size() == 1 && !merged.front().is_object()) {
         const TextShapingRun &only = merged.front();
         options.font_size = only.font_size;
         options.letter_spacing = only.letter_spacing;
