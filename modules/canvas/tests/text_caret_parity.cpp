@@ -145,6 +145,41 @@ std::string sweep(TextEngine &engine, const Case &test) {
     return stops;
 }
 
+// Marks and lines on a paragraph of two lines of different sizes, each line published by itself as the UI publishes
+// rows: each line's quads must lie within it, so a line below the first is decorated where it is drawn.
+std::string two_lines(TextEngine &engine) {
+    const char *text = "plain first\nbig second line";
+    const TextShapingRuns runs = {styled(0, 12, 16.0f), styled(12, 15, 24.0f), styled(15, 27, 16.0f)};
+    const TextPaintRuns paint = {painted(6, 11, TextPaintUnderline),
+                                 painted(16, 22, TextPaintUnderline | TextPaintMark),
+                                 painted(23, 27, TextPaintStrikethrough)};
+    TextLayoutOptions options;
+    options.font_size = 16.0f;
+    options.wrap = TextWrapMode::None;
+    TextLayoutResult layout;
+    if (!engine.layout_utf8(text, 4096.0f, options, runs, &layout) || layout.lines.size() != 2) return "no layout";
+    std::string counts;
+    for (uint32_t index = 0; index < layout.lines.size(); ++index) {
+        const TextRect line = layout.lines[index].bounds;
+        const auto glyphs =
+            engine.published_glyphs_for_line(layout.id, index, 0.0f, line.y, 1.0f, GlyphMode::Alpha, {}, paint);
+        if (!glyphs) return "no glyphs";
+        int marks = 0, decorations = 0;
+        for (const auto &source : glyphs->source_ranges) {
+            if (source.kind == GlyphQuadKind::Glyph) continue;
+            ++(source.kind == GlyphQuadKind::Mark ? marks : decorations);
+            for (uint32_t i = source.first_vertex; i < source.first_vertex + source.vertex_count; ++i) {
+                const float y = glyphs->vertices[i].y;
+                if (y < line.y - 0.01f || y > line.y + line.height + 0.01f)
+                    return "a quad of line " + std::to_string(index) + " lies outside it";
+            }
+        }
+        counts += (counts.empty() ? "" : " ") + std::to_string(index) + ":M" + std::to_string(marks) + "D" +
+                  std::to_string(decorations);
+    }
+    return counts == "0:M0D1 1:M1D2" ? "" : "quads per line: " + counts;
+}
+
 void report(const char *result) {
 #ifdef __EMSCRIPTEN__
     EM_ASM({ document.documentElement.dataset.nkcanvasCaretParity = UTF8ToString($0); }, result);
@@ -170,6 +205,11 @@ int main() {
         ++failures;
         std::fprintf(stderr, "caret stops differ for \"%s\"\n  expected: %s\n  actual:   %s\n", test.text,
                      test.expected, actual.c_str());
+    }
+    const std::string lines = two_lines(engine);
+    if (!lines.empty()) {
+        ++failures;
+        std::fprintf(stderr, "two-line paint: %s\n", lines.c_str());
     }
     report(failures == 0 ? "passed" : "failed");
     return failures == 0 ? 0 : 1;

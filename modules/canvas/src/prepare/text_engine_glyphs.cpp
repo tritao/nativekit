@@ -757,8 +757,8 @@ bool TextEngine::prepare_glyphs_internal(TextLayoutId id, float origin_x, float 
                         return;
                     const auto &face = noted->second;
                     const float faces = static_cast<float>(face.faces);
-                    // Glyph offsets are in the line's coordinates when one line is prepared.
-                    const float baseline = face.baseline - (render.origin_y - origin_y);
+                    // Glyph offsets are in the layout's coordinates, as the pieces' bounds are.
+                    const float baseline = face.baseline;
                     for_each_piece(render, line, start, end, [&](float x, float, float w, float) {
                         if (run.flags & TextPaintUnderline) {
                             const float size = thick(face.underline_size / faces);
