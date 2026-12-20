@@ -6324,6 +6324,16 @@ nk_result NK_CALL nk_system_get_appearance(nk_system_appearance *appearance) {
     high_contrast.cbSize = sizeof(high_contrast);
     if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(high_contrast), &high_contrast, 0))
         appearance->high_contrast = (high_contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    // Settings > Accessibility > Text size, in percent; absent until the user changes it from 100.
+    DWORD text_percent = 100;
+    DWORD text_percent_size = sizeof(text_percent);
+    const LSTATUS text_registry =
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Accessibility", L"TextScaleFactor",
+                     RRF_RT_REG_DWORD, nullptr, &text_percent, &text_percent_size);
+    appearance->text_scale =
+        text_registry == ERROR_SUCCESS && text_percent >= 100 && text_percent <= 225
+            ? static_cast<float>(text_percent) / 100.0f
+            : 1.0f;
     return NK_OK;
 }
 

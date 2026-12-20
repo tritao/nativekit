@@ -177,8 +177,11 @@ typedef struct nk_system_appearance {
     nk_color_scheme color_scheme;
     /** Non-zero when the platform's high-contrast mode is enabled. */
     uint32_t high_contrast;
-    /** Reserved; set to zero. */
-    uint32_t reserved;
+    /**
+     * The user's text size as a multiple of the platform's default (1 at the default, 1.5 for
+     * half as large again), or 0 when the platform reports none.
+     */
+    float text_scale;
     /** Reserved for future appearance information; set all elements to zero. */
     uint64_t reserved2[2];
 } nk_system_appearance;

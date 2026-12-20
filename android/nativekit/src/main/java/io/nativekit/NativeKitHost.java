@@ -185,7 +185,10 @@ public final class NativeKitHost implements AutoCloseable {
         return nativeSystemLocale();
     }
 
-    /** Low byte is the NativeKit color scheme; bit 8 indicates high contrast. */
+    /**
+     * Low byte is the NativeKit color scheme; bit 8 indicates high contrast; the high 16 bits
+     * are the user's font scale in percent.
+     */
     public int systemAppearance() {
         if (handle == 0)
             throw new IllegalStateException("host is closed");

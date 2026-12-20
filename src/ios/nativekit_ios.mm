@@ -3345,6 +3345,9 @@ nk_result NK_CALL nk_system_get_appearance(nk_system_appearance *appearance) {
             ? NK_COLOR_SCHEME_DARK
             : NK_COLOR_SCHEME_LIGHT;
     appearance->high_contrast = UIAccessibilityDarkerSystemColorsEnabled() ? 1u : 0u;
+    // Dynamic Type: how the body text style scales from its default size of 17 points.
+    appearance->text_scale =
+        static_cast<float>([[UIFontMetrics defaultMetrics] scaledValueForValue:17.0] / 17.0);
     return NK_OK;
 }
 

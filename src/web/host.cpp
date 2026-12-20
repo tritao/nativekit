@@ -2281,6 +2281,20 @@ EM_JS(int, nk_web_get_appearance_flags, (int supported, int dark, int high_contr
     return result;
 });
 
+// The browser's default font size over CSS's 16 pixels: the user's text size. It is what
+// `font-size: medium` computes to, which no page style changes, unlike the root element's size a
+// page may set for its own text.
+EM_JS(double, nk_web_get_text_scale, (), {
+    if (typeof document === "undefined" || !document.body || typeof getComputedStyle !== "function")
+        return 0;
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:absolute;visibility:hidden;font-size:medium";
+    document.body.appendChild(probe);
+    const size = parseFloat(getComputedStyle(probe).fontSize);
+    probe.remove();
+    return isFinite(size) && size > 0 ? size / 16 : 0;
+});
+
 EM_JS(int, nk_web_keep_awake_supported, (), {
     return typeof navigator !== "undefined" && !!navigator.wakeLock &&
                    typeof navigator.wakeLock.request === "function"
@@ -3364,6 +3378,7 @@ bool get_appearance(nk_system_appearance *out_appearance) noexcept {
     out_appearance->color_scheme =
         (flags & k_appearance_dark) ? NK_COLOR_SCHEME_DARK : NK_COLOR_SCHEME_LIGHT;
     out_appearance->high_contrast = (flags & k_appearance_high_contrast) ? 1u : 0u;
+    out_appearance->text_scale = static_cast<float>(nk_web_get_text_scale());
     return true;
 }
 

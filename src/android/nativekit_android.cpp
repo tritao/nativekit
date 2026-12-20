@@ -1775,6 +1775,7 @@ nk_result NK_CALL nk_system_get_appearance(nk_system_appearance *appearance) {
         return NK_ERROR_UNKNOWN;
     appearance->color_scheme = static_cast<uint32_t>(value & 0xff);
     appearance->high_contrast = (value & 0x100) != 0;
+    appearance->text_scale = static_cast<float>((value >> 16) & 0xffff) / 100.0f;
     return NK_OK;
 }
 
@@ -4544,7 +4545,9 @@ JNIEXPORT jint JNICALL Java_io_nativekit_NativeKitHost_nativeSystemAppearance(JN
     appearance.struct_size = sizeof(appearance);
     if (nk_system_get_appearance(&appearance) != NK_OK)
         return -1;
-    return static_cast<jint>(appearance.color_scheme | (appearance.high_contrast ? 0x100 : 0));
+    const auto text_percent = static_cast<jint>(appearance.text_scale * 100.0f + 0.5f) & 0xffff;
+    return static_cast<jint>(appearance.color_scheme | (appearance.high_contrast ? 0x100 : 0)) |
+           (text_percent << 16);
 }
 
 JNIEXPORT void JNICALL Java_io_nativekit_NativeKitHost_nativeDestroy(JNIEnv *, jclass,

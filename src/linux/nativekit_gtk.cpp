@@ -6767,6 +6767,26 @@ nk_result NK_CALL nk_system_locale(char *buffer, uint32_t *inout_size) {
     return copy_utf8(languages[0], buffer, inout_size);
 }
 
+// The desktop's text scaling factor (GNOME's, which GTK applies to font sizes), or 0 where no
+// desktop sets one.
+static float desktop_text_scale() {
+    GSettingsSchemaSource *source = g_settings_schema_source_get_default();
+    if (!source)
+        return 0.0f;
+    GSettingsSchema *schema =
+        g_settings_schema_source_lookup(source, "org.gnome.desktop.interface", TRUE);
+    if (!schema)
+        return 0.0f;
+    const bool known = g_settings_schema_has_key(schema, "text-scaling-factor");
+    g_settings_schema_unref(schema);
+    if (!known)
+        return 0.0f;
+    GSettings *settings = g_settings_new("org.gnome.desktop.interface");
+    const double factor = g_settings_get_double(settings, "text-scaling-factor");
+    g_object_unref(settings);
+    return factor > 0.0 && std::isfinite(factor) ? static_cast<float>(factor) : 0.0f;
+}
+
 nk_result NK_CALL nk_system_get_appearance(nk_system_appearance *appearance) {
     if (const auto result = enter_ui(); result != NK_OK)
         return result;
@@ -6789,6 +6809,7 @@ nk_result NK_CALL nk_system_get_appearance(nk_system_appearance *appearance) {
         std::strstr(normalized, "highcontrast") || std::strstr(normalized, "high-contrast");
     g_free(normalized);
     g_free(theme);
+    appearance->text_scale = desktop_text_scale();
     return NK_OK;
 }
 

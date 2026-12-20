@@ -431,6 +431,9 @@ int main(void) {
     assert(nk_system_get_appearance(&appearance) == NK_OK);
     assert(appearance.color_scheme == NK_COLOR_SCHEME_LIGHT ||
            appearance.color_scheme == NK_COLOR_SCHEME_DARK);
+    /* No text size where no desktop sets one, else the desktop's factor. */
+    assert(appearance.text_scale == 0.0f ||
+           (appearance.text_scale >= 0.5f && appearance.text_scale <= 4.0f));
     assert(nk_window_set_drop_enabled(window, 1) == NK_OK);
     assert(nk_window_set_drop_enabled(window, 1) == NK_OK);
     assert(nk_window_set_drop_enabled(window, 0) == NK_OK);

@@ -2327,7 +2327,8 @@ final class NativeKitBridge {
                                                                : 0;
         boolean highContrast = Settings.Secure.getInt(parent.getContext().getContentResolver(),
                                                       "high_text_contrast_enabled", 0) != 0;
-        return scheme | (highContrast ? 0x100 : 0);
+        int textPercent = Math.round(parent.getResources().getConfiguration().fontScale * 100f);
+        return scheme | (highContrast ? 0x100 : 0) | ((textPercent & 0xffff) << 16);
     }
 
     static void observeHost(ViewGroup parent, long handle) {

@@ -492,6 +492,8 @@ int main(void) {
     NK_TEST_ASSERT(nk_system_get_appearance(&appearance) == NK_OK);
     NK_TEST_ASSERT(appearance.color_scheme == NK_COLOR_SCHEME_LIGHT ||
                    appearance.color_scheme == NK_COLOR_SCHEME_DARK);
+    /* A browser always has a default font size, 16 pixels or what its user chose. */
+    NK_TEST_ASSERT(appearance.text_scale >= 0.5f && appearance.text_scale <= 4.0f);
 
     uint32_t joystick_count = 0;
     const nk_result joystick_result = nk_joystick_list(NULL, &joystick_count);
