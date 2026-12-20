@@ -2275,32 +2275,41 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
     const int scale = gtk_widget_get_scale_factor(GTK_WIDGET(area));
     const int target_width = gtk_widget_get_allocated_width(GTK_WIDGET(area)) * scale;
     const int target_height = gtk_widget_get_allocated_height(GTK_WIDGET(area)) * scale;
-    /* With a render thread the area shows the last frame it completed; a new one comes with a later
-     * signal. */
+    const bool scheduled = std::exchange(resource->frame_render_scheduled, false);
+    const bool size_mismatch =
+        resource->offscreen &&
+        !resource->offscreen->shown_matches_size(target_width, target_height);
+    if (resource->frame_callback &&
+        (scheduled || resource->frame_requests.continuous() || size_mismatch)) {
+        /* The render thread still has the previous frame: keep the request for the tick after it
+         * completes. */
+        if (nk::core::surface_has_open_frame(resource->handle)) {
+            if (scheduled)
+                resource->frame_requests.request();
+        } else {
+            const uint64_t before_seq =
+                resource->offscreen ? resource->offscreen->submit_sequence() : 0;
+            nk::core::run_surface_frame([&] {
+                const auto callback = resource->frame_callback;
+                void *user_data = resource->frame_user_data;
+                if (!callback || !nk::core::is_runtime_generation(resource->generation))
+                    return;
+                callback(resource->handle, target_width, target_height, user_data);
+                // Return to the host after rendering so animation requests and managed
+                // input can be processed before waiting for another frame-clock tick.
+                nk::core::wake_events();
+            });
+            /* Wait briefly for the render thread to finish submitting this frame's GL commands so
+             * interactive clicks and live resizes present in the same GTK frame instead of trailing
+             * by an extra vblank. The wait is CPU-side only (until glFenceSync+glFlush). */
+            if (resource->offscreen && nk::core::surface_has_open_frame(resource->handle))
+                resource->offscreen->wait_and_show_submitted(before_seq,
+                                                             std::chrono::milliseconds(12));
+        }
+    }
+    /* With a render thread the area copies the latest submitted image into its framebuffer. */
     if (resource->offscreen)
         resource->offscreen->copy_shown_into_current_framebuffer(target_width, target_height);
-    if (!resource->frame_callback)
-        return TRUE;
-    const bool scheduled = std::exchange(resource->frame_render_scheduled, false);
-    if (!scheduled && !resource->frame_requests.continuous())
-        return TRUE;
-    /* The render thread still has the previous frame: keep the request for the tick after it
-     * completes. */
-    if (nk::core::surface_has_open_frame(resource->handle)) {
-        if (scheduled)
-            resource->frame_requests.request();
-        return TRUE;
-    }
-    nk::core::run_surface_frame([&] {
-        const auto callback = resource->frame_callback;
-        void *user_data = resource->frame_user_data;
-        if (!callback || !nk::core::is_runtime_generation(resource->generation))
-            return;
-        callback(resource->handle, target_width, target_height, user_data);
-        // Return to the host after rendering so animation requests and managed
-        // input can be processed before waiting for another frame-clock tick.
-        nk::core::wake_events();
-    });
     return TRUE;
 }
 

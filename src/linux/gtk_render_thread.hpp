@@ -14,6 +14,8 @@
 
 #include "nativekit_graphics.h"
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -91,6 +93,19 @@ class OffscreenFrames {
      */
     bool show(nk_surface_frame frame) noexcept;
 
+    /** Monotonic counter incremented each time the render thread submits a frame. */
+    uint64_t submit_sequence() noexcept;
+
+    /** Whether the currently shown image exists and matches `width` × `height`. Platform thread. */
+    bool shown_matches_size(int32_t width, int32_t height) noexcept;
+
+    /**
+     * Waits up to `timeout` for a render-thread submit newer than `after_seq`, and promotes that
+     * submitted image to `shown_` so the caller can blit it in the same GTK render pass. Returns
+     * true when a newer frame was promoted. Platform thread.
+     */
+    bool wait_and_show_submitted(uint64_t after_seq, std::chrono::milliseconds timeout) noexcept;
+
     /**
      * Copies the image shown into the area's framebuffer (`target_width` × `target_height` pixels),
      * bound and current in the area's render signal, and fences the copy. When the area grew since
@@ -127,9 +142,13 @@ class OffscreenFrames {
 
     std::shared_ptr<RenderContext> context_;
     std::mutex mutex_;
+    std::condition_variable submitted_cv_;
     Image images_[2];
     /* The image the area shows, or -1 before the first frame. */
     int shown_ = -1;
+    /* The image most recently submitted by the render thread, or -1. */
+    int last_submitted_ = -1;
+    uint64_t submit_seq_ = 0;
     /* The read framebuffer of the area's context the copy reads images through. */
     unsigned copy_framebuffer_ = 0;
 };

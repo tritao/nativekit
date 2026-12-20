@@ -551,14 +551,46 @@ nk_result OffscreenFrames::submit(const nk_surface_frame_target &target) noexcep
     void *drawn = gl.fence_sync(gl_sync_gpu_commands_complete, 0);
     /* The fence must reach the GPU before another context can wait for it. */
     gl.flush();
-    std::lock_guard lock(mutex_);
-    image->drawn = drawn;
-    image->frame = target.frame;
+    {
+        std::lock_guard lock(mutex_);
+        image->drawn = drawn;
+        image->frame = target.frame;
+        last_submitted_ = (image == &images_[0]) ? 0 : 1;
+        ++submit_seq_;
+    }
+    submitted_cv_.notify_all();
     return NK_OK;
+}
+
+uint64_t OffscreenFrames::submit_sequence() noexcept {
+    std::lock_guard lock(mutex_);
+    return submit_seq_;
+}
+
+bool OffscreenFrames::shown_matches_size(int32_t width, int32_t height) noexcept {
+    std::lock_guard lock(mutex_);
+    if (shown_ < 0 || width <= 0 || height <= 0)
+        return false;
+    const Image &image = images_[shown_];
+    return image.drawn != nullptr && image.width == width && image.height == height;
+}
+
+bool OffscreenFrames::wait_and_show_submitted(uint64_t after_seq,
+                                              std::chrono::milliseconds timeout) noexcept {
+    std::unique_lock lock(mutex_);
+    if (!submitted_cv_.wait_for(lock, timeout, [&] { return submit_seq_ != after_seq; }))
+        return false;
+    if (last_submitted_ >= 0 && images_[last_submitted_].drawn) {
+        shown_ = last_submitted_;
+        return true;
+    }
+    return false;
 }
 
 bool OffscreenFrames::show(nk_surface_frame frame) noexcept {
     std::lock_guard lock(mutex_);
+    if (shown_ >= 0 && images_[shown_].frame == frame)
+        return false;
     for (int i = 0; i < 2; ++i)
         if (images_[i].frame == frame && images_[i].drawn) {
             shown_ = i;
@@ -643,6 +675,7 @@ void OffscreenFrames::release_render_objects() noexcept {
         image = Image{};
     }
     shown_ = -1;
+    last_submitted_ = -1;
 }
 
 void OffscreenFrames::release_area_objects() noexcept {
