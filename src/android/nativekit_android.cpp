@@ -4044,7 +4044,8 @@ JNIEXPORT void JNICALL Java_io_nativekit_NativeKitBridge_nativeOnPointerScroll(J
         return;
     constexpr double logical_pixels_per_scroll_unit = 40.0;
     const nk_pointer_scroll_event payload{x * logical_pixels_per_scroll_unit,
-                                          y * logical_pixels_per_scroll_unit};
+                                          y * logical_pixels_per_scroll_unit,
+                                          NK_SCROLL_SOURCE_UNKNOWN, 0};
     nk::core::QueuedEvent event;
     event.kind = NK_EVENT_POINTER_SCROLL;
     event.source = resource->handle;

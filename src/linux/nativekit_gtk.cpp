@@ -2165,8 +2165,19 @@ gboolean on_pointer_scroll(GtkWidget *, GdkEventScroll *scroll, gpointer data) {
         }
         double x = 0.0;
         double y = 0.0;
-        if (scroll->direction == GDK_SCROLL_SMOOTH)
-            gdk_event_get_scroll_deltas(reinterpret_cast<GdkEvent *>(scroll), &x, &y);
+        nk_scroll_source source = NK_SCROLL_SOURCE_WHEEL;
+        if (scroll->direction == GDK_SCROLL_SMOOTH) {
+            auto *generic = reinterpret_cast<GdkEvent *>(scroll);
+            gdk_event_get_scroll_deltas(generic, &x, &y);
+            // X11 and Wayland deliver mouse wheels as smooth deltas too; only the device tells them apart.
+            GdkDevice *device = gdk_event_get_source_device(generic);
+            const auto kind = device ? gdk_device_get_source(device) : GDK_SOURCE_MOUSE;
+            if (kind == GDK_SOURCE_TOUCHPAD || kind == GDK_SOURCE_TOUCHSCREEN ||
+                kind == GDK_SOURCE_TRACKPOINT)
+                source = NK_SCROLL_SOURCE_CONTINUOUS;
+            else if (!device)
+                source = NK_SCROLL_SOURCE_UNKNOWN;
+        }
         else if (scroll->direction == GDK_SCROLL_UP)
             y = -1.0;
         else if (scroll->direction == GDK_SCROLL_DOWN)
@@ -2177,7 +2188,7 @@ gboolean on_pointer_scroll(GtkWidget *, GdkEventScroll *scroll, gpointer data) {
             x = 1.0;
         x *= logical_pixels_per_scroll_unit;
         y *= logical_pixels_per_scroll_unit;
-        const nk_pointer_scroll_event payload{x, y};
+        const nk_pointer_scroll_event payload{x, y, source, 0};
         nk::core::QueuedEvent event;
         event.kind = NK_EVENT_POINTER_SCROLL;
         event.source = resource->handle;

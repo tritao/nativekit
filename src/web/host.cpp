@@ -2527,12 +2527,15 @@ extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_host_wheel(uint32_t route, double x,
     pointer.y = y;
     pointer.wheel_x = dx;
     pointer.wheel_y = dy;
+    // Browsers report touchpads and most wheels alike in pixels; only line and page steps are surely a wheel.
     if (delta_mode == 1) {
         pointer.wheel_x *= 16.0;
         pointer.wheel_y *= 16.0;
+        pointer.wheel_source = NK_SCROLL_SOURCE_WHEEL;
     } else if (delta_mode == 2) {
         pointer.wheel_x *= 100.0;
         pointer.wheel_y *= 100.0;
+        pointer.wheel_source = NK_SCROLL_SOURCE_WHEEL;
     }
     state->callbacks.pointer(pointer, state->user_data);
 }

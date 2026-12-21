@@ -50,6 +50,7 @@ struct PointerEvent {
     double y = 0.0;
     double wheel_x = 0.0;
     double wheel_y = 0.0;
+    nk_scroll_source wheel_source = NK_SCROLL_SOURCE_UNKNOWN;
 };
 
 enum class TouchEventType : uint8_t { begin, move, end, cancel };

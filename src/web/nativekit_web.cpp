@@ -1300,7 +1300,8 @@ void on_pointer(const nk::web::PointerEvent &event, void *user_data) {
                 move_event.data = bytes_of(move_payload);
                 nk::core::push_event(std::move(move_event));
             }
-            const nk_pointer_scroll_event payload{event.wheel_x, event.wheel_y};
+            const nk_pointer_scroll_event payload{event.wheel_x, event.wheel_y,
+                                                  event.wheel_source, 0};
             nk::core::QueuedEvent queued;
             queued.kind = NK_EVENT_POINTER_SCROLL;
             queued.source = window->handle;

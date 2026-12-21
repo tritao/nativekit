@@ -931,6 +931,21 @@ void update_text_input_anchor(WinWindowResource &resource) {
     ImmReleaseContext(resource.window, context);
 }
 
+// Precision touchpads and touch screens send WM_MOUSEWHEEL like a wheel; the message source says which.
+nk_scroll_source current_scroll_source() {
+    INPUT_MESSAGE_SOURCE source{};
+    if (!GetCurrentInputMessageSource(&source))
+        return NK_SCROLL_SOURCE_UNKNOWN;
+    // IMDT_TOUCHPAD is declared only for WINVER 0x0603 and later; this file targets 0x0602.
+    constexpr DWORD touchpad = 0x00000010;
+    const auto type = static_cast<DWORD>(source.deviceType);
+    if (type == IMDT_MOUSE)
+        return NK_SCROLL_SOURCE_WHEEL;
+    if (type == IMDT_TOUCH || type == IMDT_PEN || type == touchpad)
+        return NK_SCROLL_SOURCE_CONTINUOUS;
+    return NK_SCROLL_SOURCE_UNKNOWN;
+}
+
 nk_pointer_button pointer_button_from_windows(UINT message, WPARAM wparam) {
     switch (message) {
     case WM_LBUTTONDOWN:
@@ -1952,9 +1967,10 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
                 }
                 const double amount = static_cast<double>(GET_WHEEL_DELTA_WPARAM(wparam)) /
                                       static_cast<double>(WHEEL_DELTA) * 40.0;
-                const nk_pointer_scroll_event payload = message == WM_MOUSEWHEEL
-                                                            ? nk_pointer_scroll_event{0.0, -amount}
-                                                            : nk_pointer_scroll_event{amount, 0.0};
+                const nk_scroll_source source = current_scroll_source();
+                const nk_pointer_scroll_event payload =
+                    message == WM_MOUSEWHEEL ? nk_pointer_scroll_event{0.0, -amount, source, 0}
+                                             : nk_pointer_scroll_event{amount, 0.0, source, 0};
                 queue_input_event(NK_EVENT_POINTER_SCROLL, resource->handle, bytes_of(payload));
             });
             return 0;

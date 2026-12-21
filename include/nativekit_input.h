@@ -559,12 +559,27 @@ typedef struct nk_pointer_button_event {
     double y;
 } nk_pointer_button_event;
 
+/** Kind of device that produced a scroll. */
+typedef uint32_t nk_scroll_source;
+enum NK_ENUM(nk_scroll_source) {
+    /** The platform did not say which kind of device scrolled. */
+    NK_SCROLL_SOURCE_UNKNOWN = 0,
+    /** A wheel that turns in notches, scrolling by fixed steps. */
+    NK_SCROLL_SOURCE_WHEEL = 1,
+    /** A touchpad, touchscreen or other device that scrolls continuously by finger movement. */
+    NK_SCROLL_SOURCE_CONTINUOUS = 2,
+};
+
 /** Payload of NK_EVENT_POINTER_SCROLL containing logical-pixel scroll deltas. */
 typedef struct nk_pointer_scroll_event {
     /** Horizontal scroll delta in logical pixels; smooth devices may report fractional values. */
     double x;
     /** Vertical scroll delta in logical pixels; smooth devices may report fractional values. */
     double y;
+    /** Kind of device that scrolled. */
+    nk_scroll_source source;
+    /** Reserved for future use; initialize to zero. */
+    uint32_t reserved;
 } nk_pointer_scroll_event;
 
 /** Touch contact transition. */
