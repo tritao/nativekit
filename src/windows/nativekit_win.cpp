@@ -2272,6 +2272,9 @@ bool rebuild_surface_targets(WinSurfaceResource &surface, int32_t width, int32_t
         surface.resize_pending = true;
         surface.pending_width = width;
         surface.pending_height = height;
+        if (surface.ready && surface.frame_callback && width > 0 && height > 0 &&
+            (surface.framebuffer_width != width || surface.framebuffer_height != height))
+            surface.frame_requests.request();
         return true;
     }
     const int32_t previous_width = surface.framebuffer_width;
@@ -2339,8 +2342,13 @@ bool rebuild_surface_targets(WinSurfaceResource &surface, int32_t width, int32_t
     surface.framebuffer_width = width;
     surface.framebuffer_height = height;
     surface.resize_pending = false;
-    if (surface.ready && (previous_width != width || previous_height != height))
+    if (surface.ready && (previous_width != width || previous_height != height)) {
         emit_surface_resize(surface);
+        if (surface.frame_callback && width > 0 && height > 0) {
+            surface.frame_requests.request();
+            arm_surface_frames(surface);
+        }
+    }
     return true;
 }
 
@@ -2369,6 +2377,12 @@ void draw_surface_frame(WinSurfaceResource &surface) {
     auto active = get_surface(surface.handle);
     if (!active)
         return;
+    // Complete any finished async render ticket before checking open-frame state so back-to-back
+    // input or resize frames do not wait an extra message or timer tick.
+    const bool was_pending = active->frame_message_pending;
+    active->frame_message_pending = true;
+    nk::core::finish_surface_frame_completions(active->handle);
+    active->frame_message_pending = was_pending;
     // Preserve pending requests while RENDER owns the previous frame.
     // Its PLATFORM completion releases the ticket before the next callback.
     if (nk::core::surface_has_open_frame(active->handle))
@@ -2422,6 +2436,10 @@ LRESULT CALLBACK surface_window_proc(HWND window, UINT message, WPARAM wparam, L
     if (surface && message == WM_SIZE && surface->handle != NK_INVALID_HANDLE &&
         !surface->destroying) {
         nk::core::callback_boundary([&] {
+            if (surface->frame_prepared) {
+                surface->resize_pending = false;
+                nk::core::finish_surface_frame_completions(surface->handle);
+            }
             if (!rebuild_surface_targets(*surface, static_cast<int32_t>(LOWORD(lparam)),
                                          static_cast<int32_t>(HIWORD(lparam))))
                 emit_surface_lost(*surface);

@@ -334,6 +334,7 @@ struct MacSurfaceResource final : nk::core::Resource {
     void *frame_user_data = nullptr;
     nk::core::FrameRequestState frame_requests;
     bool frame_prepared = false;
+    bool in_frame_tick = false;
     bool resize_pending = false;
     bool ready = false;
     bool lost_reported = false;
@@ -838,8 +839,16 @@ void sync_surface_drawable_size(MacSurfaceResource &resource) {
     const int32_t width = static_cast<int32_t>(std::max(0.0, view_size.width * effective_scale));
     const int32_t height = static_cast<int32_t>(std::max(0.0, view_size.height * effective_scale));
     if (resource.frame_prepared) {
-        resource.resize_pending =
+        resource.resize_pending = false;
+        nk::core::finish_surface_frame_completions(resource.handle);
+    }
+    if (resource.frame_prepared) {
+        const bool size_changed =
             resource.framebuffer_width != width || resource.framebuffer_height != height;
+        resource.resize_pending = size_changed;
+        if (size_changed && resource.ready && resource.frame_callback && !resource.in_frame_tick &&
+            width > 0 && height > 0)
+            resource.frame_requests.request();
         return;
     }
     resource.layer.contentsScale = effective_scale;
@@ -853,8 +862,13 @@ void sync_surface_drawable_size(MacSurfaceResource &resource) {
     resource.drawable = nil;
     resource.frame_prepared = false;
     resource.resize_pending = false;
-    if (resource.ready && changed)
+    if (resource.ready && changed) {
         emit_surface_resize(resource);
+        if (resource.frame_callback && !resource.in_frame_tick && width > 0 && height > 0) {
+            resource.frame_requests.request();
+            arm_surface_frames(surface(resource.handle));
+        }
+    }
 }
 
 bool set_surface_native_bounds(MacSurfaceResource &resource) {
@@ -5642,6 +5656,8 @@ nk_result NK_CALL nk_surface_present(nk_handle handle) {
         resource->resize_pending = false;
         sync_surface_drawable_size(*resource);
     }
+    if (!resource->in_frame_tick && resource->frame_requests.pending())
+        arm_surface_frames(resource);
     return NK_OK;
 }
 
@@ -5674,6 +5690,8 @@ nk_result NK_CALL nk_frame_backend_finish(nk_handle handle, const nk_surface_fra
         resource->resize_pending = false;
         sync_surface_drawable_size(*resource);
     }
+    if (!resource->in_frame_tick && resource->frame_requests.pending())
+        arm_surface_frames(resource);
     return NK_OK;
 }
 
@@ -5705,6 +5723,17 @@ nk_result NK_CALL nk_surface_set_frame_callback(nk_handle handle,
                                        active->frame_timer.fireDate = [NSDate distantFuture];
                                        return;
                                    }
+                                   struct FrameTickGuard {
+                                       MacSurfaceResource &res;
+                                       explicit FrameTickGuard(MacSurfaceResource &r) : res(r) {
+                                           res.in_frame_tick = true;
+                                       }
+                                       ~FrameTickGuard() { res.in_frame_tick = false; }
+                                   };
+                                   {
+                                       FrameTickGuard tick_guard(*active);
+                                       nk::core::finish_surface_frame_completions(handle);
+                                   }
                                    // Keep the next request pending until RENDER returns its ticket.
                                    if (nk::core::surface_has_open_frame(handle))
                                        return;
@@ -5716,7 +5745,12 @@ nk_result NK_CALL nk_surface_set_frame_callback(nk_handle handle,
                                        return;
                                    active->frame_requests.begin_frame();
                                    nk::core::run_surface_frame([&] {
-                                       if (nk_surface_make_current(handle) != NK_OK) {
+                                       nk_result current_result = NK_OK;
+                                       {
+                                           FrameTickGuard tick_guard(*active);
+                                           current_result = nk_surface_make_current(handle);
+                                       }
+                                       if (current_result != NK_OK) {
                                            // No drawable this tick (Metal can run out): retry the
                                            // frame rather than drop it.
                                            active->frame_requests.request();
@@ -5733,6 +5767,8 @@ nk_result NK_CALL nk_surface_set_frame_callback(nk_handle handle,
                                  }];
     if (!resource->frame_timer)
         return fail(NK_ERROR_UNKNOWN, "could not start the Metal frame timer");
+    // Fire during live window resize and modal tracking loops, not only the default run loop mode.
+    [[NSRunLoop currentRunLoop] addTimer:resource->frame_timer forMode:NSRunLoopCommonModes];
     if (!resource->frame_requests.continuous() && !resource->frame_requests.pending())
         disarm_surface_frames(resource);
     return NK_OK;
