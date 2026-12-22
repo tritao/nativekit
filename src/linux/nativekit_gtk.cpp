@@ -287,7 +287,8 @@ struct GtkSurfaceResource final : nk::core::Resource {
     nk::core::FrameRequestState frame_requests;
     bool frame_render_scheduled = false;
     /* NK_EVENT_SURFACE_READY was queued: at the GL area's first resize, when its buffers have their
-       real size, or at creation for a hidden surface, which GTK never allocates. */
+       real size, or at creation for a surface that is hidden or in a hidden window, which GTK does not
+       allocate. */
     bool ready_queued = false;
     std::shared_ptr<GtkSurfaceResource> shared_surface;
     /* With a render thread (gtk_render_thread.hpp): the device's render context, on the surface
@@ -5377,8 +5378,11 @@ nk_result NK_CALL nk_surface_create(nk_handle parent_handle, const nk_surface_op
                 return fail(NK_ERROR_UNSUPPORTED, error->message);
             }
             /* A shown surface is ready once GTK has allocated it (the first resize); until then its
-               buffers have no real size and a frame rendered into them is lost. */
-            if ((options->flags & NK_SURFACE_HIDDEN) != 0)
+               buffers have no real size and a frame rendered into them is lost. A hidden surface, or
+               one in a hidden window, is not allocated before it shows, and its owner may be waiting
+               for it to be ready first. */
+            if ((options->flags & NK_SURFACE_HIDDEN) != 0 ||
+                !gtk_widget_get_visible(parent->window))
                 queue_surface_ready(*resource);
             *out_surface = resource->handle;
             return NK_OK;

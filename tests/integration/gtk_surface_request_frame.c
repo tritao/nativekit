@@ -44,11 +44,55 @@ static void pump_until_frames(frame_state *state, int expected) {
     assert(state->count >= expected);
 }
 
+/* An owner may build what it draws once the surface is ready and only then show the window. */
+static void check_hidden_window(void) {
+    nk_window_options window_options = {0};
+    window_options.struct_size = sizeof(window_options);
+    window_options.flags = NK_WINDOW_RESIZABLE | NK_WINDOW_HIDDEN;
+    window_options.width = 320;
+    window_options.height = 240;
+    window_options.title = "NativeKit hidden window test";
+    nk_window window = NK_INVALID_HANDLE;
+    assert(nk_window_create(&window_options, &window) == NK_OK);
+    nk_surface_options surface_options = {0};
+    surface_options.struct_size = sizeof(surface_options);
+    surface_options.api = NK_GRAPHICS_OPENGL;
+    surface_options.width = 320;
+    surface_options.height = 240;
+    nk_surface surface = NK_INVALID_HANDLE;
+    assert(nk_surface_create(window, &surface_options, &surface) == NK_OK);
+    frame_state state = {0};
+    assert(nk_surface_set_frame_mode(surface, NK_SURFACE_FRAME_ON_DEMAND) == NK_OK);
+    assert(nk_surface_set_frame_callback(surface, on_frame, &state) == NK_OK);
+
+    int ready = 0;
+    for (int attempt = 0; attempt < 600; ++attempt) {
+        if (attempt == 100) {
+            assert(ready == 1 && state.count == 0);
+            assert(nk_window_show(window, 1) == NK_OK);
+            assert(nk_surface_request_frame(surface) == NK_OK);
+        }
+        nk_event event = {0};
+        event.struct_size = sizeof(event);
+        assert(nk_poll_event(&event) == NK_OK);
+        ready += event.kind == NK_EVENT_SURFACE_READY && event.source == surface;
+        nk_event_release(&event);
+        usleep(1000);
+    }
+    assert(state.count >= 1);
+    /* Showing the window does not announce it again. */
+    assert(ready == 1);
+    assert(nk_surface_set_frame_callback(surface, NULL, NULL) == NK_OK);
+    assert(nk_surface_destroy(surface) == NK_OK);
+    assert(nk_window_destroy(window) == NK_OK);
+}
+
 int main(void) {
     nk_init_options init = {0};
     init.struct_size = sizeof(init);
     init.api_version = NK_API_VERSION;
     assert(nk_init(&init) == NK_OK);
+    check_hidden_window();
 
     nk_window_options window_options = {0};
     window_options.struct_size = sizeof(window_options);
