@@ -49,7 +49,7 @@ EM_JS(int, nkgpu_exclusive_webgl_canvas, (), {
  * GPU buffers the process may hold at once, across every renderer. NativeKit's
  * handle table and Sokol's buffer pool share this capacity.
  */
-constexpr size_t kBufferPoolSize = 4096;
+constexpr size_t kBufferPoolSize = 32768;
 
 /**
  * Sampled/render-target/storage images the process may hold at once. A scene
