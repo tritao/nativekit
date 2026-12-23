@@ -489,7 +489,7 @@ bool msaa_resolve(nkgpu_renderer renderer, const nkgpu_features &features) {
  * with a pipeline that does not index must still happen: the stale index buffer must not be left
  * bound for it. Each draw puts one red triangle in its own half of the image.
  */
-bool indexed_then_plain_draws(nkgpu_renderer renderer) {
+bool indexed_then_plain_draws(nkgpu_renderer renderer, bool indirect = false) {
     const nkgpu_backend backend = nkgpu_query_backend(renderer);
     if (backend != NKGPU_BACKEND_GLCORE && backend != NKGPU_BACKEND_GLES3)
         return true; // The shaders below are GLSL.
@@ -560,6 +560,37 @@ bool indexed_then_plain_draws(nkgpu_renderer renderer) {
                        "nkgpu_buffer_create_desc(index)"))
         return false;
 
+    nkgpu_buffer commands{};
+    if (indirect) {
+        const uint32_t words[] = {3, 0, 0, 0, 0, 3, 1, 0, 0, 0};
+        nkgpu_buffer_desc desc{};
+        desc.struct_size = sizeof(desc);
+        desc.usage = NKGPU_BUFFER_STORAGE;
+        desc.size = desc.data_size = sizeof(words);
+        desc.data = reinterpret_cast<const uint8_t *>(words);
+        if (!expect_result(nkgpu_buffer_create_desc(renderer, &desc, &commands), NKGPU_OK,
+                           "create indirect commands") ||
+            !expect_result(nkgpu_draw_indexed_indirect(renderer, commands, 0),
+                           NKGPU_ERROR_WRONG_STATE, "indirect outside pass"))
+            return false;
+    }
+    const auto draw = [&]() {
+        if (!indirect)
+            return expect_result(nkgpu_draw(renderer, 0, 3, 1), NKGPU_OK, "nkgpu_draw(indexed)");
+        return expect_result(nkgpu_draw_indexed_indirect(renderer, {}, 0),
+                             NKGPU_ERROR_INVALID_HANDLE, "missing indirect commands") &&
+               expect_result(nkgpu_draw_indexed_indirect(renderer, left_buffer, 0),
+                             NKGPU_ERROR_INVALID_ARGUMENT, "non-storage indirect commands") &&
+               expect_result(nkgpu_draw_indexed_indirect(renderer, commands, 2),
+                             NKGPU_ERROR_INVALID_ARGUMENT, "unaligned indirect command") &&
+               expect_result(nkgpu_draw_indexed_indirect(renderer, commands, 24),
+                             NKGPU_ERROR_INVALID_ARGUMENT, "short indirect command") &&
+               expect_result(nkgpu_draw_indexed_indirect(renderer, commands, 0), NKGPU_OK,
+                             "empty indirect draw") &&
+               expect_result(nkgpu_draw_indexed_indirect(renderer, commands, 20), NKGPU_OK,
+                             "indexed indirect draw");
+    };
+
     constexpr uint32_t size = 64;
     nkgpu_image_desc color_desc{};
     color_desc.struct_size = sizeof(color_desc);
@@ -604,7 +635,7 @@ bool indexed_then_plain_draws(nkgpu_renderer renderer) {
                       "nkgpu_apply_vertex_buffer(indexed)") &&
         expect_result(nkgpu_apply_index_buffer(renderer, index_buffer, 0), NKGPU_OK,
                       "nkgpu_apply_index_buffer") &&
-        expect_result(nkgpu_draw(renderer, 0, 3, 1), NKGPU_OK, "nkgpu_draw(indexed)") &&
+        draw() &&
         // Plain draw: no index buffer is applied for it, and the earlier one must not linger.
         expect_result(nkgpu_apply_pipeline(renderer, plain_pipeline), NKGPU_OK,
                       "nkgpu_apply_pipeline(plain)") &&
@@ -633,6 +664,8 @@ bool indexed_then_plain_draws(nkgpu_renderer renderer) {
 
     nkgpu_image_destroy(renderer, depth);
     nkgpu_image_destroy(renderer, color);
+    if (commands.id)
+        nkgpu_buffer_destroy(renderer, commands);
     nkgpu_buffer_destroy(renderer, index_buffer);
     nkgpu_buffer_destroy(renderer, right_buffer);
     nkgpu_buffer_destroy(renderer, left_buffer);
@@ -685,7 +718,9 @@ int main() {
     const nkgpu_backend backend = nkgpu_query_backend(resources.renderer);
     if (!msaa_resolve(resources.renderer, features))
         return 1;
-    if (!indexed_then_plain_draws(resources.renderer))
+    if (!indexed_then_plain_draws(resources.renderer) ||
+        (nkgpu_supports_draw_indexed_indirect(resources.renderer) &&
+         !indexed_then_plain_draws(resources.renderer, true)))
         return 1;
     if (features.timestamps) {
         nkgpu_timestamp scene_timestamp{};

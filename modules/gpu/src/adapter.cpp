@@ -259,6 +259,7 @@ struct Renderer {
     RendererState state = RendererState::Ready;
     bool in_pass = false;
     bool compute_pass = false;
+    bool indirect_barrier = false;
     bool copy_pass = false;
     int32_t pass_width = 0;
     int32_t pass_height = 0;
@@ -5181,6 +5182,34 @@ uint32_t nkgpu_supports_base_instance(nkgpu_renderer r) {
                ? 1u
                : 0u;
 }
+uint32_t nkgpu_supports_draw_indexed_indirect(nkgpu_renderer r) {
+    auto *rs = renderer_pool.get(r);
+    return rs && rs->value.state != RendererState::Lost && activate_renderer(r) == NKGPU_OK &&
+           selected_api && selected_api->draw_indexed_indirect && selected_api->query_features().compute;
+}
+nkgpu_result nkgpu_draw_indexed_indirect(nkgpu_renderer r, nkgpu_buffer commands, uint32_t offset) {
+    const auto pass = require_active_pass(r);
+    if (pass != NKGPU_OK)
+        return pass;
+    auto &renderer = renderer_pool.get(r)->value;
+    if (renderer.compute_pass || renderer.copy_pass || !renderer.bindings.index_buffer.id ||
+        renderer.bindings.index_buffer_offset != 0)
+        return fail(NKGPU_ERROR_WRONG_STATE, "indirect draw requires an index buffer at offset zero");
+    auto *buffer = buffer_pool.get(commands);
+    if (!buffer || buffer->value.owner != r)
+        return fail(NKGPU_ERROR_INVALID_HANDLE, "invalid indirect command buffer");
+    if (!(buffer->value.usage & NKGPU_BUFFER_STORAGE) || offset % 4 ||
+        offset > buffer->value.size || buffer->value.size - offset < 20)
+        return fail(NKGPU_ERROR_INVALID_ARGUMENT, "invalid indexed indirect command range or usage");
+    if (!selected_api->draw_indexed_indirect || !selected_api->query_features().compute)
+        return fail(NKGPU_ERROR_UNSUPPORTED, "indexed indirect draws unavailable");
+    sg_apply_bindings(&renderer.bindings);
+    if (!selected_api->draw_indexed_indirect(buffer->value.object, offset, renderer.indirect_barrier))
+        return fail(NKGPU_ERROR_WRONG_STATE, "invalid indexed indirect draw state");
+    renderer.indirect_barrier = false;
+    ++renderer.draw_calls;
+    return NKGPU_OK;
+}
 nkgpu_result nkgpu_dispatch(nkgpu_renderer r, uint32_t x, uint32_t y, uint32_t z) {
     auto *rs = renderer_pool.get(r);
     const nkgpu_result pass = require_active_pass(r);
@@ -5189,6 +5218,7 @@ nkgpu_result nkgpu_dispatch(nkgpu_renderer r, uint32_t x, uint32_t y, uint32_t z
     if (!rs || !rs->value.compute_pass || !x || !y || !z || x >= 65536 || y >= 65536 || z >= 65536)
         return fail(NKGPU_ERROR_WRONG_STATE, "invalid compute dispatch/pass");
     sg_apply_bindings(&rs->value.bindings);
+    rs->value.indirect_barrier = true;
     sg_dispatch(static_cast<int>(x), static_cast<int>(y), static_cast<int>(z));
     return NKGPU_OK;
 }

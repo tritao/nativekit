@@ -31,6 +31,7 @@ typedef struct nk_sokol_api {
     void (*dispatch)(int num_groups_x, int num_groups_y, int num_groups_z);
     void (*draw_ex)(int base_element, int num_elements, int num_instances, int base_vertex,
                     int base_instance);
+    int (*draw_indexed_indirect)(sg_buffer commands, uint32_t offset, bool barrier);
     const nk_sokol_transfer_api *transfer;
     int (*runtime_acquire)(const sg_desc *desc, nk_graphics_device device, uint64_t native_device);
     int (*runtime_is_compatible)(const sg_desc *desc, nk_graphics_device device,

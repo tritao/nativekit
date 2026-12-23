@@ -1635,6 +1635,19 @@ NKGPU_API nkgpu_result nkgpu_draw_ex(nkgpu_renderer renderer, uint32_t base_elem
 /** Returns 1 if the renderer backend supports non-zero base_instance draws, 0 otherwise. */
 NKGPU_API uint32_t nkgpu_supports_base_instance(nkgpu_renderer renderer);
 
+/** Returns 1 when indexed indirect draws from storage buffers are supported. */
+NKGPU_API uint32_t nkgpu_supports_draw_indexed_indirect(nkgpu_renderer renderer);
+
+/**
+ * Draws from one 20-byte GPU command at a four-byte aligned byte offset in
+ * a storage buffer. Words are index count, instance count, first index,
+ * signed base vertex and base instance. Bind the index buffer at offset zero.
+ * The producer must keep the generated index and instance ranges in bounds.
+ * Compute writes are made visible before consuming the command.
+ */
+NKGPU_API nkgpu_result nkgpu_draw_indexed_indirect(nkgpu_renderer renderer, nkgpu_buffer commands,
+                                                    uint32_t offset);
+
 /** Dispatches compute workgroups in the active compute pass. */
 NKGPU_API nkgpu_result nkgpu_dispatch(nkgpu_renderer renderer, uint32_t x, uint32_t y, uint32_t z);
 

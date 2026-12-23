@@ -629,6 +629,30 @@ static int buffer_transfer_info(sg_buffer buffer, uint32_t *out_buffer) {
     return 1;
 }
 
+#if defined(NK_SOKOL_BACKEND_GLCORE) && defined(__linux__)
+int nk_sokol_draw_indexed_indirect(sg_buffer commands, uint32_t offset, bool barrier) {
+    uint32_t buffer = 0;
+    if (!_sg.use_indexed_draw || _sg.gl.cache.cur_ib_offset != 0 ||
+        !buffer_transfer_info(commands, &buffer) || _sg_check_skip_draw(1, 1))
+        return 0;
+#if defined(SOKOL_DEBUG)
+    if (!_sg_validate_draw(0, 1, 1))
+        return 0;
+#endif
+    // Sokol tracks storage hazards, but has no indirect command binding.
+    if (barrier)
+        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT |
+                        GL_ELEMENT_ARRAY_BARRIER_BIT);
+    GLint previous = 0;
+    glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &previous);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffer);
+    glDrawElementsIndirect(_sg.gl.cache.cur_primitive_type, _sg.gl.cache.cur_index_type,
+                           (const void *)(uintptr_t)offset);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, (GLuint)previous);
+    return 1;
+}
+#endif
+
 static int image_region_valid(sg_image image, uint32_t mip_level, uint32_t layer, uint32_t x,
                               uint32_t y, uint32_t width, uint32_t height, uint32_t *out_bytes,
                               uint32_t *out_mip_width, uint32_t *out_mip_height) {
