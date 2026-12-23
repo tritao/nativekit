@@ -2379,10 +2379,10 @@ EM_JS(void, nk_web_install_lifecycle_handlers, (), {
     if (Module._nkNativeKitLifecycleInstalled) return;
     Module._nkNativeKitLifecycleInstalled = true;
     document.addEventListener('visibilitychange', () =>
-        Module._nk_web_host_lifecycle(0, document.visibilityState === 'visible' ? 1 : 0));
-    window.addEventListener('pagehide', () => Module._nk_web_host_lifecycle(1, 0));
+        _nk_web_host_lifecycle(0, document.visibilityState === 'visible' ? 1 : 0));
+    window.addEventListener('pagehide', () => _nk_web_host_lifecycle(1, 0));
     window.addEventListener('pageshow', event => {
-        if (event.persisted) Module._nk_web_host_lifecycle(2, 0);
+        if (event.persisted) _nk_web_host_lifecycle(2, 0);
     });
 });
 
@@ -2416,7 +2416,7 @@ EM_JS(int, nk_web_commit_resource,
               anchor.click();
               anchor.remove();
               setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
-              Module._nk_web_host_resource_commit_complete(request, 0, 1);
+              _nk_web_host_resource_commit_complete(request, 0, 1);
               return 1;
           }
           const handles = Module._nkNativeKitResourceHandles || {};
@@ -2432,12 +2432,12 @@ EM_JS(int, nk_web_commit_resource,
               return 0;
           }
           Promise.resolve(operation).then(
-              () => Module._nk_web_host_resource_commit_complete(request, 0, 0),
+              () => _nk_web_host_resource_commit_complete(request, 0, 0),
               error => {
                   const name = error && error.name;
                   const result = name === "AbortError" ? -14 :
                       (name === "NotAllowedError" || name === "SecurityError" ? -15 : -1);
-                  Module._nk_web_host_resource_commit_complete(request, result, 0);
+                  _nk_web_host_resource_commit_complete(request, result, 0);
               });
           return 1;
       });
