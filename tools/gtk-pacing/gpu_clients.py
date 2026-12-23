@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report how long each process kept the GPU's render engine busy while a command ran.
+"""Report how long each process kept the GPU's render engine busy while a command ran, and what covered its window.
 
 Reads the kernel's per-client DRM counters in /proc/PID/fdinfo, so it needs no privileges but sees only processes this
 user may inspect. Prints JSON to --output; the command keeps the terminal.
@@ -14,6 +14,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import window_cover  # noqa: E402
 
 
 def sample():
@@ -58,9 +61,14 @@ def main():
     options = parser.parse_args()
     before, started, load = sample(), time.monotonic(), os.getloadavg()
     child = subprocess.Popen(options.command)
-    latest, frequencies = dict(before), collections.defaultdict(list)
+    latest, frequencies, covers = dict(before), collections.defaultdict(list), []
+    samples = 0
     while child.poll() is None:
-        time.sleep(0.25)
+        time.sleep(0.5)
+        samples += 1
+        cover = window_cover.covered(child.pid) if samples % 2 == 0 else None
+        if cover:
+            covers.append({"atNs": time.monotonic_ns(), "covered": cover[0], "active": cover[1]})
         latest.update(sample())  # Keeps the last reading of clients that exit.
         for name, value in frequency().items():
             frequencies[name].append(value)
@@ -76,6 +84,7 @@ def main():
     report = {"seconds": round(elapsed, 2), "loadBefore": load, "loadAfter": os.getloadavg(),
               "renderEngineBusyFraction": {name: round(value, 4) for name, value
                                            in sorted(busy.items(), key=lambda item: -item[1]) if value > 0.0005},
+              "window": covers,
               "gpuFrequencyMHz": {name: {"min": min(v), "median": sorted(v)[len(v) // 2], "max": max(v)}
                                   for name, v in frequencies.items()}}
     Path(options.output).write_text(json.dumps(report, indent=1) + "\n")

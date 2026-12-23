@@ -9,7 +9,8 @@ NativeKit's render thread (ADR 0017). They change nothing unless an environment 
 | `frame_messages.c` | Preload that records the compositor's frame messages in `NK_FRAME_MESSAGES`. |
 | `pacing_bench.cpp` | A window whose UI, render-thread and GPU costs are chosen on the command line. |
 | `compare.py` | Tabulates `runs.jsonl`, with paired differences from the default. |
-| `gpu_clients.py` | Runs a command and reports each process's share of the GPU's render engine. |
+| `gpu_clients.py` | Runs a command and reports each process's share of the GPU's render engine and what covered the window. |
+| `window_cover.py` | Computes how much of the window other windows cover, for `gpu_clients.py`. |
 | `analyze.py` | Joins the traces into GTK frames and application frames and prints JSON. |
 | `check_modes.py` | Checks each mode's frame accounting on a virtual display. |
 | `run.py` | Runs loads and pacing modes interleaved and appends one JSON line per run. |
@@ -59,6 +60,8 @@ later than the events around them.
 - **Latency**: from the start of the callback to that presentation time. Input waits before the callback are not in it.
 - **`boundWithEarliestStart`**: submissions that would still miss the 12 ms wait if the render thread could start when the
   callback does. It is a bound: it moves all of the frame's render work, including the UI's own drawing.
+- **Throttled share**: GTK frames acknowledged four to seven refreshes after paint end. Muffin's source does this to a
+  fully covered window. `compare.py` leaves out runs above 5% and lists them; `--throttled 1` keeps them.
 - Medians and p95 are of separate distributions and do not add up.
 
 ## Experiments
@@ -75,5 +78,7 @@ later than the events around them.
 `close` and `overlap` can end a frame inside GTK's render signal, before the application polls its
 `NK_EVENT_SURFACE_FRAME_COMPLETE`. A host that waits for that event before drawing again, as Haxeon's `AppLoop` does,
 then declines the callback, and the GTK frame shows nothing new (`no-frame`). The bench does not wait for the event.
+
+Results on one Intel X11 host: [findings-2026-12-23.md](findings-2026-12-23.md).
 
 `check_modes.py BENCH` checks what becomes of the frames in each mode. It checks no timing, so it runs under `xvfb-run`.

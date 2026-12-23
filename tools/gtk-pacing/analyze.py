@@ -191,6 +191,9 @@ def summarize(events, warmup=22, count=120):
             "paintEndToCopyDoneMs": each(frames, "paintEnd", "gpuCopyEnd")},
         "compositor": {
             "paintEndToAckMs": each(frames, "paintEnd", "ack"),
+            # Muffin acknowledges a fully covered window from a timer of six refreshes: 80 to 100 ms after paint end.
+            "throttledShare": round(sum(4 * refresh < ms(frame["paintEnd"], frame["ack"]) < 7 * refresh for frame in frames
+                                        if "ack" in frame and "paintEnd" in frame) / len(frames), 3) if refresh else None,
             "copyDoneToAckMs": each(frames, "gpuCopyEnd", "ack"),
             "ackToPresentedMs": each(frames, "ack", "presented"),
             "paintEndToPresentedMs": each(frames, "paintEnd", "presented")},
