@@ -2262,12 +2262,15 @@ void on_surface_tick_removed(gpointer data) {
  * asked for, so clicks and resizes reach the screen in the same GTK frame. NK_GTK_FRAME_PACING
  * selects an experiment for measurement (tools/gtk-pacing/README.md):
  *   wait=MS   the same, with another limit.
+ *   close     the same, but closes a frame the render thread has finished before asking whether one
+ *             is open, as the Windows, macOS and Android backends do.
  *   overlap   while frames follow each other, shows the previous frame and lets the render thread
  *             draw the new one during GTK's commit and the compositor's work. The first frame after
  *             a pause, and any frame whose size changed, still wait as by default.
  */
 struct FramePacing {
     std::chrono::milliseconds wait{12};
+    bool close_finished = false;
     bool overlap = false;
 };
 
@@ -2280,6 +2283,8 @@ const FramePacing &frame_pacing() {
         char *end = nullptr;
         if (std::strcmp(value, "overlap") == 0) {
             chosen.overlap = true;
+        } else if (std::strcmp(value, "close") == 0) {
+            chosen.close_finished = true;
         } else if (std::strncmp(value, "wait=", 5) == 0) {
             const long wait = std::strtol(value + 5, &end, 10);
             if (end != value + 5 && !*end && wait >= 0 && wait <= 1000)
@@ -2367,6 +2372,8 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
                          gtk_frame - resource->callback_gtk_frame <= 1;
     if (resource->frame_callback &&
         (scheduled || resource->frame_requests.continuous() || size_mismatch)) {
+        if (frame_pacing().close_finished)
+            nk::core::finish_surface_frame_completions(resource->handle);
         if (frame_pacing().overlap && resource->offscreen &&
             nk::core::surface_has_open_frame(resource->handle)) {
             const bool shown = show_previous_frame(*resource, frame_pacing().wait);

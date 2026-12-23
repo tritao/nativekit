@@ -56,13 +56,17 @@ later than the events around them.
 - **New-image interval**: between presentation times of the GTK frames that first contained each application frame.
   **Commit interval** counts every GTK frame, so repeats make it look better.
 - **Latency**: from the start of the callback to that presentation time. Input waits before the callback are not in it.
+- **`boundWithEarliestStart`**: submissions that would still miss the 12 ms wait if the render thread could start when the
+  callback does. It is a bound: it moves all of the frame's render work, including the UI's own drawing.
 - Medians and p95 are of separate distributions and do not add up.
 
 ## Experiments
 
-`NK_GTK_FRAME_PACING` selects one for a process. Unset, the wait stays 12 ms. Neither is meant for production.
+`NK_GTK_FRAME_PACING` selects one for a process. Unset, the wait stays 12 ms. None is meant for production.
 
 - `wait=MS` changes the limit of the wait.
+- `close` closes a finished frame before asking whether one is open, as the other desktop backends do, so an image that
+  was already submitted cannot cost the next callback.
 - `overlap` commits the previous frame while the render thread draws the new one. It applies while GTK frames follow
   each other; the first frame after a pause and frames of a new size keep the default wait. A resize drops the frame
   that was being drawn at the old size, since the frame of the new size replaces it in the same GTK frame.

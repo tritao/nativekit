@@ -45,6 +45,8 @@ def main():
     expect(result["outcomes"] == {"promoted": FRAMES} and not result["neverShown"]
            and result["repeatedCopies"] == unclosed,
            "a wait longer than the render thread needs should show every frame at once", result)
+    result = run(bench, "close", *slow)
+    expect(result["outcomes"].get("timeout", 0) > FRAMES // 2, "closing finished frames keeps the 12 ms wait", result)
     # A resize replaces the frame still being drawn at the old size, so it may drop that one.
     for resizes, arguments in ((0, ("--render-ms", "8")), (0, ("--render-ms", "8", "--on-demand", "1")),
                                (FRAMES // 7 + 1, ("--render-ms", "8", "--resize-every", "7"))):

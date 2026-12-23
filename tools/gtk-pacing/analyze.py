@@ -141,7 +141,20 @@ def summarize(events, warmup=22, count=120):
     late = [row for row in window if by_gtk.get(row["callbackGtk"], {}).get("outcome") == "timeout"]
     steps = lambda times: dict(sorted(collections.Counter(
         round(ms(a, b) / refresh) for a, b in zip(times, times[1:])).items())) if refresh else None
+    # What an earlier start could change at most: render-thread work moved from its start to the callback's start.
+    starts = [(by_gtk[row["callbackGtk"]], row) for row in window
+              if "submit" in row and "callbackEnd" in by_gtk.get(row["callbackGtk"], {})]
+    missed = lambda shift: sum(ms(gtk_frame["callbackEnd"], row["submit"]) - (ms(row["callbackBegin"], row["bind"])
+                               if shift else 0) > 12 for gtk_frame, row in starts)
+    span = ms(window[0]["callbackBegin"], window[-1]["callbackBegin"])
+    share = lambda rows, first, second: round(sum(ms(row[first], row[second]) for row in rows
+                                                  if first in row and second in row) / span, 3)
     return {
+        "submittedOver12MsAfterCallback": {"measured": missed(False), "boundWithEarliestStart": missed(True)},
+        "timeShare": {"uiCallback": share(frames, "callbackBegin", "callbackEnd"),
+                      "uiBlocked": round(share(frames, "callbackEnd", "waitEnd")
+                                         + share(frames, "renderBegin", "previousShown"), 3),
+                      "renderThread": share(window, "bind", "submit")},
         "applicationFrames": len(window),
         "gtkFrames": len(frames),
         "outcomes": dict(collections.Counter(frame["outcome"] for frame in frames)),

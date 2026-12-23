@@ -19,10 +19,10 @@ import analyze  # noqa: E402
 LOADS = {
     # name: UI callback ms, render-thread ms, fragment loops
     "light": ["--ui-ms", "2", "--render-ms", "2"],
-    "editor": ["--ui-ms", "6", "--render-ms", "7", "--gpu-loops", "150"],
-    "over-wait": ["--ui-ms", "6", "--render-ms", "15", "--gpu-loops", "150"],
-    "spikes": ["--ui-ms", "6", "--render-ms", "7", "--gpu-loops", "150", "--spike-ms", "10", "--spike-every", "5"],
-    "resize": ["--ui-ms", "6", "--render-ms", "7", "--gpu-loops", "150", "--resize-every", "5"],
+    "editor": ["--ui-ms", "6", "--render-ms", "7", "--gpu-loops", "600"],
+    "over-wait": ["--ui-ms", "6", "--render-ms", "15", "--gpu-loops", "600"],
+    "spikes": ["--ui-ms", "6", "--render-ms", "7", "--gpu-loops", "600", "--spike-ms", "10", "--spike-every", "5"],
+    "resize": ["--ui-ms", "6", "--render-ms", "7", "--gpu-loops", "600", "--resize-every", "5"],
 }
 
 
@@ -54,7 +54,7 @@ def main():
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--loads", default="light,editor,over-wait,spikes")
-    parser.add_argument("--modes", default="default,wait=40,overlap")
+    parser.add_argument("--modes", default="default,close,wait=40,overlap")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--first-repeat", type=int, default=0, help="number of the first repeat, to add to a series")
     parser.add_argument("--frames", type=int, default=120)
