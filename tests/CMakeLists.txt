@@ -315,6 +315,21 @@ if(NK_BACKEND_GTK_AVAILABLE)
         add_test(NAME gtk_pointer_crossing
             COMMAND ${XVFB_RUN} -a $<TARGET_FILE:nativekit_gtk_pointer_crossing>)
         set_tests_properties(gtk_pointer_crossing PROPERTIES LABELS "linux;input" TIMEOUT 15)
+        # Diagnostics for frame pacing on a real desktop; see tools/gtk-pacing/README.md.
+        add_executable(nativekit_gtk_pacing_bench EXCLUDE_FROM_ALL
+            "${PROJECT_SOURCE_DIR}/tools/gtk-pacing/pacing_bench.cpp")
+        target_compile_features(nativekit_gtk_pacing_bench PRIVATE cxx_std_17)
+        target_include_directories(nativekit_gtk_pacing_bench PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(nativekit_gtk_pacing_bench PRIVATE NativeKit::nativekit GL)
+        add_library(nativekit_gtk_frame_messages MODULE EXCLUDE_FROM_ALL
+            "${PROJECT_SOURCE_DIR}/tools/gtk-pacing/frame_messages.c")
+        target_link_libraries(nativekit_gtk_frame_messages PRIVATE X11 ${CMAKE_DL_LIBS})
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_FOUND)
+            add_test(NAME gtk_pacing_analyze COMMAND Python3::Interpreter
+                "${PROJECT_SOURCE_DIR}/tools/gtk-pacing/test_analyze.py")
+            set_tests_properties(gtk_pacing_analyze PROPERTIES LABELS "linux" TIMEOUT 30)
+        endif()
         add_executable(nativekit_gtk_surface_frame integration/gtk_surface_frame.c)
         target_link_libraries(nativekit_gtk_surface_frame PRIVATE NativeKit::nativekit)
         set_target_properties(nativekit_gtk_surface_frame PROPERTIES LINKER_LANGUAGE CXX)

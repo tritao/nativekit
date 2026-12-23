@@ -2,6 +2,7 @@
 
 #include "core/error.hpp"
 #include "core/executor.hpp"
+#include "linux/gtk_pacing_trace.hpp"
 
 #include <condition_variable>
 #include <dlfcn.h>
@@ -66,6 +67,9 @@ constexpr unsigned gl_major_version = 0x821B;
 constexpr unsigned gl_minor_version = 0x821C;
 constexpr unsigned gl_context_flags = 0x821E;
 constexpr unsigned gl_context_profile_mask = 0x9126;
+constexpr unsigned gl_timestamp = 0x8E28;
+constexpr unsigned gl_query_result = 0x8866;
+constexpr unsigned gl_query_result_available = 0x8867;
 
 void *library(const char *name) {
     return dlopen(name, RTLD_LAZY | RTLD_LOCAL);
@@ -103,6 +107,18 @@ struct GlFunctions {
     void (*wait_sync)(void *, unsigned, uint64_t) = nullptr;
     void (*delete_sync)(void *) = nullptr;
     void (*flush)() = nullptr;
+    /* Timer queries, for the pacing trace only; null where GL has none. */
+    void (*gen_queries)(int, unsigned *) = nullptr;
+    void (*delete_queries)(int, const unsigned *) = nullptr;
+    void (*query_counter)(unsigned, unsigned) = nullptr;
+    void (*get_query_object_iv)(unsigned, unsigned, int *) = nullptr;
+    void (*get_query_object_ui64v)(unsigned, unsigned, uint64_t *) = nullptr;
+    void (*get_integer_64v)(unsigned, int64_t *) = nullptr;
+
+    bool has_timestamps() const noexcept {
+        return gen_queries && delete_queries && query_counter && get_query_object_iv &&
+               get_query_object_ui64v && get_integer_64v;
+    }
 
     /* Resolves every function through `resolve`; false when one is missing. */
     template <typename Resolve> bool load(Resolve &&resolve) {
@@ -135,9 +151,66 @@ struct GlFunctions {
         take(wait_sync, "glWaitSync");
         take(delete_sync, "glDeleteSync");
         take(flush, "glFlush");
-        return complete;
+        if (!complete || !pacing::active())
+            return complete;
+        take(gen_queries, "glGenQueries");
+        take(delete_queries, "glDeleteQueries");
+        take(query_counter, "glQueryCounter");
+        take(get_query_object_iv, "glGetQueryObjectiv");
+        take(get_query_object_ui64v, "glGetQueryObjectui64v");
+        take(get_integer_64v, "glGetInteger64v");
+        return true;
     }
 };
+
+void GpuMarks::collect(const GlFunctions &gl) noexcept {
+    while (count_) {
+        Mark &mark = marks_[first_];
+        int available = 0;
+        gl.get_query_object_iv(mark.query, gl_query_result_available, &available);
+        if (!available)
+            return;
+        uint64_t gpu_ns = 0;
+        gl.get_query_object_ui64v(mark.query, gl_query_result, &gpu_ns);
+        pacing::record_at(static_cast<int64_t>(gpu_ns) + mark.offset_ns, mark.event, -1, mark.frame,
+                          mark.uncertainty_ns);
+        first_ = (first_ + 1) % 32;
+        --count_;
+    }
+}
+
+void GpuMarks::mark(const GlFunctions &gl, const char *event, uint64_t frame) noexcept {
+    if (!pacing::active() || !gl.has_timestamps())
+        return;
+    collect(gl);
+    if (count_ == 32) {
+        pacing::record("gpu-mark-dropped", -1, frame);
+        return;
+    }
+    Mark &mark = marks_[(first_ + count_) % 32];
+    if (!mark.query)
+        gl.gen_queries(1, &mark.query);
+    int64_t gpu_ns = 0;
+    const int64_t before = pacing::now_ns();
+    gl.get_integer_64v(gl_timestamp, &gpu_ns);
+    const int64_t after = pacing::now_ns();
+    gl.query_counter(mark.query, gl_timestamp);
+    mark.event = event;
+    mark.frame = frame;
+    mark.offset_ns = before + (after - before) / 2 - gpu_ns;
+    mark.uncertainty_ns = after - before;
+    ++count_;
+}
+
+void GpuMarks::release(const GlFunctions &gl) noexcept {
+    if (!gl.has_timestamps())
+        return;
+    collect(gl);
+    for (auto &mark : marks_)
+        if (mark.query)
+            gl.delete_queries(1, &mark.query);
+    *this = GpuMarks{};
+}
 
 namespace {
 
@@ -506,6 +579,7 @@ nk_result OffscreenFrames::bind(const nk_surface_frame_target &target) noexcept 
     if (!image)
         return NK_OK;
     const auto &gl = context_->gl();
+    pacing::record("bind", -1, target.frame, image == &images_[0] ? 0 : 1);
     {
         std::lock_guard lock(mutex_);
         if (image->copied) {
@@ -519,6 +593,7 @@ nk_result OffscreenFrames::bind(const nk_surface_frame_target &target) noexcept 
         }
         image->frame = NK_INVALID_HANDLE;
     }
+    render_marks_.mark(gl, "gpu-begin", target.frame);
     if (image->width == target.width && image->height == target.height)
         return NK_OK;
     BindingsKept kept(gl);
@@ -548,17 +623,23 @@ nk_result OffscreenFrames::submit(const nk_surface_frame_target &target) noexcep
         return NK_ERROR_INVALID_ARGUMENT;
     }
     const auto &gl = context_->gl();
+    render_marks_.mark(gl, "gpu-end", target.frame);
     void *drawn = gl.fence_sync(gl_sync_gpu_commands_complete, 0);
     /* The fence must reach the GPU before another context can wait for it. */
     gl.flush();
+    /* Stamped before the UI thread can see the image: waking it can cost this thread its core. */
+    const int64_t submitted_at = pacing::active() ? pacing::now_ns() : 0;
+    uint64_t sequence = 0;
     {
         std::lock_guard lock(mutex_);
         image->drawn = drawn;
         image->frame = target.frame;
         last_submitted_ = (image == &images_[0]) ? 0 : 1;
-        ++submit_seq_;
+        sequence = ++submit_seq_;
     }
     submitted_cv_.notify_all();
+    pacing::record_at(submitted_at, "submit", -1, target.frame, static_cast<int64_t>(sequence),
+                      image == &images_[0] ? 0 : 1);
     return NK_OK;
 }
 
@@ -655,8 +736,11 @@ void OffscreenFrames::copy_shown_into_current_framebuffer(int32_t target_width,
     }
     if (image.copied)
         gl.delete_sync(image.copied);
+    area_marks_.mark(gl, "gpu-copy-end", image.frame);
     image.copied = gl.fence_sync(gl_sync_gpu_commands_complete, 0);
     gl.flush();
+    pacing::record("copy", -1, image.frame, shown_,
+                   image.width == target_width && image.height == target_height);
 }
 
 void OffscreenFrames::release_render_objects() noexcept {
@@ -664,6 +748,7 @@ void OffscreenFrames::release_render_objects() noexcept {
         return;
     const auto &gl = context_->gl();
     std::lock_guard lock(mutex_);
+    render_marks_.release(gl);
     for (auto &image : images_) {
         if (image.drawn)
             gl.delete_sync(image.drawn);
@@ -680,6 +765,7 @@ void OffscreenFrames::release_render_objects() noexcept {
 
 void OffscreenFrames::release_area_objects() noexcept {
     std::lock_guard lock(mutex_);
+    area_marks_.release(context_->gl());
     if (copy_framebuffer_)
         context_->gl().delete_framebuffers(1, &copy_framebuffer_);
     copy_framebuffer_ = 0;

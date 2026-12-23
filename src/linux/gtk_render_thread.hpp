@@ -25,6 +25,32 @@ namespace nk::gtk {
 struct GlFunctions;
 
 /**
+ * GPU timestamps for the pacing trace: `mark` queues a timestamp in the current context's command
+ * stream and writes the earlier ones that arrived, without waiting for the GPU. Used on one thread
+ * with one context current; does nothing unless the trace is active and GL has timer queries.
+ */
+class GpuMarks {
+  public:
+    void mark(const GlFunctions &gl, const char *event, uint64_t frame) noexcept;
+    /** Deletes the queries; the context `mark` used must be current. */
+    void release(const GlFunctions &gl) noexcept;
+
+  private:
+    struct Mark {
+        unsigned query = 0;
+        const char *event = nullptr;
+        uint64_t frame = 0;
+        /* Added to a GPU timestamp to give monotonic time, and how long reading both took. */
+        int64_t offset_ns = 0;
+        int64_t uncertainty_ns = 0;
+    };
+    void collect(const GlFunctions &gl) noexcept;
+    Mark marks_[32];
+    unsigned first_ = 0;
+    unsigned count_ = 0;
+};
+
+/**
  * The render thread's GL context for one graphics device. Created on the main thread while the
  * area's context is current, so it shares that context's objects and copies its version and profile
  * (GLX on X11, EGL on Wayland); made current only on the render thread, with no drawable.
@@ -151,6 +177,8 @@ class OffscreenFrames {
     uint64_t submit_seq_ = 0;
     /* The read framebuffer of the area's context the copy reads images through. */
     unsigned copy_framebuffer_ = 0;
+    GpuMarks render_marks_;
+    GpuMarks area_marks_;
 };
 
 /**

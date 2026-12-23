@@ -29,6 +29,7 @@
 #include "core/surface_frame.hpp"
 #include "core/trace.hpp"
 #include "linux/webkitgtk_runtime.hpp"
+#include "linux/gtk_pacing_trace.hpp"
 #include "linux/gtk_render_thread.hpp"
 #include "core/executor.hpp"
 
@@ -48,15 +49,18 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <new>
 #include <string>
+#include <thread>
 #include <string_view>
 #include <unistd.h>
 #include <unordered_map>
@@ -295,6 +299,10 @@ struct GtkSurfaceResource final : nk::core::Resource {
        that owns the device, and the images this surface's frames are drawn into. */
     std::shared_ptr<nk::gtk::RenderContext> render_context;
     std::shared_ptr<nk::gtk::OffscreenFrames> offscreen;
+    /* For NK_GTK_FRAME_PACING=overlap: the submission count before the last frame callback, and the
+       GTK frame that ran it. */
+    uint64_t callback_sequence = 0;
+    int64_t callback_gtk_frame = -1;
     nk::core::AccessibilityTree<GtkAccessibilityNode> accessibility;
     /* The ATK object of each node, kept while the node is, so an update touches only what changed
        and assistive technology keeps the objects it holds. Each entry owns a reference. */
@@ -2249,6 +2257,62 @@ void on_surface_tick_removed(gpointer data) {
     resource->frame_tick_widget = nullptr;
 }
 
+/*
+ * How a GTK frame waits for the render thread. The default waits up to 12 ms for the frame it just
+ * asked for, so clicks and resizes reach the screen in the same GTK frame. NK_GTK_FRAME_PACING
+ * selects an experiment for measurement (tools/gtk-pacing/README.md):
+ *   wait=MS   the same, with another limit.
+ *   overlap   while frames follow each other, shows the previous frame and lets the render thread
+ *             draw the new one during GTK's commit and the compositor's work. The first frame after
+ *             a pause, and any frame whose size changed, still wait as by default.
+ */
+struct FramePacing {
+    std::chrono::milliseconds wait{12};
+    bool overlap = false;
+};
+
+const FramePacing &frame_pacing() {
+    static const FramePacing pacing = [] {
+        FramePacing chosen;
+        const char *value = std::getenv("NK_GTK_FRAME_PACING");
+        if (!value || !*value)
+            return chosen;
+        char *end = nullptr;
+        if (std::strcmp(value, "overlap") == 0) {
+            chosen.overlap = true;
+        } else if (std::strncmp(value, "wait=", 5) == 0) {
+            const long wait = std::strtol(value + 5, &end, 10);
+            if (end != value + 5 && !*end && wait >= 0 && wait <= 1000)
+                chosen.wait = std::chrono::milliseconds(wait);
+        }
+        return chosen;
+    }();
+    return pacing;
+}
+
+/* The frame-clock counter of the GTK frame being drawn. */
+int64_t gtk_frame_counter(GtkWidget *widget) {
+    auto *clock = gtk_widget_get_frame_clock(widget);
+    return clock ? gdk_frame_clock_get_frame_counter(clock) : -1;
+}
+
+/* Closes the surface's open frame once the render thread has submitted it, and shows its image.
+ * False when it did not arrive in time; the frame then stays open. */
+bool show_previous_frame(GtkSurfaceResource &resource, std::chrono::milliseconds timeout) {
+    if (!resource.offscreen->wait_and_show_submitted(resource.callback_sequence, timeout))
+        return false;
+    /* Submitting is the last thing a frame's steps do; its completion is queued just after. */
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+    for (;;) {
+        nk::core::finish_surface_frame_completions(resource.handle);
+        if (!nk::core::surface_has_open_frame(resource.handle))
+            return true;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+}
+
 gboolean on_surface_tick(GtkWidget *widget, GdkFrameClock *, gpointer data) {
     (void)widget;
     auto *resource = static_cast<GtkSurfaceResource *>(data);
@@ -2288,19 +2352,43 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
     const int target_width = gtk_widget_get_allocated_width(GTK_WIDGET(area)) * scale;
     const int target_height = gtk_widget_get_allocated_height(GTK_WIDGET(area)) * scale;
     const bool scheduled = std::exchange(resource->frame_render_scheduled, false);
+    const bool pacing = nk::gtk::pacing::active() && resource->offscreen;
+    const int64_t gtk_frame =
+        pacing || frame_pacing().overlap ? gtk_frame_counter(resource->widget) : -1;
+    if (pacing)
+        nk::gtk::pacing::watch_clock(gtk_widget_get_frame_clock(resource->widget));
     const bool size_mismatch =
         resource->offscreen &&
         !resource->offscreen->shown_matches_size(target_width, target_height);
+    if (pacing)
+        nk::gtk::pacing::record("render-begin", gtk_frame, 0, scheduled, size_mismatch);
+    const bool overlap = frame_pacing().overlap && resource->offscreen && !size_mismatch &&
+                         resource->callback_gtk_frame >= 0 &&
+                         gtk_frame - resource->callback_gtk_frame <= 1;
     if (resource->frame_callback &&
         (scheduled || resource->frame_requests.continuous() || size_mismatch)) {
+        if (frame_pacing().overlap && resource->offscreen &&
+            nk::core::surface_has_open_frame(resource->handle)) {
+            const bool shown = show_previous_frame(*resource, frame_pacing().wait);
+            if (pacing)
+                nk::gtk::pacing::record("previous-shown", gtk_frame, 0, shown);
+        }
         /* The render thread still has the previous frame: keep the request for the tick after it
          * completes. */
         if (nk::core::surface_has_open_frame(resource->handle)) {
+            if (pacing)
+                nk::gtk::pacing::record("skip-open", gtk_frame, 0);
             if (scheduled)
                 resource->frame_requests.request();
+            resource->callback_gtk_frame = gtk_frame;
         } else {
             const uint64_t before_seq =
                 resource->offscreen ? resource->offscreen->submit_sequence() : 0;
+            if (pacing)
+                nk::gtk::pacing::record("callback-begin", gtk_frame, 0,
+                                        static_cast<int64_t>(before_seq));
+            resource->callback_sequence = before_seq;
+            resource->callback_gtk_frame = gtk_frame;
             nk::core::run_surface_frame([&] {
                 const auto callback = resource->frame_callback;
                 void *user_data = resource->frame_user_data;
@@ -2314,14 +2402,23 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
             /* Wait briefly for the render thread to finish submitting this frame's GL commands so
              * interactive clicks and live resizes present in the same GTK frame instead of trailing
              * by an extra vblank. The wait is CPU-side only (until glFenceSync+glFlush). */
-            if (resource->offscreen && nk::core::surface_has_open_frame(resource->handle))
-                resource->offscreen->wait_and_show_submitted(before_seq,
-                                                             std::chrono::milliseconds(12));
+            const bool open =
+                resource->offscreen && nk::core::surface_has_open_frame(resource->handle);
+            if (pacing)
+                nk::gtk::pacing::record("callback-end", gtk_frame, 0, open);
+            if (open && !overlap) {
+                const bool promoted = resource->offscreen->wait_and_show_submitted(
+                    before_seq, frame_pacing().wait);
+                if (pacing)
+                    nk::gtk::pacing::record("wait-end", gtk_frame, 0, promoted);
+            }
         }
     }
     /* With a render thread the area copies the latest submitted image into its framebuffer. */
     if (resource->offscreen)
         resource->offscreen->copy_shown_into_current_framebuffer(target_width, target_height);
+    if (pacing)
+        nk::gtk::pacing::record("render-end", gtk_frame, 0);
     return TRUE;
 }
 
@@ -5745,7 +5842,11 @@ nk_result NK_CALL nk_frame_backend_finish(nk_handle handle, const nk_surface_fra
     if (!offscreen_frames(target))
         return NK_OK;
     const auto resource = surface(handle);
-    if (!resource || !resource->offscreen || !resource->offscreen->show(target->frame))
+    if (!resource || !resource->offscreen)
+        return NK_OK;
+    const bool late = resource->offscreen->show(target->frame);
+    nk::gtk::pacing::record("finish", -1, target->frame, late);
+    if (!late)
         return NK_OK;
     if (resource->widget)
         gtk_gl_area_queue_render(GTK_GL_AREA(resource->widget));
