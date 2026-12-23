@@ -8,6 +8,7 @@ NativeKit's render thread (ADR 0017). They change nothing unless an environment 
 | `src/linux/gtk_pacing_trace.*` | The trace, written when `NK_GTK_PACING_TRACE` names a file. |
 | `frame_messages.c` | Preload that records the compositor's frame messages in `NK_FRAME_MESSAGES`. |
 | `pacing_bench.cpp` | A window whose UI, render-thread and GPU costs are chosen on the command line. |
+| `compare.py` | Tabulates `runs.jsonl`, with paired differences from the default. |
 | `gpu_clients.py` | Runs a command and reports each process's share of the GPU's render engine. |
 | `analyze.py` | Joins the traces into GTK frames and application frames and prints JSON. |
 | `check_modes.py` | Checks each mode's frame accounting on a virtual display. |
@@ -49,8 +50,8 @@ later than the events around them.
 ## Definitions
 
 - **Outcome** of a GTK frame: `promoted` (its own new image arrived in time), `timeout`, `skip-rendering` (the previous
-  frame had not been submitted), `skip-undrained` (it had, but the UI thread had not closed it), `overlapped`, or
-  `copy-only` (no callback was due).
+  frame had not been submitted), `skip-undrained` (it had, but the UI thread had not closed it), `overlapped`,
+  `no-frame` (the application's callback returned without opening one), or `copy-only` (no callback was due).
 - **Repeated copy**: a GTK frame that committed the image the previous one had committed.
 - **Never shown**: an application frame whose image no GTK frame copied.
 - **New-image interval**: between presentation times of the GTK frames that first contained each application frame.
@@ -70,5 +71,9 @@ later than the events around them.
 - `overlap` commits the previous frame while the render thread draws the new one. It applies while GTK frames follow
   each other; the first frame after a pause and frames of a new size keep the default wait. A resize drops the frame
   that was being drawn at the old size, since the frame of the new size replaces it in the same GTK frame.
+
+`close` and `overlap` can end a frame inside GTK's render signal, before the application polls its
+`NK_EVENT_SURFACE_FRAME_COMPLETE`. A host that waits for that event before drawing again, as Haxeon's `AppLoop` does,
+then declines the callback, and the GTK frame shows nothing new (`no-frame`). The bench does not wait for the event.
 
 `check_modes.py BENCH` checks what becomes of the frames in each mode. It checks no timing, so it runs under `xvfb-run`.
