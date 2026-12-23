@@ -2007,6 +2007,45 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             return HTTRANSPARENT;
         if (message == WM_GETMINMAXINFO) {
             auto *info = reinterpret_cast<MINMAXINFO *>(lparam);
+            if (!resource->decorated && !resource->fullscreen) {
+                MONITORINFO monitor{};
+                monitor.cbSize = sizeof(monitor);
+                if (const HMONITOR current = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+                    current && GetMonitorInfoW(current, &monitor)) {
+                    RECT work = monitor.rcWork;
+                    const RECT &bounds = monitor.rcMonitor;
+                    if (work.left == bounds.left && work.top == bounds.top &&
+                        work.right == bounds.right && work.bottom == bounds.bottom) {
+                        APPBARDATA appbar{};
+                        appbar.cbSize = sizeof(appbar);
+                        if ((SHAppBarMessage(ABM_GETSTATE, &appbar) & ABS_AUTOHIDE) != 0) {
+                            auto has_autohide = [&](UINT edge) {
+                                APPBARDATA query{};
+                                query.cbSize = sizeof(query);
+                                query.uEdge = edge;
+                                query.rc = bounds;
+                                return SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &query) != 0;
+                            };
+                            if (has_autohide(ABE_BOTTOM))
+                                work.bottom -= 1;
+                            else if (has_autohide(ABE_TOP))
+                                work.top += 1;
+                            else if (has_autohide(ABE_LEFT))
+                                work.left += 1;
+                            else if (has_autohide(ABE_RIGHT))
+                                work.right -= 1;
+                        }
+                    }
+                    info->ptMaxPosition.x = work.left - bounds.left;
+                    info->ptMaxPosition.y = work.top - bounds.top;
+                    info->ptMaxSize.x = work.right - work.left;
+                    info->ptMaxSize.y = work.bottom - work.top;
+                    if (!resource->max_width && info->ptMaxTrackSize.x < info->ptMaxSize.x)
+                        info->ptMaxTrackSize.x = info->ptMaxSize.x;
+                    if (!resource->max_height && info->ptMaxTrackSize.y < info->ptMaxSize.y)
+                        info->ptMaxTrackSize.y = info->ptMaxSize.y;
+                }
+            }
             const int dpi = static_cast<int>(query_window_dpi(window));
             if (resource->min_width)
                 info->ptMinTrackSize.x = MulDiv(resource->min_width, dpi, 96);

@@ -467,6 +467,35 @@ int main(void) {
     }
     assert(nk_window_destroy(owned_window) == NK_ERROR_INVALID_HANDLE);
     assert(nk_window_destroy(window) == NK_ERROR_INVALID_HANDLE);
+
+    // Maximizing a borderless resizable window must fit the monitor work area (not cover the taskbar).
+    {
+        nk_window_options borderless_options = options;
+        borderless_options.flags = NK_WINDOW_RESIZABLE | NK_WINDOW_BORDERLESS;
+        borderless_options.title = "NativeKit borderless maximize test";
+        nk_window borderless_window = NK_INVALID_HANDLE;
+        assert(nk_window_create(&borderless_options, &borderless_window) == NK_OK);
+        assert(nk_window_maximize(borderless_window) == NK_OK);
+        HWND borderless_hwnd = FindWindowW(NULL, L"NativeKit borderless maximize test");
+        assert(borderless_hwnd != NULL);
+        assert(IsZoomed(borderless_hwnd));
+        RECT window_rect = {0};
+        RECT client_rect = {0};
+        assert(GetWindowRect(borderless_hwnd, &window_rect));
+        assert(GetClientRect(borderless_hwnd, &client_rect));
+        HMONITOR mon = MonitorFromWindow(borderless_hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mon_info = {0};
+        mon_info.cbSize = sizeof(mon_info);
+        assert(mon != NULL && GetMonitorInfoW(mon, &mon_info));
+        assert(window_rect.left == mon_info.rcWork.left);
+        assert(window_rect.top == mon_info.rcWork.top);
+        assert(window_rect.right == mon_info.rcWork.right);
+        assert(window_rect.bottom == mon_info.rcWork.bottom);
+        assert(client_rect.right == mon_info.rcWork.right - mon_info.rcWork.left);
+        assert(client_rect.bottom == mon_info.rcWork.bottom - mon_info.rcWork.top);
+        assert(nk_window_destroy(borderless_window) == NK_OK);
+    }
+
     nk_shutdown();
     return 0;
 }
