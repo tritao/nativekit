@@ -1986,27 +1986,45 @@ EM_JS(void, nk_web_fetch_resource, (const char *uri, double request), {
                          [request, result, pointer || 0, size || 0]);
     };
     try {
+        const address = UTF8ToString(uri);
         const options = {credentials: "same-origin"};
         if (controller)
             options.signal = controller.signal;
-        fetch(UTF8ToString(uri), options).then(response => {
-            if (!response.ok) {
+        // A connection that drops while the page loads would otherwise lose the resource for good.
+        // An answer from the server is final, whatever its status, and so is a local address that
+        // cannot be read.
+        const waits = new Request(address).url.startsWith("http") ? [250, 1000, 3000] : [];
+        const read = attempt => fetch(address, options)
+            .then(response => response.ok ? response.arrayBuffer() : null)
+            .catch(error => {
+                if (attempt >= waits.length || (controller && controller.signal.aborted))
+                    throw error;
+                return new Promise(resolve => {
+                    const timer = setTimeout(resolve, waits[attempt]);
+                    // Cancelling ends the wait; the next fetch then rejects at once.
+                    if (controller)
+                        controller.signal.addEventListener("abort", () => {
+                            clearTimeout(timer);
+                            resolve();
+                        }, {once: true});
+                }).then(() => read(attempt + 1));
+            });
+        read(0).then(buffer => {
+            if (!buffer) {
                 complete(-1, 0, 0);
                 return;
             }
-            return response.arrayBuffer().then(buffer => {
-                const bytes = new Uint8Array(buffer);
-                if (bytes.length > 0xffffffff) {
-                    complete(-8, 0, 0);
-                    return;
-                }
-                const pointer = bytes.length ? _malloc(bytes.length) : 0;
-                if (pointer)
-                    HEAPU8.set(bytes, pointer);
-                complete(0, pointer, bytes.length);
-                if (pointer)
-                    _free(pointer);
-            });
+            const bytes = new Uint8Array(buffer);
+            if (bytes.length > 0xffffffff) {
+                complete(-8, 0, 0);
+                return;
+            }
+            const pointer = bytes.length ? _malloc(bytes.length) : 0;
+            if (pointer)
+                HEAPU8.set(bytes, pointer);
+            complete(0, pointer, bytes.length);
+            if (pointer)
+                _free(pointer);
         }).catch(() => complete(-1, 0, 0));
     } catch (error) {
         complete(-1, 0, 0);
