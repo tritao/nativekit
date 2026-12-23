@@ -60,8 +60,8 @@ later than the events around them.
 - **Latency**: from the start of the callback to that presentation time. Input waits before the callback are not in it.
 - **`boundWithEarliestStart`**: submissions that would still miss the 12 ms wait if the render thread could start when the
   callback does. It is a bound: it moves all of the frame's render work, including the UI's own drawing.
-- **Throttled share**: GTK frames acknowledged four to seven refreshes after paint end. Muffin's source does this to a
-  fully covered window. `compare.py` leaves out runs above 5% and lists them; `--throttled 1` keeps them.
+- **Throttled share**: GTK frames acknowledged four to seven refreshes after paint end. Muffin's source has
+  such a timer for fully covered windows, but the cause here is not confirmed (see the findings). `compare.py` leaves out runs above 5% and lists them; `--throttled 1` keeps them.
 - Medians and p95 are of separate distributions and do not add up.
 
 ## Experiments

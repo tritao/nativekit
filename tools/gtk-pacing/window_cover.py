@@ -1,7 +1,7 @@
 """How much of a process tree's largest window other windows cover, on X11.
 
-Muffin and Mutter throttle a fully covered window: they acknowledge its frames from a timer of six refreshes. A run whose
-window was covered measures that timer, so gpu_clients.py samples this while the command runs.
+Muffin's source acknowledges the frames of a fully covered window from a timer of six refreshes, so gpu_clients.py samples
+this while the command runs. It compares window rectangles only: transparency and window shapes are ignored.
 """
 
 import re

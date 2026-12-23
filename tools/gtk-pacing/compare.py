@@ -29,7 +29,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs")
     parser.add_argument("--throttled", type=float, default=.05, metavar="SHARE",
-                        help="leave out runs in which more GTK frames than this were acknowledged as a covered window's are")
+                        help="leave out runs in which more GTK frames than this were acknowledged 4 to 7 refreshes late")
     options = parser.parse_args()
     with open(options.runs) as source:
         rows = [json.loads(line) for line in source]
