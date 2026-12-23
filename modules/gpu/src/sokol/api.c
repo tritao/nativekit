@@ -19,6 +19,7 @@ const nk_sokol_api *nk_sokol_get_api(void) {
         api.draw_ex = sg_draw_ex;
 #if defined(NK_SOKOL_BACKEND_GLCORE) && defined(__linux__)
         api.draw_indexed_indirect = nk_sokol_draw_indexed_indirect;
+        api.multi_draw_indexed_indirect = nk_sokol_multi_draw_indexed_indirect;
 #endif
         api.transfer = nk_sokol_transfer_get_api();
         api.runtime_acquire = nk_sokol_runtime_acquire;

@@ -5187,24 +5187,73 @@ uint32_t nkgpu_supports_draw_indexed_indirect(nkgpu_renderer r) {
     return rs && rs->value.state != RendererState::Lost && activate_renderer(r) == NKGPU_OK &&
            selected_api && selected_api->draw_indexed_indirect && selected_api->query_features().compute;
 }
-nkgpu_result nkgpu_draw_indexed_indirect(nkgpu_renderer r, nkgpu_buffer commands, uint32_t offset) {
+uint32_t nkgpu_supports_multi_draw_indexed_indirect(nkgpu_renderer r) {
+    return nkgpu_supports_draw_indexed_indirect(r) && selected_api->multi_draw_indexed_indirect;
+}
+
+constexpr uint32_t INDEXED_INDIRECT_COMMAND_SIZE = 20;
+
+/* Checks the pass, index binding and command range shared by the indexed indirect draws. */
+static nkgpu_result resolve_indirect_commands(nkgpu_renderer r, nkgpu_buffer commands,
+                                              uint32_t offset, uint32_t draw_count, uint32_t stride,
+                                              sg_buffer &out_buffer) {
     const auto pass = require_active_pass(r);
     if (pass != NKGPU_OK)
         return pass;
-    auto &renderer = renderer_pool.get(r)->value;
+    const auto &renderer = renderer_pool.get(r)->value;
     if (renderer.compute_pass || renderer.copy_pass || !renderer.bindings.index_buffer.id ||
         renderer.bindings.index_buffer_offset != 0)
         return fail(NKGPU_ERROR_WRONG_STATE, "indirect draw requires an index buffer at offset zero");
     auto *buffer = buffer_pool.get(commands);
     if (!buffer || buffer->value.owner != r)
         return fail(NKGPU_ERROR_INVALID_HANDLE, "invalid indirect command buffer");
+    // Only the last command's own bytes have to fit, not its whole stride.
+    const uint64_t bytes = draw_count ? uint64_t(draw_count - 1) * stride +
+                                            INDEXED_INDIRECT_COMMAND_SIZE
+                                      : 0;
     if (!(buffer->value.usage & NKGPU_BUFFER_STORAGE) || offset % 4 ||
-        offset > buffer->value.size || buffer->value.size - offset < 20)
+        offset > buffer->value.size || buffer->value.size - offset < bytes)
         return fail(NKGPU_ERROR_INVALID_ARGUMENT, "invalid indexed indirect command range or usage");
+    out_buffer = buffer->value.object;
+    return NKGPU_OK;
+}
+nkgpu_result nkgpu_draw_indexed_indirect(nkgpu_renderer r, nkgpu_buffer commands, uint32_t offset) {
+    sg_buffer buffer{};
+    const auto resolved =
+        resolve_indirect_commands(r, commands, offset, 1, INDEXED_INDIRECT_COMMAND_SIZE, buffer);
+    if (resolved != NKGPU_OK)
+        return resolved;
     if (!selected_api->draw_indexed_indirect || !selected_api->query_features().compute)
         return fail(NKGPU_ERROR_UNSUPPORTED, "indexed indirect draws unavailable");
+    auto &renderer = renderer_pool.get(r)->value;
     sg_apply_bindings(&renderer.bindings);
-    if (!selected_api->draw_indexed_indirect(buffer->value.object, offset, renderer.indirect_barrier))
+    if (!selected_api->draw_indexed_indirect(buffer, offset, renderer.indirect_barrier))
+        return fail(NKGPU_ERROR_WRONG_STATE, "invalid indexed indirect draw state");
+    renderer.indirect_barrier = false;
+    ++renderer.draw_calls;
+    return NKGPU_OK;
+}
+nkgpu_result nkgpu_multi_draw_indexed_indirect(nkgpu_renderer r, nkgpu_buffer commands,
+                                               uint32_t offset, uint32_t draw_count,
+                                               uint32_t stride) {
+    const auto pass = require_active_pass(r);
+    if (pass != NKGPU_OK)
+        return pass;
+    if (!selected_api->multi_draw_indexed_indirect || !selected_api->query_features().compute)
+        return fail(NKGPU_ERROR_UNSUPPORTED, "indexed indirect multi-draws unavailable");
+    if (!stride)
+        stride = INDEXED_INDIRECT_COMMAND_SIZE;
+    if (stride < INDEXED_INDIRECT_COMMAND_SIZE || stride % 4 || stride > INT32_MAX)
+        return fail(NKGPU_ERROR_INVALID_ARGUMENT, "invalid indexed indirect command stride");
+    sg_buffer buffer{};
+    const auto resolved =
+        resolve_indirect_commands(r, commands, offset, draw_count, stride, buffer);
+    if (resolved != NKGPU_OK || !draw_count)
+        return resolved;
+    auto &renderer = renderer_pool.get(r)->value;
+    sg_apply_bindings(&renderer.bindings);
+    if (!selected_api->multi_draw_indexed_indirect(buffer, offset, draw_count, stride,
+                                                   renderer.indirect_barrier))
         return fail(NKGPU_ERROR_WRONG_STATE, "invalid indexed indirect draw state");
     renderer.indirect_barrier = false;
     ++renderer.draw_calls;

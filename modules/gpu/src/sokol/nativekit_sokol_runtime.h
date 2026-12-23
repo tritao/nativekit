@@ -9,6 +9,8 @@
 #define NK_SOKOL_RUNTIME_CAT2(a, b) a##b
 #define NK_SOKOL_RUNTIME_CAT(a, b) NK_SOKOL_RUNTIME_CAT2(a, b)
 #define nk_sokol_draw_indexed_indirect NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, draw_indexed_indirect)
+#define nk_sokol_multi_draw_indexed_indirect                                                       \
+    NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, multi_draw_indexed_indirect)
 #define nk_sokol_runtime_acquire NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, acquire)
 #define nk_sokol_runtime_is_compatible NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, is_compatible)
 #define nk_sokol_runtime_release NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, release)
@@ -34,6 +36,8 @@ extern "C" {
 #endif
 
 int nk_sokol_draw_indexed_indirect(sg_buffer commands, uint32_t offset, bool barrier);
+int nk_sokol_multi_draw_indexed_indirect(sg_buffer commands, uint32_t offset, uint32_t draw_count,
+                                         uint32_t stride, bool barrier);
 
 /* Internal NativeKit-wide lease for Sokol's process-global runtime. */
 /*

@@ -32,6 +32,9 @@ typedef struct nk_sokol_api {
     void (*draw_ex)(int base_element, int num_elements, int num_instances, int base_vertex,
                     int base_instance);
     int (*draw_indexed_indirect)(sg_buffer commands, uint32_t offset, bool barrier);
+    /* NULL where the backend has no native multi-draw. `stride` is never zero. */
+    int (*multi_draw_indexed_indirect)(sg_buffer commands, uint32_t offset, uint32_t draw_count,
+                                       uint32_t stride, bool barrier);
     const nk_sokol_transfer_api *transfer;
     int (*runtime_acquire)(const sg_desc *desc, nk_graphics_device device, uint64_t native_device);
     int (*runtime_is_compatible)(const sg_desc *desc, nk_graphics_device device,

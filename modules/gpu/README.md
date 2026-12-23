@@ -290,3 +290,38 @@ Stream buffers can be created during a pass owned by the same renderer.
 `nkgpu_frame_abort` closes any active pass and advances the backend frame without
 presenting. It also discards uploads made while recording an unsubmitted batch.
 The caller must release the batch and cancel any acquired surface frame.
+
+### Indexed indirect draws
+
+A compute pass can generate draws in a storage buffer. Each command is five
+little-endian words: index count, instance count, first index, signed base
+vertex and base instance. `nkgpu_draw_indexed_indirect()` consumes one command,
+and `nkgpu_multi_draw_indexed_indirect()` consumes `draw_count` of them, `stride`
+bytes apart (0 means tightly packed), in one backend call:
+
+```c
+if (nkgpu_supports_multi_draw_indexed_indirect(renderer))
+    result = nkgpu_multi_draw_indexed_indirect(renderer, commands, 0, count, 0);
+else if (nkgpu_supports_draw_indexed_indirect(renderer))
+    for (uint32_t i = 0; result == NKGPU_OK && i < count; ++i)
+        result = nkgpu_draw_indexed_indirect(renderer, commands, i * 20);
+else
+    result = draw_from_the_cpu();
+```
+
+Both are currently available on desktop OpenGL 4.3 or later on Linux. Other
+backends report 0 from the queries and `NKGPU_ERROR_UNSUPPORTED` from the draws;
+NativeKit does not emulate the multi-draw with a loop.
+
+- Create the command buffer with `NKGPU_BUFFER_STORAGE`, and bind the index buffer
+  at offset zero; `first index` selects the range.
+- Pipeline, bindings and uniforms are shared by every command of a multi-draw.
+  Select per-draw data with the base instance and a per-instance vertex buffer.
+  The portable API does not expose a draw index to shaders.
+- NativeKit checks that the commands lie in the buffer, not what they contain.
+  Set the instance count to zero to cull a draw while keeping its position.
+- Barriers for commands, vertices and indices written by `nkgpu_dispatch()` are
+  issued by the draw. End the compute pass before beginning the render pass.
+- The draws are immediate calls. They have no command-stream record, so
+  `nkgpu_submit_commands()` and sealed batches cannot contain them.
+- A multi-draw counts once in `nkgpu_renderer_stats.draw_calls`.

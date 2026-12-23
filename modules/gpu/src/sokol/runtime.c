@@ -630,7 +630,8 @@ static int buffer_transfer_info(sg_buffer buffer, uint32_t *out_buffer) {
 }
 
 #if defined(NK_SOKOL_BACKEND_GLCORE) && defined(__linux__)
-int nk_sokol_draw_indexed_indirect(sg_buffer commands, uint32_t offset, bool barrier) {
+int nk_sokol_multi_draw_indexed_indirect(sg_buffer commands, uint32_t offset, uint32_t draw_count,
+                                         uint32_t stride, bool barrier) {
     uint32_t buffer = 0;
     if (!_sg.use_indexed_draw || _sg.gl.cache.cur_ib_offset != 0 ||
         !buffer_transfer_info(commands, &buffer) || _sg_check_skip_draw(1, 1))
@@ -646,10 +647,19 @@ int nk_sokol_draw_indexed_indirect(sg_buffer commands, uint32_t offset, bool bar
     GLint previous = 0;
     glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &previous);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffer);
-    glDrawElementsIndirect(_sg.gl.cache.cur_primitive_type, _sg.gl.cache.cur_index_type,
-                           (const void *)(uintptr_t)offset);
+    if (draw_count == 1)
+        glDrawElementsIndirect(_sg.gl.cache.cur_primitive_type, _sg.gl.cache.cur_index_type,
+                               (const void *)(uintptr_t)offset);
+    else
+        glMultiDrawElementsIndirect(_sg.gl.cache.cur_primitive_type, _sg.gl.cache.cur_index_type,
+                                    (const void *)(uintptr_t)offset, (GLsizei)draw_count,
+                                    (GLsizei)stride);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, (GLuint)previous);
     return 1;
+}
+
+int nk_sokol_draw_indexed_indirect(sg_buffer commands, uint32_t offset, bool barrier) {
+    return nk_sokol_multi_draw_indexed_indirect(commands, offset, 1, 20, barrier);
 }
 #endif
 

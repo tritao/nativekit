@@ -269,6 +269,26 @@ if(NK_BUILD_TESTS)
                 TIMEOUT 120
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;NO_AT_BRIDGE=1")
 
+            add_executable(nativekit_gpu_multi_draw_indirect_smoke_test
+                tests/multi_draw_indirect_smoke.cpp)
+            target_compile_features(nativekit_gpu_multi_draw_indirect_smoke_test PRIVATE cxx_std_17)
+            target_link_libraries(nativekit_gpu_multi_draw_indirect_smoke_test PRIVATE NativeKit::gpu
+                NativeKit::nativekit)
+            add_test(NAME nativekit_gpu_multi_draw_indirect_smoke
+                COMMAND ${NKGPU_XVFB_RUN} -a
+                    $<TARGET_FILE:nativekit_gpu_multi_draw_indirect_smoke_test>)
+            set(_nkgpu_multi_draw_tests nativekit_gpu_multi_draw_indirect_smoke)
+            if(NK_BUILD_GPU_BACKEND_MATRIX)
+                add_test(NAME nativekit_gpu_multi_draw_indirect_smoke_gles3
+                    COMMAND ${NKGPU_XVFB_RUN} -a
+                        $<TARGET_FILE:nativekit_gpu_multi_draw_indirect_smoke_test> --gles3)
+                list(APPEND _nkgpu_multi_draw_tests nativekit_gpu_multi_draw_indirect_smoke_gles3)
+            endif()
+            set_tests_properties(${_nkgpu_multi_draw_tests} PROPERTIES
+                LABELS "graphics;gpu"
+                TIMEOUT 120
+                ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;NO_AT_BRIDGE=1")
+
             add_executable(nativekit_gpu_color_mask_smoke_test tests/color_mask_smoke.cpp)
             target_compile_features(nativekit_gpu_color_mask_smoke_test PRIVATE cxx_std_17)
             target_link_libraries(nativekit_gpu_color_mask_smoke_test PRIVATE NativeKit::gpu
