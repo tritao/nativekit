@@ -275,6 +275,17 @@ if(NK_BUILD_TESTS)
                 TIMEOUT 120
                 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;NO_AT_BRIDGE=1")
 
+            add_executable(nativekit_gpu_attachment_cache_smoke_test tests/attachment_cache_smoke.cpp)
+            target_compile_features(nativekit_gpu_attachment_cache_smoke_test PRIVATE cxx_std_17)
+            target_link_libraries(nativekit_gpu_attachment_cache_smoke_test PRIVATE NativeKit::gpu
+                NativeKit::nativekit)
+            add_test(NAME nativekit_gpu_attachment_cache_smoke
+                COMMAND ${NKGPU_XVFB_RUN} -a $<TARGET_FILE:nativekit_gpu_attachment_cache_smoke_test>)
+            set_tests_properties(nativekit_gpu_attachment_cache_smoke PROPERTIES
+                LABELS "graphics;gpu"
+                TIMEOUT 120
+                ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;NO_AT_BRIDGE=1")
+
             add_test(NAME nativekit_gpu_shader_table
                 COMMAND ${NKGPU_XVFB_RUN} -a $<TARGET_FILE:nativekit_gpu_shader_table_test>)
             set_tests_properties(nativekit_gpu_shader_table PROPERTIES
