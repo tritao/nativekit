@@ -3,6 +3,7 @@
 
 #include "api_internal.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -351,9 +352,16 @@ extern "C" nkcanvas_result nkcanvas_text_layout_set_paint_runs(nkcanvas_resource
     if (paint == slot->text_paint_runs)
         return NKCANVAS_OK;
     ++slot->text_content_revision;
-    // Marks and lines are geometry, prepared again; colors alone recolor what is prepared.
-    const bool geometry = nkcanvas::paint_runs_draw_quads(paint) ||
-                          nkcanvas::paint_runs_draw_quads(slot->text_paint_runs);
+    // Marks and lines are geometry, prepared again, and so are quads a color covers only part of;
+    // other colors recolor what is prepared.
+    const bool geometry =
+        nkcanvas::paint_runs_draw_quads(paint) ||
+        nkcanvas::paint_runs_draw_quads(slot->text_paint_runs) ||
+        nkcanvas::paint_runs_cut_glyphs(slot->text_glyphs, paint) ||
+        std::any_of(slot->scaled_text_glyphs.begin(), slot->scaled_text_glyphs.end(),
+                    [&](const auto &entry) {
+                        return nkcanvas::paint_runs_cut_glyphs(entry.second, paint);
+                    });
     slot->text_paint_runs = std::move(paint);
     slot->visible_text_glyphs.clear();
     if (geometry) {

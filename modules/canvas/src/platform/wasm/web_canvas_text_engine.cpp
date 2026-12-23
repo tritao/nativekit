@@ -2198,9 +2198,10 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
                     {0, 4, start, end, kind});
     };
 
-    // A run is rasterized once, so its letters keep their joined shapes; its quad is cut at the
-    // graphemes' edges, each piece naming its grapheme, so a color range tints exactly its
-    // graphemes as per-glyph quads would.
+    // A run is rasterized once, so its letters keep their joined shapes, and drawn as one quad.
+    // When a paint run covers only part of it, the quad is cut at the graphemes' edges, each piece
+    // naming its grapheme, so a color range tints exactly its graphemes as per-glyph quads would.
+    // Only then are the edges needed, which the browser lays the text out to answer.
     auto emit_run = [&](const LineRecord &line, const VisualRun &run, float line_x,
                         float baseline_y) {
         const StyleSpan &style = layout->spans[run.span];
@@ -2243,6 +2244,10 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
             }
         };
 
+        if (!paint_runs_split(ranges, run.cp_start, run.cp_end)) {
+            emit_columns(0, raster->w, {run.cp_start, run.cp_end, 0.0f, 0.0f, run.rtl});
+            return;
+        }
         std::vector<const GraphemeEdge *> pieces;
         for (const auto &edge : state_->line_edges(*layout, line))
             if (edge.start >= run.cp_start && edge.end <= run.cp_end)
@@ -2567,6 +2572,18 @@ TextCaret TextEngine::caret(TextPosition position) const {
     const int32_t requested = state_->offset_of(*layout, position);
     float x = line.x;
     uint8_t direction = layout->rtl ? kDirectionRtl : kDirectionLtr;
+    const auto caret_at = [&]() -> TextCaret {
+        if (!layout->grid_positions.empty() &&
+            static_cast<std::size_t>(requested) < layout->grid_positions.size())
+            x = layout->grid_positions[static_cast<std::size_t>(requested)];
+        return {x, line.y + line.baseline, -line.ascent, line.descent, 0.0f, direction};
+    };
+    // The start of a left-to-right line is its first stop, wherever its graphemes' edges are.
+    if (!layout->rtl && position.offset == line.cp_start && !line.runs.empty() &&
+        (position.affinity == 0 || position.affinity == kAffinitySol)) {
+        x = line.x + line.runs.front().x;
+        return caret_at();
+    }
     int32_t nearest_distance = std::numeric_limits<int32_t>::max();
     state_->walk_carets(
         *layout, line, [&](float stop_x, float, const CaretSide &left, const CaretSide &right) {
@@ -2588,10 +2605,7 @@ TextCaret TextEngine::caret(TextPosition position) const {
             }
             return false;
         });
-    if (!layout->grid_positions.empty() &&
-        static_cast<std::size_t>(requested) < layout->grid_positions.size())
-        x = layout->grid_positions[static_cast<std::size_t>(requested)];
-    return {x, line.y + line.baseline, -line.ascent, line.descent, 0.0f, direction};
+    return caret_at();
 }
 
 void TextEngine::set_code_word_boundaries(bool enabled) {

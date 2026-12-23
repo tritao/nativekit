@@ -73,10 +73,26 @@ bool valid_paint_runs(const TextPaintRuns &runs) {
     return true;
 }
 
+bool paint_runs_split(const TextPaintRuns &runs, int32_t start, int32_t end) {
+    auto run = std::partition_point(runs.begin(), runs.end(), [&](const TextPaintRun &value) {
+        return value.end <= start;
+    });
+    return run != runs.end() && run->start < end && (run->start > start || run->end < end);
+}
+
 bool paint_runs_draw_quads(const TextPaintRuns &runs) {
     return std::any_of(runs.begin(), runs.end(), [](const TextPaintRun &run) {
         return (run.flags & (TextPaintUnderline | TextPaintStrikethrough | TextPaintMark)) != 0;
     });
+}
+
+bool paint_runs_cut_glyphs(const PreparedGlyphs &glyphs, const TextPaintRuns &runs) {
+    return std::any_of(
+        glyphs.source_ranges.begin(), glyphs.source_ranges.end(),
+        [&](const GlyphSourceRange &source) {
+            return source.kind == GlyphQuadKind::Glyph &&
+                   paint_runs_split(runs, source.start, source.end);
+        });
 }
 
 void apply_paint_colors(PreparedGlyphs &glyphs, GlyphTint base, const TextPaintRuns &runs) {

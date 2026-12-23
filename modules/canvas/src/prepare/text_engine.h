@@ -192,8 +192,14 @@ struct TextPaintRun {
 using TextPaintRuns = std::vector<TextPaintRun>;
 
 NKCANVAS_INTERNAL_API bool valid_paint_runs(const TextPaintRuns &runs);
+/** Whether a run starts or ends inside [start, end). */
+bool paint_runs_split(const TextPaintRuns &runs, int32_t start, int32_t end);
 /** Whether any run draws a mark or a decoration, which glyph preparation adds as quads. */
 bool paint_runs_draw_quads(const TextPaintRuns &runs);
+/** Whether a glyph quad reaches past the start or end of a run, so that no one color is right for
+ * it and the text must be prepared again for the runs. */
+NKCANVAS_INTERNAL_API bool paint_runs_cut_glyphs(const PreparedGlyphs &glyphs,
+                                                 const TextPaintRuns &runs);
 /** Recolors geometry in place without shaping or rasterization. */
 void apply_paint_colors(PreparedGlyphs &glyphs, GlyphTint base, const TextPaintRuns &runs);
 

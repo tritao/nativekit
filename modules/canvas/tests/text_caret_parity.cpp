@@ -195,6 +195,34 @@ std::string two_lines(TextEngine &engine) {
     return counts == "0:M0D1 1:M1D2" ? "" : "quads per line: " + counts;
 }
 
+// Colors that start and end inside words, over text prepared without them: either every glyph quad lies on one side of
+// each end, so recoloring does, or the prepared text reports that it must be prepared again. Prepared with the colors,
+// each quad has one.
+std::string partial_colors(TextEngine &engine) {
+    TextLayoutOptions options;
+    options.font_size = 16.0f;
+    options.wrap = TextWrapMode::None;
+    TextLayoutResult layout;
+    if (!engine.layout_utf8("plain words", 4096.0f, options, &layout)) return "no layout";
+    const TextPaintRuns whole = {painted(0, 11, TextPaintColor)};
+    const TextPaintRuns part = {painted(2, 4, TextPaintColor), painted(7, 11, TextPaintColor)};
+    const auto publish = [&](const TextPaintRuns &paint) {
+        return engine.published_glyphs(layout.id, 0.0f, 0.0f, 1.0f, GlyphMode::Alpha, {}, paint);
+    };
+    const auto crosses = [&](const PreparedGlyphs &glyphs) {
+        for (const auto &source : glyphs.source_ranges)
+            for (const int32_t end : {2, 4, 7})
+                if (source.start < end && source.end > end) return true;
+        return false;
+    };
+    const auto plain = publish({}), all = publish(whole), colored = publish(part);
+    if (!plain || !all || !colored || plain->source_ranges.empty()) return "no glyphs";
+    if (paint_runs_cut_glyphs(*plain, whole) || paint_runs_cut_glyphs(*all, {})) return "a color over all of it cuts it";
+    if (paint_runs_cut_glyphs(*plain, part) != crosses(*plain)) return "a cut quad is not reported";
+    if (crosses(*colored) || paint_runs_cut_glyphs(*colored, part)) return "a quad has two colors";
+    return "";
+}
+
 // Where inline objects sit: each one's width, its top from the baseline and its height, and then the line's height, a
 // tall object raising it. Objects centre on half the cap height of the text after them, else before them.
 std::string object_boxes(TextEngine &engine) {
@@ -248,6 +276,11 @@ int main() {
     if (!lines.empty()) {
         ++failures;
         std::fprintf(stderr, "two-line paint: %s\n", lines.c_str());
+    }
+    const std::string colors = partial_colors(engine);
+    if (!colors.empty()) {
+        ++failures;
+        std::fprintf(stderr, "partial colors: %s\n", colors.c_str());
     }
     const std::string boxes = object_boxes(engine);
     if (boxes != "40,-29,24 20,-57,80 28,-31,28 80") {
