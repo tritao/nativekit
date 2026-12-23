@@ -1,7 +1,12 @@
 add_library(nativekit_gpu ${NK_LIBRARY_TYPE} src/adapter.cpp)
 add_library(NativeKit::gpu ALIAS nativekit_gpu)
 target_compile_features(nativekit_gpu PRIVATE cxx_std_20)
-target_compile_definitions(nativekit_gpu PRIVATE NKGPU_BUILDING_LIBRARY)
+set(NKGPU_BUFFER_CAPACITY 32768 CACHE STRING "Process-wide NativeKit GPU buffer slot budget")
+if(NOT NKGPU_BUFFER_CAPACITY MATCHES "^[1-9][0-9]*$" OR NKGPU_BUFFER_CAPACITY GREATER 65535)
+    message(FATAL_ERROR "NKGPU_BUFFER_CAPACITY must be an integer between 1 and 65535")
+endif()
+target_compile_definitions(nativekit_gpu PRIVATE NKGPU_BUILDING_LIBRARY
+    NKGPU_BUFFER_CAPACITY=${NKGPU_BUFFER_CAPACITY})
 if(NK_ENABLE_NO_EXCEPTIONS)
     target_compile_definitions(nativekit_gpu PRIVATE NK_ENABLE_NO_EXCEPTIONS=1)
     if(MSVC)

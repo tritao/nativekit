@@ -37,7 +37,9 @@ EM_JS(int, nkgpu_exclusive_webgl_canvas, (), {
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
+#include <deque>
 #include <limits>
+#include <type_traits>
 #include <mutex>
 #include <new>
 #include <string>
@@ -49,7 +51,11 @@ EM_JS(int, nkgpu_exclusive_webgl_canvas, (), {
  * GPU buffers the process may hold at once, across every renderer. NativeKit's
  * handle table and Sokol's buffer pool share this capacity.
  */
-constexpr size_t kBufferPoolSize = 32768;
+#ifndef NKGPU_BUFFER_CAPACITY
+#define NKGPU_BUFFER_CAPACITY 32768
+#endif
+constexpr size_t kBufferPoolSize = NKGPU_BUFFER_CAPACITY;
+static_assert(kBufferPoolSize > 0 && kBufferPoolSize <= 0xffff);
 
 /**
  * Sampled/render-target/storage images the process may hold at once. A scene
@@ -138,9 +144,36 @@ template <class T, Kind K, size_t N, bool Expandable = false> struct Pool {
     };
     std::vector<Slot> slots;
 
-    Pool() : slots(N) {}
+    // Buffer slots are hot. Rotate free slots to spread generation wear.
+    struct FreeBuffers {
+        std::deque<uint32_t> indices;
+        size_t used = 0, peak = 0;
+    };
+    struct Empty {};
+    [[no_unique_address]] std::conditional_t<K == BufferKind, FreeBuffers, Empty> buffers;
+    Pool() : slots(N) {
+        if constexpr (K == BufferKind)
+            for (uint32_t i = 0; i < N; ++i) buffers.indices.push_back(i);
+    }
+    void recycle(Slot &s) {
+        if constexpr (K == BufferKind) {
+            --buffers.used;
+            if (!s.generation_exhausted)
+                buffers.indices.push_back(static_cast<uint32_t>(&s - slots.data()));
+        }
+    }
 
     template <class U> Handle add(U &&value) {
+        if constexpr (K == BufferKind) {
+            if (buffers.indices.empty()) return 0;
+            const auto i = buffers.indices.front();
+            buffers.indices.pop_front();
+            buffers.peak = std::max(buffers.peak, ++buffers.used);
+            auto &slot = slots[i];
+            slot.value = std::forward<U>(value);
+            slot.active = true;
+            return (uint32_t(K) << 28) | (uint32_t(slot.generation) << 16) | (i + 1);
+        }
         for (uint32_t i = 0; i < slots.size(); ++i)
             /* A retired slot still holds backend objects awaiting release. */
             if (!slots[i].active && !slots[i].pins && !slots[i].retired &&
@@ -195,6 +228,7 @@ template <class T, Kind K, size_t N, bool Expandable = false> struct Pool {
         s.retired = false;
         advance_generation(s);
         s.value = T{};
+        recycle(s);
     }
     /* Final release of a retired slot once its last pin is gone. */
     void release(Slot &s) {
@@ -203,6 +237,7 @@ template <class T, Kind K, size_t N, bool Expandable = false> struct Pool {
         s.pins = 0;
         advance_generation(s);
         s.value = T{};
+        recycle(s);
     }
 };
 
@@ -1006,7 +1041,13 @@ static nkgpu_result fail(nkgpu_result code, const char *format, ...) {
  * diagnostic it logs synchronously from inside the failing sg_make_*() call,
  * so callers get "buffer creation failed: buffer pool exhausted" instead of
  * a bare "buffer creation failed" that does not say which pool ran out. */
-static nkgpu_result fail_creation(nkgpu_result code, const char *what) {
+static nkgpu_result fail_creation(nkgpu_result code, const char *what, bool buffer = false) {
+    if (buffer && buffer_pool.buffers.indices.empty()) {
+        if (selected_api && selected_api->clear_last_log_message)
+            selected_api->clear_last_log_message();
+        return fail(code, "%s: buffer pool exhausted (used=%zu, capacity=%zu)", what,
+                    buffer_pool.buffers.used, kBufferPoolSize);
+    }
     const char *detail =
         selected_api && selected_api->last_log_message ? selected_api->last_log_message() : nullptr;
     const nkgpu_result result =
@@ -1653,6 +1694,19 @@ void nkgpu_test_fail_next_present(void) {
 }
 
 int32_t nkgpu_test_generation_exhaustion(void) {
+    Pool<uint32_t, BufferKind, 2> rotating;
+    const auto first = rotating.add(1);
+    auto *slot = rotating.get(first);
+    if (!slot) return 0;
+    slot->pins = 1;
+    rotating.remove(*slot);
+    const auto second = rotating.add(2);
+    if (!second || rotating.add(3) || rotating.buffers.peak != 2 || rotating.buffers.used != 2)
+        return 0;
+    rotating.release(*slot);
+    if (rotating.buffers.used != 1 || !rotating.add(3) || rotating.get(first))
+        return 0;
+
     using TestPool = Pool<uint32_t, BufferKind, 1>;
 
     TestPool immediate;
@@ -2278,6 +2332,11 @@ nkgpu_result nkgpu_renderer_destroy(nkgpu_renderer h) {
     const nk_sokol_api *api = s->value.api;
     const nk_graphics_device device = s->value.device;
     release_frame_timing(s->value, backend_available);
+    if (std::getenv("NKGPU_TRACE_BUFFERS"))
+        std::fprintf(stderr, "NativeKit process buffers before renderer teardown: "
+                             "used=%zu peak=%zu capacity=%zu free=%zu\n",
+                     buffer_pool.buffers.used, buffer_pool.buffers.peak, kBufferPoolSize,
+                     buffer_pool.buffers.indices.size());
     destroy_owned(h, backend_available);
     renderer_pool.remove(*s);
     api->runtime_release();
@@ -2320,7 +2379,8 @@ static nkgpu_result save_buffer(Handle owner, sg_buffer object, uint32_t size,
             sg_destroy_view(value.storage_view);
         sg_destroy_buffer(object);
         record_allocation_failure(owner);
-        return fail(NKGPU_ERROR_UNKNOWN, "buffer pool full");
+        return fail(NKGPU_ERROR_OUT_OF_MEMORY, "buffer pool exhausted (used=%zu, capacity=%zu)",
+                    buffer_pool.buffers.used, kBufferPoolSize);
     }
     record_resource_created(owner, size);
     *out = h;
@@ -2354,7 +2414,7 @@ nkgpu_result nkgpu_buffer_create_stream(nkgpu_renderer r, uint32_t capacity,
     const sg_buffer object = sg_make_buffer(&desc);
     if (sg_query_buffer_state(object) != SG_RESOURCESTATE_VALID) {
         record_allocation_failure(r);
-        return fail_creation(NKGPU_ERROR_OUT_OF_MEMORY, "stream buffer creation failed");
+        return fail_creation(NKGPU_ERROR_OUT_OF_MEMORY, "stream buffer creation failed", true);
     }
     return save_buffer(r, object, capacity, usage, true, true, nullptr, out);
 }
@@ -2470,7 +2530,7 @@ nkgpu_result nkgpu_buffer_create_desc(nkgpu_renderer r, const nkgpu_buffer_desc 
     const sg_buffer object = sg_make_buffer(&native_desc);
     if (sg_query_buffer_state(object) != SG_RESOURCESTATE_VALID) {
         record_allocation_failure(r);
-        return fail_creation(NKGPU_ERROR_OUT_OF_MEMORY, "buffer creation failed");
+        return fail_creation(NKGPU_ERROR_OUT_OF_MEMORY, "buffer creation failed", true);
     }
     if (desc.data_size && (dynamic_update || native_desc.usage.write_transient)) {
         const sg_range initial_data{desc.data, desc.data_size};
@@ -2569,7 +2629,7 @@ nkgpu_result nkgpu_buffer_end(nkgpu_buffer_builder h, nkgpu_buffer *out) {
         result = save_buffer(owner, b, size, s->value.usage, false, false, s->value.data, out);
     else {
         record_allocation_failure(owner);
-        result = fail_creation(NKGPU_ERROR_OUT_OF_MEMORY, "buffer creation failed");
+        result = fail_creation(NKGPU_ERROR_OUT_OF_MEMORY, "buffer creation failed", true);
     }
     free(s->value.data);
     buffer_builder_pool.remove(*s);
