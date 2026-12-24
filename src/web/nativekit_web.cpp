@@ -1767,6 +1767,9 @@ EM_BOOL frame_loop(double, void *user_data) {
         return EM_TRUE;
     if (!surface->frame_requests.should_draw())
         return EM_FALSE;
+    // Keep the request until the frame before it ends: a surface has one open frame at a time.
+    if (nk::core::surface_has_open_frame(handle))
+        return EM_TRUE;
     auto window = get_window(surface->parent);
     if (!window || !nk::web::make_context_current(surface->context()))
         return EM_FALSE;
@@ -3343,6 +3346,15 @@ nk_result NK_CALL nk_surface_set_frame_mode(nk_handle handle, nk_surface_frame_m
     if (surface->frame_requests.continuous() || surface->frame_requests.pending())
         return arm_surface_frames(surface);
     disarm_surface_frames(surface);
+    return NK_OK;
+}
+
+/* A hint for backends that can show one frame while drawing the next; this one does not. */
+nk_result NK_CALL nk_surface_set_frame_overlap(nk_handle handle, nk_bool) {
+    if (const auto result = nk::core::require_ui_thread(); result != NK_OK)
+        return result;
+    if (!get_surface(handle))
+        return invalid_handle("invalid web surface handle");
     return NK_OK;
 }
 

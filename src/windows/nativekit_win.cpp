@@ -5521,6 +5521,15 @@ nk_result NK_CALL nk_surface_set_frame_mode(nk_handle handle, nk_surface_frame_m
     return NK_OK;
 }
 
+/* A hint for backends that can show one frame while drawing the next; this one does not. */
+nk_result NK_CALL nk_surface_set_frame_overlap(nk_handle handle, nk_bool) {
+    if (const auto result = enter_ui(); result != NK_OK)
+        return result;
+    if (!get_surface(handle))
+        return fail(NK_ERROR_INVALID_HANDLE, "invalid or stale graphics surface handle");
+    return NK_OK;
+}
+
 nk_result NK_CALL nk_surface_request_frame(nk_handle handle) {
     if (const auto result = enter_ui(); result != NK_OK)
         return result;

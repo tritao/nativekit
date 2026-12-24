@@ -671,6 +671,11 @@ animations, resize handling, and UI state changes decide when to draw instead of
 forcing permanent rendering. Native callbacks on other threads route through
 `nk_dispatch_to_app()` first.
 
+`nk_surface_set_frame_overlap()` lets the backend draw a frame while it shows the
+one before. A heavy animation can then show more frames per second, each up to a
+refresh later, so turn it on for that animation only. It is a hint: only GTK
+schedules frames this way, and other backends ignore it.
+
 Manual rendering may use explicit frame transactions instead of the
 prepare/render/present trio. `nk_surface_acquire_frame()` opens one frame,
 returns a token, and fills an `nk_surface_frame_target` that stays immutable for

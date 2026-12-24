@@ -71,7 +71,8 @@ later than the events around them.
 - `wait=MS` changes the limit of the wait.
 - `close` closes a finished frame before asking whether one is open, as the other desktop backends do, so an image that
   was already submitted cannot cost the next callback.
-- `overlap` commits the previous frame while the render thread draws the new one. It applies while GTK frames follow
+- `overlap` overlaps the frames of every surface, as an application does for one with `nk_surface_set_frame_overlap()`:
+  it commits the previous frame while the render thread draws the new one. It applies while GTK frames follow
   each other; the first frame after a pause and frames of a new size keep the default wait. A resize drops the frame
   that was being drawn at the old size, since the frame of the new size replaces it in the same GTK frame.
 

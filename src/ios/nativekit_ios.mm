@@ -1871,6 +1871,9 @@ void frame_tick(nk_handle handle) noexcept {
             disarm_surface_frames(resource);
             return;
         }
+        // Keep the request until the frame before it ends: a surface has one open frame at a time.
+        if (nk::core::surface_has_open_frame(handle))
+            return;
         resource->frame_requests.begin_frame();
         if (nk_surface_make_current(handle) != NK_OK)
             return;
@@ -3694,6 +3697,18 @@ nk_result NK_CALL nk_surface_set_frame_mode(nk_handle handle, nk_surface_frame_m
         arm_surface_frames(resource);
     else
         disarm_surface_frames(resource);
+    return NK_OK;
+}
+
+/* A hint for backends that can show one frame while drawing the next; this one does not. */
+nk_result NK_CALL nk_surface_set_frame_overlap(nk_handle handle, nk_bool) {
+    nk::core::clear_error();
+    if (const auto thread = nk::core::require_ui_thread(); thread != NK_OK)
+        return thread;
+    if (!surface(handle)) {
+        nk::core::set_error("invalid or stale iOS graphics surface handle");
+        return NK_ERROR_INVALID_HANDLE;
+    }
     return NK_OK;
 }
 

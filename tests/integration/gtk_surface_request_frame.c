@@ -147,6 +147,17 @@ int main(void) {
     pump_until_frames(&state, coalesced_count + 3);
     state.request_next = 0;
     pump_frames(&state, 80);
+
+    /* It keeps running when its frames may overlap, and settles once they may not. */
+    const int separate_count = state.count;
+    assert(nk_surface_set_frame_overlap(NK_INVALID_HANDLE, 1) == NK_ERROR_INVALID_HANDLE);
+    assert(nk_surface_set_frame_overlap(surface, 1) == NK_OK);
+    state.request_next = 1;
+    assert(nk_surface_request_frame(surface) == NK_OK);
+    pump_until_frames(&state, separate_count + 3);
+    state.request_next = 0;
+    assert(nk_surface_set_frame_overlap(surface, 0) == NK_OK);
+    pump_frames(&state, 80);
     const int settled_count = state.count;
     pump_frames(&state, 80);
     assert(state.count == settled_count);

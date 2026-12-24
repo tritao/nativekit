@@ -53,6 +53,14 @@ def main():
         result = run(bench, "overlap", *arguments)
         expect(result["outcomes"].get("overlapped", 0) > FRAMES // 2, "frames should overlap", result)
         expect(result["neverShown"] <= resizes, "overlapping must not drop a rendered frame", result)
+    # The application turns overlapping on and off for ten frames at a time.
+    result = run(bench, "", "--render-ms", "8", "--on-demand", "1", "--overlap-every", "10")
+    expect(FRAMES // 4 <= result["outcomes"].get("overlapped", 0) <= FRAMES // 2,
+           "only the frames the application asked for should overlap", result)
+    # Each time it turns off, the next frame is shown at once and replaces the one still on its way. A frame that missed
+    # the default wait can be replaced too.
+    replaced = FRAMES // 20 + result["outcomes"].get("timeout", 0)
+    expect(result["neverShown"] <= replaced, "switching must drop no other rendered frame", result)
     print("ok")
 
 

@@ -27,7 +27,7 @@ using Clock = std::chrono::steady_clock;
 struct Options {
     int width = 1320, height = 900, frames = 120, warmup = 22, drain = 8;
     double ui_ms = 2, render_ms = 2, spike_ms = 0;
-    int spike_every = 0, gpu_loops = 0, resize_every = 0;
+    int spike_every = 0, gpu_loops = 0, resize_every = 0, overlap_every = 0;
     bool on_demand = false;
 } options;
 
@@ -118,6 +118,8 @@ void NK_CALL on_frame(nk_surface surface, int32_t width, int32_t height, void *)
     state.target_height = height;
     if (options.on_demand)
         nk_surface_request_frame(surface);
+    if (options.overlap_every && state.callbacks % options.overlap_every == 0)
+        nk_surface_set_frame_overlap(surface, (state.callbacks / options.overlap_every) % 2);
     spin(options.ui_ms);
     nk_surface_frame_target target{};
     target.struct_size = sizeof(target);
@@ -149,6 +151,7 @@ bool parse(int argc, char **argv) {
                               {"--warmup", &options.warmup},
                               {"--spike-every", &options.spike_every},
                               {"--gpu-loops", &options.gpu_loops},
+                              {"--overlap-every", &options.overlap_every},
                               {"--resize-every", &options.resize_every}};
         struct {
             const char *name;

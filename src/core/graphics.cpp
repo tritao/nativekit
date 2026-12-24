@@ -41,6 +41,9 @@ nk_result NK_CALL nk_surface_set_frame_callback(nk_handle, nk_surface_frame_call
 nk_result NK_CALL nk_surface_set_frame_mode(nk_handle, nk_surface_frame_mode) {
     return unsupported_graphics();
 }
+nk_result NK_CALL nk_surface_set_frame_overlap(nk_handle, nk_bool) {
+    return unsupported_graphics();
+}
 nk_result NK_CALL nk_surface_request_frame(nk_handle) {
     return unsupported_graphics();
 }

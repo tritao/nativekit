@@ -299,8 +299,10 @@ struct GtkSurfaceResource final : nk::core::Resource {
        that owns the device, and the images this surface's frames are drawn into. */
     std::shared_ptr<nk::gtk::RenderContext> render_context;
     std::shared_ptr<nk::gtk::OffscreenFrames> offscreen;
-    /* For NK_GTK_FRAME_PACING=overlap: the submission count before the last frame callback, and the
-       GTK frame that ran it. */
+    /* Whether frames that follow each other may overlap (nk_surface_set_frame_overlap). */
+    bool overlap_frames = false;
+    /* For overlapping frames: the submission count before the last frame callback, and the GTK
+       frame that ran it. */
     uint64_t callback_sequence = 0;
     int64_t callback_gtk_frame = -1;
     nk::core::AccessibilityTree<GtkAccessibilityNode> accessibility;
@@ -2264,9 +2266,11 @@ void on_surface_tick_removed(gpointer data) {
  *   wait=MS   the same, with another limit.
  *   close     the same, but closes a frame the render thread has finished before asking whether one
  *             is open, as the Windows, macOS and Android backends do.
- *   overlap   while frames follow each other, shows the previous frame and lets the render thread
- *             draw the new one during GTK's commit and the compositor's work. The first frame after
- *             a pause, and any frame whose size changed, still wait as by default.
+ *   overlap   overlaps the frames of every surface, as nk_surface_set_frame_overlap does for one.
+ *
+ * Overlapping frames that follow each other show the previous frame and let the render thread draw
+ * the new one during GTK's commit and the compositor's work. The first frame after a pause, and any
+ * frame whose size changed, still wait as by default.
  */
 struct FramePacing {
     std::chrono::milliseconds wait{12};
@@ -2358,8 +2362,9 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
     const int target_height = gtk_widget_get_allocated_height(GTK_WIDGET(area)) * scale;
     const bool scheduled = std::exchange(resource->frame_render_scheduled, false);
     const bool pacing = nk::gtk::pacing::active() && resource->offscreen;
-    const int64_t gtk_frame =
-        pacing || frame_pacing().overlap ? gtk_frame_counter(resource->widget) : -1;
+    const bool may_overlap =
+        resource->offscreen && (resource->overlap_frames || frame_pacing().overlap);
+    const int64_t gtk_frame = pacing || may_overlap ? gtk_frame_counter(resource->widget) : -1;
     if (pacing)
         nk::gtk::pacing::watch_clock(gtk_widget_get_frame_clock(resource->widget));
     const bool size_mismatch =
@@ -2367,15 +2372,13 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
         !resource->offscreen->shown_matches_size(target_width, target_height);
     if (pacing)
         nk::gtk::pacing::record("render-begin", gtk_frame, 0, scheduled, size_mismatch);
-    const bool overlap = frame_pacing().overlap && resource->offscreen && !size_mismatch &&
-                         resource->callback_gtk_frame >= 0 &&
+    const bool overlap = may_overlap && !size_mismatch && resource->callback_gtk_frame >= 0 &&
                          gtk_frame - resource->callback_gtk_frame <= 1;
     if (resource->frame_callback &&
         (scheduled || resource->frame_requests.continuous() || size_mismatch)) {
         if (frame_pacing().close_finished)
             nk::core::finish_surface_frame_completions(resource->handle);
-        if (frame_pacing().overlap && resource->offscreen &&
-            nk::core::surface_has_open_frame(resource->handle)) {
+        if (may_overlap && nk::core::surface_has_open_frame(resource->handle)) {
             const bool shown = show_previous_frame(*resource, frame_pacing().wait);
             if (pacing)
                 nk::gtk::pacing::record("previous-shown", gtk_frame, 0, shown);
@@ -5895,6 +5898,16 @@ nk_result NK_CALL nk_surface_set_frame_mode(nk_handle handle, nk_surface_frame_m
         arm_surface_frames(resource);
     else
         disarm_surface_frames(resource);
+    return NK_OK;
+}
+
+nk_result NK_CALL nk_surface_set_frame_overlap(nk_handle handle, nk_bool enabled) {
+    if (const auto result = enter_ui(); result != NK_OK)
+        return result;
+    auto resource = surface(handle);
+    if (!resource)
+        return invalid_handle("graphics surface");
+    resource->overlap_frames = enabled != 0;
     return NK_OK;
 }
 

@@ -307,6 +307,22 @@ NK_API nk_result NK_CALL nk_surface_set_frame_callback(
 NK_API nk_result NK_CALL nk_surface_set_frame_mode(nk_surface surface, nk_surface_frame_mode mode);
 
 /**
+ * Allows a frame to be drawn while the one before it is being shown.
+ *
+ * While frames follow each other this gives rendering a whole display refresh, so a heavy animation
+ * can show more frames per second, but each frame reaches the screen up to a refresh later. Turn it
+ * on for the length of such an animation and off again for ordinary interaction. The first frame
+ * after a pause and frames of a new size are still shown as soon as they are drawn. Off by default.
+ *
+ * This is a hint: a backend that does not schedule frames this way accepts and ignores it. It
+ * applies from the next frame callback. Call on the platform executor.
+ *
+ * @return NK_OK, NK_ERROR_INVALID_HANDLE for a stale surface, or
+ *         NK_ERROR_WRONG_THREAD off the platform executor.
+ */
+NK_API nk_result NK_CALL nk_surface_set_frame_overlap(nk_surface surface, nk_bool enabled);
+
+/**
  * Records that the surface needs a frame.
  *
  * Requests coalesce: any number of calls before the next frame produce one

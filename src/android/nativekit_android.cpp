@@ -3505,6 +3505,15 @@ nk_result NK_CALL nk_surface_set_frame_mode(nk_handle handle, nk_surface_frame_m
     return NK_OK;
 }
 
+/* A hint for backends that can show one frame while drawing the next; this one does not. */
+nk_result NK_CALL nk_surface_set_frame_overlap(nk_handle handle, nk_bool) {
+    if (const auto thread = require_thread(); thread != NK_OK)
+        return thread;
+    if (!surface(handle))
+        return NK_ERROR_INVALID_HANDLE;
+    return NK_OK;
+}
+
 nk_result NK_CALL nk_surface_request_frame(nk_handle handle) {
     if (const auto thread = require_thread(); thread != NK_OK)
         return thread;
@@ -3925,6 +3934,9 @@ JNIEXPORT void JNICALL Java_io_nativekit_NativeKitBridge_nativeOnSurfaceFrame(JN
             return;
         /* The Java surface keeps posting frames; on-demand surfaces skip them. */
         if (!resource->frame_requests.should_draw())
+            return;
+        /* Keep the request until the frame before it ends: a surface has one open frame at a time. */
+        if (nk::core::surface_has_open_frame(handle))
             return;
         resource->frame_requests.begin_frame();
         if (nk_surface_make_current(handle) != NK_OK)
