@@ -38,15 +38,14 @@ optional WebView2 runtime and Linux does for WebKitGTK (WebView) and libcurl
 
 ## Target contract
 
-This is the intended end-state contract. `WebView` is intentionally
-`Not applicable` for browser NativeKit: the browser is already the WebView and
-the equivalent is the native DOM.
+This is the intended end-state contract. In a browser a `WebView` is an iframe
+over the canvas, so what it can load and script is what the page's origin allows.
 
 | Capability family | Linux | Windows | macOS | Android | iOS | Web |
 |---|---|---|---|---|---|---|
 | Desktop windows | Required | Required | Required | Not applicable | Not applicable | Platform-specific equivalent |
 | Extended window API | Required | Required | Required | Not applicable | Not applicable | Platform-specific equivalent |
-| WebView | Required | Required | Required | Required | Required | Not applicable (native DOM) |
+| WebView | Required | Required | Required | Required | Required | Required (iframe) |
 | Native child views | Required | Required | Required | Required | Required | Platform-specific equivalent (DOM element) |
 | Dialogs and resource pickers | Required | Required | Required | Required | Required | Platform-specific equivalent |
 | Clipboard | Required | Required | Required | Required | Required | Required |
@@ -167,7 +166,7 @@ each milestone lands, the following gaps remain explicitly `Deferred`:
 | macOS | Windows, WebView, URI resource and message dialogs, clipboard, URI clipboard, drag/drop and resource drops, shell, appearance, notifications, input, cursor/capture, geometry, styling, custom window decorations, Metal, resource sharing via `NSSharingServicePicker`, resource I/O, accessibility, monitors, joystick, native export, Cocoa native wrapping, surface frame callbacks | file and clipboard watching |
 | Android | Mobile host, WebView, dialogs, clipboard, drag/drop, shell, appearance, notifications, input, GLES/Vulkan, resource sharing, resource I/O, dynamic library loading from application-accessible paths, joystick, sensors, system haptics, controller rumble, accessibility, surface frame callbacks, APK installation path, system fonts | sandbox file watching and clipboard watching |
 | iOS | Mobile host, WebView, dialogs, Metal, input, clipboard, URI clipboard, host drag/drop, shell, appearance, notifications, resource sharing, resource I/O, dynamic loading of embedded code-signed framework executables, joystick, sensors, system haptics, controller haptics where exposed, accessibility, surface frame callbacks | sandbox file watching and clipboard watching |
-| Web | Window, geometry and CSS-backed styling, clipboard and URI clipboard, drag/drop and resource drops, input, cursor/capture, GLES, shell URL opening, appearance, notifications, Gamepad API, resource picker equivalents, resource sharing via Web Share API, resource I/O, accessibility, surface frame callbacks, optional Device Motion and haptics APIs | — |
+| Web | Window, WebView, geometry and CSS-backed styling, clipboard and URI clipboard, drag/drop and resource drops, input, cursor/capture, GLES, shell URL opening, appearance, notifications, Gamepad API, resource picker equivalents, resource sharing via Web Share API, resource I/O, accessibility, surface frame callbacks, optional Device Motion and haptics APIs | — |
 
 Trace points (`nativekit_trace.h`) are implemented on Windows and Linux/GTK:
 zones for event waits and drawn surface frames, and input events carrying the
