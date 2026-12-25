@@ -3935,7 +3935,8 @@ JNIEXPORT void JNICALL Java_io_nativekit_NativeKitBridge_nativeOnSurfaceFrame(JN
         /* The Java surface keeps posting frames; on-demand surfaces skip them. */
         if (!resource->frame_requests.should_draw())
             return;
-        /* Keep the request until the frame before it ends: a surface has one open frame at a time. */
+        /* Keep the request until the frame before it ends: a surface has one open frame at a time.
+         */
         if (nk::core::surface_has_open_frame(handle))
             return;
         resource->frame_requests.begin_frame();

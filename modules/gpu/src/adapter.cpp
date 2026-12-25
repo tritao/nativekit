@@ -153,7 +153,8 @@ template <class T, Kind K, size_t N, bool Expandable = false> struct Pool {
     [[no_unique_address]] std::conditional_t<K == BufferKind, FreeBuffers, Empty> buffers;
     Pool() : slots(N) {
         if constexpr (K == BufferKind)
-            for (uint32_t i = 0; i < N; ++i) buffers.indices.push_back(i);
+            for (uint32_t i = 0; i < N; ++i)
+                buffers.indices.push_back(i);
     }
     void recycle(Slot &s) {
         if constexpr (K == BufferKind) {
@@ -165,7 +166,8 @@ template <class T, Kind K, size_t N, bool Expandable = false> struct Pool {
 
     template <class U> Handle add(U &&value) {
         if constexpr (K == BufferKind) {
-            if (buffers.indices.empty()) return 0;
+            if (buffers.indices.empty())
+                return 0;
             const auto i = buffers.indices.front();
             buffers.indices.pop_front();
             buffers.peak = std::max(buffers.peak, ++buffers.used);
@@ -1698,7 +1700,8 @@ int32_t nkgpu_test_generation_exhaustion(void) {
     Pool<uint32_t, BufferKind, 2> rotating;
     const auto first = rotating.add(1);
     auto *slot = rotating.get(first);
-    if (!slot) return 0;
+    if (!slot)
+        return 0;
     slot->pins = 1;
     rotating.remove(*slot);
     const auto second = rotating.add(2);
@@ -2334,8 +2337,9 @@ nkgpu_result nkgpu_renderer_destroy(nkgpu_renderer h) {
     const nk_graphics_device device = s->value.device;
     release_frame_timing(s->value, backend_available);
     if (std::getenv("NKGPU_TRACE_BUFFERS"))
-        std::fprintf(stderr, "NativeKit process buffers before renderer teardown: "
-                             "used=%zu peak=%zu capacity=%zu free=%zu\n",
+        std::fprintf(stderr,
+                     "NativeKit process buffers before renderer teardown: "
+                     "used=%zu peak=%zu capacity=%zu free=%zu\n",
                      buffer_pool.buffers.used, buffer_pool.buffers.peak, kBufferPoolSize,
                      buffer_pool.buffers.indices.size());
     destroy_owned(h, backend_available);
@@ -5185,7 +5189,8 @@ uint32_t nkgpu_supports_base_instance(nkgpu_renderer r) {
 uint32_t nkgpu_supports_draw_indexed_indirect(nkgpu_renderer r) {
     auto *rs = renderer_pool.get(r);
     return rs && rs->value.state != RendererState::Lost && activate_renderer(r) == NKGPU_OK &&
-           selected_api && selected_api->draw_indexed_indirect && selected_api->query_features().compute;
+           selected_api && selected_api->draw_indexed_indirect &&
+           selected_api->query_features().compute;
 }
 uint32_t nkgpu_supports_multi_draw_indexed_indirect(nkgpu_renderer r) {
     return nkgpu_supports_draw_indexed_indirect(r) && selected_api->multi_draw_indexed_indirect;
@@ -5203,17 +5208,18 @@ static nkgpu_result resolve_indirect_commands(nkgpu_renderer r, nkgpu_buffer com
     const auto &renderer = renderer_pool.get(r)->value;
     if (renderer.compute_pass || renderer.copy_pass || !renderer.bindings.index_buffer.id ||
         renderer.bindings.index_buffer_offset != 0)
-        return fail(NKGPU_ERROR_WRONG_STATE, "indirect draw requires an index buffer at offset zero");
+        return fail(NKGPU_ERROR_WRONG_STATE,
+                    "indirect draw requires an index buffer at offset zero");
     auto *buffer = buffer_pool.get(commands);
     if (!buffer || buffer->value.owner != r)
         return fail(NKGPU_ERROR_INVALID_HANDLE, "invalid indirect command buffer");
     // Only the last command's own bytes have to fit, not its whole stride.
-    const uint64_t bytes = draw_count ? uint64_t(draw_count - 1) * stride +
-                                            INDEXED_INDIRECT_COMMAND_SIZE
-                                      : 0;
+    const uint64_t bytes =
+        draw_count ? uint64_t(draw_count - 1) * stride + INDEXED_INDIRECT_COMMAND_SIZE : 0;
     if (!(buffer->value.usage & NKGPU_BUFFER_STORAGE) || offset % 4 ||
         offset > buffer->value.size || buffer->value.size - offset < bytes)
-        return fail(NKGPU_ERROR_INVALID_ARGUMENT, "invalid indexed indirect command range or usage");
+        return fail(NKGPU_ERROR_INVALID_ARGUMENT,
+                    "invalid indexed indirect command range or usage");
     out_buffer = buffer->value.object;
     return NKGPU_OK;
 }

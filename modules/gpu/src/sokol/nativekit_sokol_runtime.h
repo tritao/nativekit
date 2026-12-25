@@ -8,7 +8,8 @@
 #if defined(NK_SOKOL_RUNTIME_PREFIX)
 #define NK_SOKOL_RUNTIME_CAT2(a, b) a##b
 #define NK_SOKOL_RUNTIME_CAT(a, b) NK_SOKOL_RUNTIME_CAT2(a, b)
-#define nk_sokol_draw_indexed_indirect NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, draw_indexed_indirect)
+#define nk_sokol_draw_indexed_indirect                                                             \
+    NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, draw_indexed_indirect)
 #define nk_sokol_multi_draw_indexed_indirect                                                       \
     NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, multi_draw_indexed_indirect)
 #define nk_sokol_runtime_acquire NK_SOKOL_RUNTIME_CAT(NK_SOKOL_RUNTIME_PREFIX, acquire)

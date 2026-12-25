@@ -67,12 +67,11 @@ void create_program() {
         compile(GL_VERTEX_SHADER, "#version 330\nvoid main(){vec2 p=vec2(gl_VertexID==1?3:-1,"
                                   "gl_VertexID==2?3:-1);gl_Position=vec4(p,0,1);}");
     const unsigned fragment = compile(
-        GL_FRAGMENT_SHADER,
-        "#version 330\nuniform int loops;uniform int frame;out vec4 color;\n"
-        "void main(){float v=gl_FragCoord.x*0.001;\n"
-        "for(int i=0;i<loops;++i)v=fract(sin(v)*43758.5453+float(i));\n"
-        "bool bar=int(gl_FragCoord.x)/20==frame%60;\n"
-        "color=vec4(bar?1.0:0.1,0.2+v*0.001,0.3,1);}");
+        GL_FRAGMENT_SHADER, "#version 330\nuniform int loops;uniform int frame;out vec4 color;\n"
+                            "void main(){float v=gl_FragCoord.x*0.001;\n"
+                            "for(int i=0;i<loops;++i)v=fract(sin(v)*43758.5453+float(i));\n"
+                            "bool bar=int(gl_FragCoord.x)/20==frame%60;\n"
+                            "color=vec4(bar?1.0:0.1,0.2+v*0.001,0.3,1);}");
     state.program = glCreateProgram();
     glAttachShader(state.program, vertex);
     glAttachShader(state.program, fragment);
@@ -134,8 +133,7 @@ void NK_CALL on_frame(nk_surface surface, int32_t width, int32_t height, void *)
     }
     if (options.resize_every && state.callbacks % options.resize_every == 0) {
         const int grown = (state.callbacks / options.resize_every) % 2 ? 40 : 0;
-        nk_window_set_bounds(state.window, 100, 100, options.width + grown,
-                             options.height + grown);
+        nk_window_set_bounds(state.window, 100, 100, options.width + grown, options.height + grown);
     }
 }
 

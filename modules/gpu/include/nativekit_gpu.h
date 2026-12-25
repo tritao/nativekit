@@ -1646,7 +1646,7 @@ NKGPU_API uint32_t nkgpu_supports_draw_indexed_indirect(nkgpu_renderer renderer)
  * Compute writes are made visible before consuming the command.
  */
 NKGPU_API nkgpu_result nkgpu_draw_indexed_indirect(nkgpu_renderer renderer, nkgpu_buffer commands,
-                                                    uint32_t offset);
+                                                   uint32_t offset);
 
 /**
  * Returns 1 when nkgpu_multi_draw_indexed_indirect() is supported, 0 otherwise.

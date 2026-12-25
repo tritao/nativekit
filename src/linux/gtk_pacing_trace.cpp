@@ -93,8 +93,7 @@ void watch_clock(GdkFrameClock *clock) noexcept {
         return;
     g_object_set_qdata(G_OBJECT(clock), watched, clock);
     g_signal_connect(clock, "before-paint", G_CALLBACK(on_before_paint), nullptr);
-    g_signal_connect_after(clock, "paint", G_CALLBACK(on_phase),
-                           const_cast<char *>("paint-end"));
+    g_signal_connect_after(clock, "paint", G_CALLBACK(on_phase), const_cast<char *>("paint-end"));
     g_signal_connect_after(clock, "after-paint", G_CALLBACK(on_phase),
                            const_cast<char *>("after-paint"));
 }

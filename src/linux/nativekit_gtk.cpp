@@ -2417,8 +2417,8 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
             if (pacing)
                 nk::gtk::pacing::record("callback-end", gtk_frame, 0, open);
             if (open && !overlap) {
-                const bool promoted = resource->offscreen->wait_and_show_submitted(
-                    before_seq, frame_pacing().wait);
+                const bool promoted =
+                    resource->offscreen->wait_and_show_submitted(before_seq, frame_pacing().wait);
                 if (pacing)
                     nk::gtk::pacing::record("wait-end", gtk_frame, 0, promoted);
             }

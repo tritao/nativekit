@@ -212,16 +212,16 @@ void main() { color = vec4(shade, 1.0, 0.0, 1.0); }
 
     nkgpu_shader_builder shader_builder{};
     nkgpu_shader compute_shader{}, draw_shader{};
-    CHECK(nkgpu_shader_begin_compute(renderer, NKGPU_SHADERLANGUAGE_GLSL, generate,
-                                     &shader_builder),
-          NKGPU_OK);
+    CHECK(
+        nkgpu_shader_begin_compute(renderer, NKGPU_SHADERLANGUAGE_GLSL, generate, &shader_builder),
+        NKGPU_OK);
     CHECK(nkgpu_shader_compute_threads(shader_builder, 32, 1, 1), NKGPU_OK);
     CHECK(nkgpu_shader_storage_buffer(shader_builder, 0, NKGPU_SHADERSTAGE_COMPUTE, 0), NKGPU_OK);
     CHECK(nkgpu_shader_storage_buffer(shader_builder, 1, NKGPU_SHADERSTAGE_COMPUTE, 0), NKGPU_OK);
     CHECK(nkgpu_shader_end(shader_builder, &compute_shader), NKGPU_OK);
-    CHECK(nkgpu_shader_begin(renderer, NKGPU_SHADERLANGUAGE_GLSL, vertex, fragment,
-                             &shader_builder),
-          NKGPU_OK);
+    CHECK(
+        nkgpu_shader_begin(renderer, NKGPU_SHADERLANGUAGE_GLSL, vertex, fragment, &shader_builder),
+        NKGPU_OK);
     CHECK(nkgpu_shader_attribute(shader_builder, 0, "position", "TEXCOORD", 0), NKGPU_OK);
     CHECK(nkgpu_shader_attribute(shader_builder, 1, "cell", "TEXCOORD", 1), NKGPU_OK);
     CHECK(nkgpu_shader_end(shader_builder, &draw_shader), NKGPU_OK);
@@ -250,8 +250,8 @@ void main() { color = vec4(shade, 1.0, 0.0, 1.0); }
     const uint16_t indices[] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
     // Zeroed commands draw nothing, so pixels prove the compute writes were seen.
     const uint8_t zeros[COMMAND_BYTES]{};
-    REQUIRE(create_buffer(renderer, NKGPU_BUFFER_VERTEX, vertices, sizeof(vertices),
-                          scene.vertices));
+    REQUIRE(
+        create_buffer(renderer, NKGPU_BUFFER_VERTEX, vertices, sizeof(vertices), scene.vertices));
     REQUIRE(create_buffer(renderer, NKGPU_BUFFER_INDEX, indices, sizeof(indices), scene.indices));
     REQUIRE(create_buffer(renderer, NKGPU_BUFFER_STORAGE | NKGPU_BUFFER_VERTEX, zeros,
                           CELL_COUNT * 16, scene.cells));
