@@ -258,8 +258,7 @@ std::pair<int, int> surface_request_size(const RenderPlan &plan, ResourceId surf
         const double rounded = std::ceil(value);
         return static_cast<int>(std::clamp(rounded, 1.0, static_cast<double>(maximum)));
     };
-    return {bounded_extent(width, window.width),
-            bounded_extent(height, window.height)};
+    return {bounded_extent(width, window.width), bounded_extent(height, window.height)};
 }
 
 } // namespace

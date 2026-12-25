@@ -3013,9 +3013,8 @@ void emit_window_state(MacWindowResource &resource) noexcept {
             (event.hasPreciseScrollingDeltas ? event.scrollingDeltaX : event.deltaX) * scale;
         const double y =
             (event.hasPreciseScrollingDeltas ? -event.scrollingDeltaY : -event.deltaY) * scale;
-        const nk_scroll_source source = event.hasPreciseScrollingDeltas
-                                            ? NK_SCROLL_SOURCE_CONTINUOUS
-                                            : NK_SCROLL_SOURCE_WHEEL;
+        const nk_scroll_source source =
+            event.hasPreciseScrollingDeltas ? NK_SCROLL_SOURCE_CONTINUOUS : NK_SCROLL_SOURCE_WHEEL;
         const nk_pointer_scroll_event payload{x, y, source, 0};
         queue_input_event(NK_EVENT_POINTER_SCROLL, resource->handle, bytes_of(payload));
     });

@@ -468,7 +468,8 @@ int main(void) {
     assert(nk_window_destroy(owned_window) == NK_ERROR_INVALID_HANDLE);
     assert(nk_window_destroy(window) == NK_ERROR_INVALID_HANDLE);
 
-    // Maximizing a borderless resizable window must fit the monitor work area (not cover the taskbar).
+    // Maximizing a borderless resizable window must fit the monitor work area (not cover the
+    // taskbar).
     {
         nk_window_options borderless_options = options;
         borderless_options.flags = NK_WINDOW_RESIZABLE | NK_WINDOW_BORDERLESS;

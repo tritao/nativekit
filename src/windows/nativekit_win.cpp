@@ -931,7 +931,8 @@ void update_text_input_anchor(WinWindowResource &resource) {
     ImmReleaseContext(resource.window, context);
 }
 
-// Precision touchpads and touch screens send WM_MOUSEWHEEL like a wheel; the message source says which.
+// Precision touchpads and touch screens send WM_MOUSEWHEEL like a wheel; the message source says
+// which.
 nk_scroll_source current_scroll_source() {
     INPUT_MESSAGE_SOURCE source{};
     if (!GetCurrentInputMessageSource(&source))

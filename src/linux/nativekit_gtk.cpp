@@ -291,8 +291,8 @@ struct GtkSurfaceResource final : nk::core::Resource {
     nk::core::FrameRequestState frame_requests;
     bool frame_render_scheduled = false;
     /* NK_EVENT_SURFACE_READY was queued: at the GL area's first resize, when its buffers have their
-       real size, or at creation for a surface that is hidden or in a hidden window, which GTK does not
-       allocate. */
+       real size, or at creation for a surface that is hidden or in a hidden window, which GTK does
+       not allocate. */
     bool ready_queued = false;
     std::shared_ptr<GtkSurfaceResource> shared_surface;
     /* With a render thread (gtk_render_thread.hpp): the device's render context, on the surface
@@ -2180,7 +2180,8 @@ gboolean on_pointer_scroll(GtkWidget *, GdkEventScroll *scroll, gpointer data) {
         if (scroll->direction == GDK_SCROLL_SMOOTH) {
             auto *generic = reinterpret_cast<GdkEvent *>(scroll);
             gdk_event_get_scroll_deltas(generic, &x, &y);
-            // X11 and Wayland deliver mouse wheels as smooth deltas too; only the device tells them apart.
+            // X11 and Wayland deliver mouse wheels as smooth deltas too; only the device tells them
+            // apart.
             GdkDevice *device = gdk_event_get_source_device(generic);
             const auto kind = device ? gdk_device_get_source(device) : GDK_SOURCE_MOUSE;
             if (kind == GDK_SOURCE_TOUCHPAD || kind == GDK_SOURCE_TOUCHSCREEN ||
@@ -2188,8 +2189,7 @@ gboolean on_pointer_scroll(GtkWidget *, GdkEventScroll *scroll, gpointer data) {
                 source = NK_SCROLL_SOURCE_CONTINUOUS;
             else if (!device)
                 source = NK_SCROLL_SOURCE_UNKNOWN;
-        }
-        else if (scroll->direction == GDK_SCROLL_UP)
+        } else if (scroll->direction == GDK_SCROLL_UP)
             y = -1.0;
         else if (scroll->direction == GDK_SCROLL_DOWN)
             y = 1.0;
@@ -2367,9 +2367,8 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
     const int64_t gtk_frame = pacing || may_overlap ? gtk_frame_counter(resource->widget) : -1;
     if (pacing)
         nk::gtk::pacing::watch_clock(gtk_widget_get_frame_clock(resource->widget));
-    const bool size_mismatch =
-        resource->offscreen &&
-        !resource->offscreen->shown_matches_size(target_width, target_height);
+    const bool size_mismatch = resource->offscreen && !resource->offscreen->shown_matches_size(
+                                                          target_width, target_height);
     if (pacing)
         nk::gtk::pacing::record("render-begin", gtk_frame, 0, scheduled, size_mismatch);
     const bool overlap = may_overlap && !size_mismatch && resource->callback_gtk_frame >= 0 &&
@@ -5485,9 +5484,9 @@ nk_result NK_CALL nk_surface_create(nk_handle parent_handle, const nk_surface_op
                 return fail(NK_ERROR_UNSUPPORTED, error->message);
             }
             /* A shown surface is ready once GTK has allocated it (the first resize); until then its
-               buffers have no real size and a frame rendered into them is lost. A hidden surface, or
-               one in a hidden window, is not allocated before it shows, and its owner may be waiting
-               for it to be ready first. */
+               buffers have no real size and a frame rendered into them is lost. A hidden surface,
+               or one in a hidden window, is not allocated before it shows, and its owner may be
+               waiting for it to be ready first. */
             if ((options->flags & NK_SURFACE_HIDDEN) != 0 ||
                 !gtk_widget_get_visible(parent->window))
                 queue_surface_ready(*resource);
