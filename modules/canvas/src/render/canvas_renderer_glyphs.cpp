@@ -96,11 +96,13 @@ void retire_atlas_generations(CanvasRendererImpl::State &state, AtlasTextureId t
 }
 
 void align_native_alpha_glyph(std::array<GlyphVertex, 4> &corners, int atlas_width,
-                              int atlas_height) {
+                              int atlas_height, float raster_scale) {
     const float texel_width = (corners[1].u - corners[0].u) * atlas_width;
     const float texel_height = (corners[3].v - corners[0].v) * atlas_height;
-    if (std::abs(corners[1].x - corners[0].x - texel_width) >= kGlyphTexelTolerance ||
-        std::abs(corners[3].y - corners[0].y - texel_height) >= kGlyphTexelTolerance)
+    if (std::abs(corners[1].x - corners[0].x - texel_width) >=
+            glyph_texel_tolerance(texel_width, raster_scale) ||
+        std::abs(corners[3].y - corners[0].y - texel_height) >=
+            glyph_texel_tolerance(texel_height, raster_scale))
         return;
 
     // Quantized raster sizes differ slightly from the draw scale. Eliminate
@@ -332,7 +334,8 @@ bool CanvasRendererImpl::drawGlyphs(const PreparedGlyphs &glyphs, const float tr
             // Only native-size alpha bitmaps snap. Scaled, rotated, color and
             // SDF glyphs retain interpolated placement regardless of zoom.
             if (batch.mode == GlyphMode::Alpha && axis_aligned)
-                align_native_alpha_glyph(corners, atlas->second.width, atlas->second.height);
+                align_native_alpha_glyph(corners, atlas->second.width, atlas->second.height,
+                                         glyphs.pixel_scale);
             for (const auto &vertex : corners) {
                 left = std::min(left, vertex.x);
                 top = std::min(top, vertex.y);

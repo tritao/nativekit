@@ -827,7 +827,8 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
         // as rasterizing it directly at 17.5px, without a rounded bitmap resize.
         const auto render_glyph = [&](float font_size, float zoom,
                                       std::vector<uint8_t> &pixels,
-                                      const std::array<float, 4> &linear = {1, 0, 0, 1}) {
+                                      const std::array<float, 4> &linear = {1, 0, 0, 1},
+                                      float shift = 0.0f) {
             nkcanvas_resource glyph{};
             nkcanvas_display_list glyph_list{};
             bool ok = nkcanvas_text_layout_create(fonts, "H", 100.0f, font_size, &glyph) == NKCANVAS_OK &&
@@ -835,7 +836,8 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
             std::vector<uint8_t> glyph_commands;
             append(glyph_commands, nkcanvas_transform_command{
                 {NKCANVAS_COMMAND_SET_TRANSFORM, NKCANVAS_COMMAND_VERSION, sizeof(nkcanvas_transform_command)},
-                {linear[0], linear[1], linear[2], linear[3], 32.0f / zoom, 32.0f / zoom}});
+                {linear[0], linear[1], linear[2], linear[3], (32.0f + shift) / zoom,
+                 (32.0f + shift) / zoom}});
             append(glyph_commands, nkcanvas_draw_rect_command{
                 {NKCANVAS_COMMAND_DRAW_TEXT_LAYOUT, NKCANVAS_COMMAND_VERSION, sizeof(nkcanvas_draw_rect_command)},
                 glyph, 0, 0, 0, 0});
@@ -855,6 +857,13 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
         if (!render_glyph(14.0f, 1.25f, zoomed) || !render_glyph(17.5f, 1.0f, native) ||
             zoomed != native) {
             std::fprintf(stderr, "fractional zoom differs from native-size glyph raster\n");
+            result = 24;
+        }
+        // A glyph too large to hide the rounding of the raster scale in a fixed tolerance still
+        // lands on whole pixels: moving it by a part of one changes nothing.
+        if (!result && (!render_glyph(60.0f, 1.1f, native) ||
+                        !render_glyph(60.0f, 1.1f, zoomed, {1, 0, 0, 1}, 0.3f) || zoomed != native)) {
+            std::fprintf(stderr, "large glyph at a fractional zoom is not aligned to pixels\n");
             result = 24;
         }
         // Rotation and nonuniform transforms must preserve raster resolution

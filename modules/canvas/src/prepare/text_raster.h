@@ -20,6 +20,13 @@ constexpr float kAlphaGlyphSizeStep = 1.0f / kTextRasterPrecision;
 // Allows scale/font-size quantization error, measured in device pixels.
 constexpr float kGlyphTexelTolerance = 0.01f;
 
+// How far, in device pixels, a quad drawn at its raster's own scale can be from the raster's
+// `texels`: rounding the scale is off by up to half a step for each unit of the text's size, so a
+// whole line drawn as one quad is off by more than a letter is.
+inline float glyph_texel_tolerance(float texels, float raster_scale) {
+    return kGlyphTexelTolerance + std::abs(texels) * 0.5f / (kTextRasterPrecision * raster_scale);
+}
+
 inline TextRasterScale text_raster_scale(float requested) {
     if (!std::isfinite(requested) || requested <= 0.0f)
         return {};
