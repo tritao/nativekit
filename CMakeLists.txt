@@ -240,8 +240,10 @@ if(EMSCRIPTEN)
 
     # This process-wide allocator belongs to the WebAssembly platform layer,
     # not to any one NativeKit module. Link it once from the final host module
-    # when the application partitions linear memory between host and guest.
-    add_library(nativekit_wasm_host_allocator STATIC
+    # when the application partitions linear memory between host and guest
+    # (e.g. wasm32). EXCLUDE_FROM_ALL avoids building dlmalloc for host-managed
+    # (wasm-gc) hosts that use Emscripten's own native allocator.
+    add_library(nativekit_wasm_host_allocator STATIC EXCLUDE_FROM_ALL
         src/wasm/host_allocator.cpp
         src/wasm/host_allocator_wasm.cpp
         src/wasm/host_mspace.c)

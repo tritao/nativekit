@@ -1,11 +1,43 @@
 # WebAssembly host memory
 
-`NativeKit::wasm_host_allocator` is the process-wide allocator adapter for an
-Emscripten host module that shares linear memory with another Wasm runtime. It
-belongs to the platform layer, so modules such as NativeKit core, UI, and
-Sokol all use the same host allocator rather than supplying their own.
+NativeKit supports two Emscripten host memory models depending on how the guest
+Wasm runtime manages its own objects:
 
-Link it once from the final executable that owns the shared memory:
+## Host-managed memory (`wasm-gc`, recommended)
+
+When the guest uses WebAssembly GC (`wasm-gc`), guest objects live in the
+browser engine's GC heap rather than in linear memory. Do **not** link
+`NativeKit::wasm_host_allocator`: let Emscripten use its own native allocator
+with dynamic memory growth (`-sALLOW_MEMORY_GROWTH=1`) and a modest initial heap
+(for example `-sINITIAL_MEMORY=16777216`).
+
+Only explicit byte regions cross linear memory between the `wasm-gc` guest and
+the Emscripten host:
+
+- **FFI scratch buffers:** temporary C-ABI marshalling buffers (strings, byte
+  slices, fixed aggregates, `@out`/`@inout` slots) allocated explicitly from the
+  host allocator (`malloc`/`free`).
+- **Explicit native arenas and buffers:** `NativeArena` blocks (`malloc`/`free`)
+  and host-owned shared regions such as the UI layout scene store
+  (`nkui_layout_session_scene`), read/written directly through `env.memory`.
+- **AudioWorklet shared memory:** when `NK_AUDIO_WEB_WORKLETS=ON`, Emscripten
+  uses `-pthread` with a `SharedArrayBuffer`-backed `WebAssembly.Memory` and a
+  declared `-sMAXIMUM_MEMORY`. Emscripten's native allocator is thread-safe
+  under `-pthread`.
+
+Because linear memory can grow dynamically, JavaScript host adapters must read
+`memory.buffer` freshly on each access rather than caching `Uint8Array` views
+across calls that may allocate.
+
+## Partitioned linear memory (`wasm32` / `NativeKit::wasm_host_allocator`)
+
+`NativeKit::wasm_host_allocator` is the process-wide allocator adapter for an
+Emscripten host module that shares a fixed linear memory with a linear-memory
+guest runtime such as `wasm32`. It belongs to the platform layer, so modules
+such as NativeKit core, UI, and Sokol all use the same host allocator rather
+than supplying their own.
+
+Link it once from the final executable that owns the partitioned shared memory:
 
 ```cmake
 target_link_libraries(my_wasm_host PRIVATE NativeKit::wasm_host_allocator)
@@ -30,10 +62,10 @@ walk the whole heap, so read them occasionally, not per frame.
 
 The allocator does not define the guest partition or guest runtime policy.
 Those remain the responsibility of the application-level memory contract. For
-example, the Haxeon Showcase places its managed guest heap at the host limit and
-uses a separate Haxeon allocator there. Host and guest objects must be released
-by the allocator that created them; the shared `WebAssembly.Memory` does not
-make their allocation domains interchangeable.
+example, a `wasm32` Haxeon Showcase places its managed guest heap at the host
+limit and uses a separate Haxeon allocator there. Host and guest objects must be
+released by the allocator that created them; the shared `WebAssembly.Memory`
+does not make their allocation domains interchangeable.
 
 With shared memory, the adapter guards initialization, mspace operations and
 accounting as one transaction. It reserves Emscripten's main-thread TLS before
@@ -41,13 +73,16 @@ the first allocation, including allocations that precede the Wasm-worker
 startup constructor. The realtime audio path must still avoid allocation;
 allocator synchronization does not make allocation suitable for callbacks.
 
+## AudioWorklets and callbacks
+
 For miniaudio AudioWorklets, configure `NK_BUILD_AUDIO=ON` and
 `NK_AUDIO_WEB_WORKLETS=ON`. NativeKit propagates pthread compilation and
 AudioWorklet/Wasm-worker/Asyncify linking settings. Set `add_compile_options(-pthread)`
 before adding any other dependencies: Emscripten requires every linked object
 to support shared memory, including third-party font/render libraries. The application supplies a
-prestarted pthread pool, the memory contract, activation UI, and COOP/COEP
-headers. The worker allocator regression can be run with
+prestarted pthread pool, the memory contract (with a bounded maximum for shared
+memory), activation UI, and COOP/COEP headers. The worker allocator regression
+for `NativeKit::wasm_host_allocator` can be run with
 `tools/test-wasm-host-allocator-workers.sh`.
 
 Browser hosts that register guest callbacks must export Emscripten's
