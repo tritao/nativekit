@@ -39,6 +39,7 @@ struct FrameSubmission {
     FrameTicket ticket;
     std::vector<FrameStep> steps;
     nk_result result = NK_OK;
+    bool standalone = false;
     bool finished = false;
     std::unique_ptr<FrameSubmission> next;
 };
@@ -231,7 +232,16 @@ static nk_result finish_queued_frame(const FrameSubmission &submission) noexcept
 }
 
 static void complete_frame_steps(FrameSubmission &submission) noexcept {
-    for (const auto &step : submission.steps)
+    /*
+     * Release step payloads as soon as the frame finishes rather than waiting
+     * for poll_frame_completion() to drain completed_frames, so resources
+     * pinned by a completed step (such as GPU batch buffers) are free before
+     * the next frame callback runs. Callers invoke this without holding
+     * frame_mutex.
+     */
+    std::vector<FrameStep> steps = std::move(submission.steps);
+    submission.steps.clear();
+    for (const auto &step : steps)
         if (step.complete)
             step.complete(step.payload.get(), submission.result);
 }
@@ -252,7 +262,7 @@ bool frame_completions_pending() noexcept {
 }
 
 static bool standalone(const FrameSubmission &submission) noexcept {
-    return submission.steps.size() == 1 && submission.steps.front().complete;
+    return submission.standalone;
 }
 
 void drain_standalone_frame_completions() noexcept {
@@ -543,6 +553,8 @@ nk_result NK_CALL nk_surface_frame_submit(nk_surface_frame frame,
                 submission->steps.push_back(step->second);
             }
         }
+        submission->standalone =
+            submission->steps.size() == 1 && submission->steps.front().complete != nullptr;
         const bool threaded = render_executor_physical();
         auto task = threaded ? std::make_unique<std::unique_ptr<FrameSubmission>>() : nullptr;
         {

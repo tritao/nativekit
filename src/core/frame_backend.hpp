@@ -92,9 +92,9 @@ void drain_deferred_graphics_releases(nk_graphics_device device) noexcept;
  * whether a surface still owns images.
  */
 NK_INTERNAL_API void settle_graphics_device_releases(nk_graphics_device device) noexcept;
-void finish_surface_frame_completions(nk_surface surface) noexcept;
+NK_INTERNAL_API void finish_surface_frame_completions(nk_surface surface) noexcept;
 void mark_surface_frames_lost(nk_surface surface) noexcept;
-bool frame_completions_pending() noexcept;
+NK_INTERNAL_API bool frame_completions_pending() noexcept;
 bool poll_frame_completion(nk_event &event) noexcept;
 
 /** Copies an open platform-owned ticket for render-side scheduling. */

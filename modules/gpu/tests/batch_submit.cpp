@@ -560,6 +560,93 @@ int main() {
         }
         EXPECT_RESULT(completion, NK_ERROR_SURFACE_LOST);
     }
+    /*
+     * A completed GPU frame step must release its batch retention when the
+     * frame finishes, before nk_poll_event() drains completed_frames, so the
+     * next frame callback can immediately update dynamic vertex buffers.
+     */
+    {
+        const float initial_vertices[] = {-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f};
+        const float updated_vertices[] = {-0.5f, -0.5f, 1.5f, -0.5f, -0.5f, 1.5f};
+        nkgpu_buffer dynamic_buffer{};
+        nkgpu_buffer_desc dynamic_desc{};
+        dynamic_desc.struct_size = sizeof(dynamic_desc);
+        dynamic_desc.size = sizeof(initial_vertices);
+        dynamic_desc.usage = NKGPU_BUFFER_VERTEX;
+        dynamic_desc.data = reinterpret_cast<const uint8_t *>(initial_vertices);
+        dynamic_desc.data_size = sizeof(initial_vertices);
+        dynamic_desc.dynamic_update = 1;
+        EXPECT_RESULT(nkgpu_buffer_create_desc(renderer, &dynamic_desc, &dynamic_buffer), NKGPU_OK);
+
+        nkgpu_batch step_batch{};
+        EXPECT_RESULT(nkgpu_batch_begin(renderer, &step_batch), NKGPU_OK);
+        nkgpu_batch_pass pass{};
+        pass.struct_size = sizeof(pass);
+        pass.kind = NKGPU_BATCH_PASS_WINDOW;
+        pass.clear = 1;
+        pass.width = window_options.width;
+        pass.height = window_options.height;
+        EXPECT_RESULT(nkgpu_batch_append_pass(step_batch, &pass), NKGPU_OK);
+        std::vector<uint8_t> commands;
+        append_apply_pipeline(commands, pipeline);
+        append_apply_vertex_buffer(commands, 0, dynamic_buffer, 0);
+        append_draw(commands, 0, 3, 1);
+        EXPECT_RESULT(nkgpu_batch_append_command(step_batch, commands.data(),
+                                                 static_cast<uint32_t>(commands.size())),
+                      NKGPU_OK);
+        EXPECT_RESULT(nkgpu_batch_seal(step_batch), NKGPU_OK);
+
+        nk_surface_frame frame = NK_INVALID_HANDLE;
+        nk_surface_frame_target target{};
+        target.struct_size = sizeof(target);
+        EXPECT_RESULT(nk_surface_acquire_frame(surface, &frame, &target), NK_OK);
+        nk_surface_frame_step step = NK_INVALID_HANDLE;
+        EXPECT_RESULT(nkgpu_frame_step_batch(renderer, step_batch, &step), NKGPU_OK);
+        /* Caller drops its handle; only the queued GPU frame step pins dynamic_buffer. */
+        EXPECT_RESULT(nkgpu_batch_destroy(step_batch), NKGPU_OK);
+        EXPECT_RESULT(nkgpu_buffer_update(renderer, dynamic_buffer, 0,
+                                          reinterpret_cast<const uint8_t *>(updated_vertices),
+                                          sizeof(updated_vertices)),
+                      NKGPU_ERROR_WRONG_STATE);
+
+        EXPECT_RESULT(nk_surface_frame_submit(frame, &step, 1), NK_OK);
+        const auto finish_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (nk::core::surface_has_open_frame(surface) &&
+               std::chrono::steady_clock::now() < finish_deadline) {
+            nk::core::finish_surface_frame_completions(surface);
+            if (nk::core::surface_has_open_frame(surface))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (nk::core::surface_has_open_frame(surface)) {
+            std::fprintf(stderr, "GPU frame step did not finish before timeout\n");
+            nkgpu_buffer_destroy(renderer, dynamic_buffer);
+            result = __LINE__;
+            goto cleanup;
+        }
+        /* Must succeed BEFORE nk_poll_event() drains completed_frames. */
+        EXPECT_RESULT(nkgpu_buffer_update(renderer, dynamic_buffer, 0,
+                                          reinterpret_cast<const uint8_t *>(updated_vertices),
+                                          sizeof(updated_vertices)),
+                      NKGPU_OK);
+
+        nk_result completion = NK_ERROR_UNKNOWN;
+        const auto poll_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < poll_deadline) {
+            nk_event event{};
+            event.struct_size = sizeof(event);
+            EXPECT_RESULT(nk_poll_event(&event), NK_OK);
+            const bool matched = event.kind == NK_EVENT_SURFACE_FRAME_COMPLETE &&
+                                 event.request_id == frame && event.source == surface;
+            if (matched)
+                completion = event.result;
+            nk_event_release(&event);
+            if (matched)
+                break;
+            EXPECT_RESULT(nk_wait_events_timeout(0.01), NK_OK);
+        }
+        EXPECT_RESULT(completion, NK_OK);
+        EXPECT_RESULT(nkgpu_buffer_destroy(renderer, dynamic_buffer), NKGPU_OK);
+    }
     /* A sealed batch can be replayed. */
     EXPECT_RESULT(nkgpu_batch_submit(renderer, batch), NKGPU_OK);
     /* A window frame left by a batch must be closed before other work. */
