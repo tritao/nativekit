@@ -92,6 +92,14 @@ void drain_deferred_graphics_releases(nk_graphics_device device) noexcept;
  * whether a surface still owns images.
  */
 NK_INTERNAL_API void settle_graphics_device_releases(nk_graphics_device device) noexcept;
+/**
+ * Flushes queued render work, finishes any completed frames for `surface` so step payloads and
+ * retained images are released, and settles deferred device releases. Call on PLATFORM before
+ * checking retained device references during surface teardown.
+ */
+void settle_surface_frame_releases(nk_surface surface, nk_graphics_device device) noexcept;
+/** Drops an acquired, unsubmitted frame ticket for a surface that is being destroyed. */
+void discard_unsubmitted_surface_frame(nk_surface surface) noexcept;
 NK_INTERNAL_API void finish_surface_frame_completions(nk_surface surface) noexcept;
 void mark_surface_frames_lost(nk_surface surface) noexcept;
 NK_INTERNAL_API bool frame_completions_pending() noexcept;

@@ -40,14 +40,15 @@ struct FrameSubmission {
     std::vector<FrameStep> steps;
     nk_result result = NK_OK;
     bool standalone = false;
+    bool finishing = false;
     bool finished = false;
-    std::unique_ptr<FrameSubmission> next;
+    std::shared_ptr<FrameSubmission> next;
 };
 
-std::unique_ptr<FrameSubmission> completed_frames;
+std::shared_ptr<FrameSubmission> completed_frames;
 FrameSubmission *completed_tail = nullptr;
 
-void enqueue_completion(std::unique_ptr<FrameSubmission> submission) noexcept {
+void enqueue_completion(std::shared_ptr<FrameSubmission> submission) noexcept {
     auto *tail = submission.get();
     {
         std::lock_guard lock(frame_mutex);
@@ -92,14 +93,14 @@ void execute_steps(FrameSubmission &submission) noexcept {
 }
 
 void NK_CALL run_frame_submission(void *data) {
-    auto &work = *static_cast<std::unique_ptr<FrameSubmission> *>(data);
+    auto &work = *static_cast<std::shared_ptr<FrameSubmission> *>(data);
     execute_steps(*work);
     enqueue_completion(std::move(work));
 }
 
 void destroy_frame_submission(void *data) noexcept {
-    std::unique_ptr<std::unique_ptr<FrameSubmission>> task(
-        static_cast<std::unique_ptr<FrameSubmission> *>(data));
+    std::unique_ptr<std::shared_ptr<FrameSubmission>> task(
+        static_cast<std::shared_ptr<FrameSubmission> *>(data));
     if (*task) {
         (*task)->result = NK_ERROR_CANCELLED;
         enqueue_completion(std::move(*task));
@@ -120,15 +121,24 @@ bool surface_alive(nk_surface surface) {
     return handles().get(static_cast<nk_handle>(surface), ResourceType::surface) != nullptr;
 }
 
-/** Drops bookkeeping for surfaces that no longer exist; caller holds the lock. */
+/** Drops unsubmitted bookkeeping for surfaces that no longer exist; caller holds the lock. */
 void prune_dead_surfaces() {
     for (auto entry = frame_by_surface.begin(); entry != frame_by_surface.end();) {
         if (surface_alive(entry->first)) {
             ++entry;
             continue;
         }
+        const auto ticket = ticket_by_frame.find(entry->second);
+        /* A queue-owned ticket belongs to an in-flight or completed submission whose
+           completion path will consume it; pruning it out from under that submission
+           would corrupt its completion result and skip backend finish/cancel. */
+        if (ticket != ticket_by_frame.end() && ticket->second.queue_owned) {
+            ++entry;
+            continue;
+        }
         surface_by_frame.erase(entry->second);
-        ticket_by_frame.erase(entry->second);
+        if (ticket != ticket_by_frame.end())
+            ticket_by_frame.erase(ticket);
         entry = frame_by_surface.erase(entry);
     }
 }
@@ -218,20 +228,21 @@ nk_result register_frame_step(FrameStep step, nk_surface_frame_step *out_step) {
     });
 }
 
-static nk_result finish_queued_frame(const FrameSubmission &submission) noexcept {
+static nk_result finish_queued_frame(const FrameTicket &queued_ticket,
+                                     nk_result execution_result) noexcept {
     FrameTicket ticket{};
-    if (!take_frame_ticket(submission.ticket.frame, &ticket, true))
+    if (!take_frame_ticket(queued_ticket.frame, &ticket, true))
         return NK_ERROR_INVALID_HANDLE;
-    if (ticket.surface_lost || submission.result != NK_OK) {
+    if (ticket.surface_lost || execution_result != NK_OK) {
         if (render_executor_physical() && ticket.backend.cancel)
             (void)ticket.backend.cancel(ticket);
-        return ticket.surface_lost ? NK_ERROR_SURFACE_LOST : submission.result;
+        return ticket.surface_lost ? NK_ERROR_SURFACE_LOST : execution_result;
     }
     return ticket.render_submitted && ticket.backend.finish ? ticket.backend.finish(ticket)
                                                             : nk_surface_present(ticket.surface);
 }
 
-static void complete_frame_steps(FrameSubmission &submission) noexcept {
+static void complete_frame_steps(std::vector<FrameStep> &steps, nk_result result) noexcept {
     /*
      * Release step payloads as soon as the frame finishes rather than waiting
      * for poll_frame_completion() to drain completed_frames, so resources
@@ -239,11 +250,35 @@ static void complete_frame_steps(FrameSubmission &submission) noexcept {
      * the next frame callback runs. Callers invoke this without holding
      * frame_mutex.
      */
-    std::vector<FrameStep> steps = std::move(submission.steps);
-    submission.steps.clear();
-    for (const auto &step : steps)
+    std::vector<FrameStep> owned = std::move(steps);
+    steps.clear();
+    for (const auto &step : owned)
         if (step.complete)
-            step.complete(step.payload.get(), submission.result);
+            step.complete(step.payload.get(), result);
+}
+
+void discard_unsubmitted_surface_frame(nk_surface surface) noexcept {
+    std::lock_guard lock(frame_mutex);
+    const auto frame = frame_by_surface.find(surface);
+    if (frame == frame_by_surface.end())
+        return;
+    const auto ticket = ticket_by_frame.find(frame->second);
+    if (ticket != ticket_by_frame.end() && ticket->second.queue_owned)
+        return;
+    surface_by_frame.erase(frame->second);
+    if (ticket != ticket_by_frame.end())
+        ticket_by_frame.erase(ticket);
+    frame_by_surface.erase(frame);
+}
+
+void settle_surface_frame_releases(nk_surface surface, nk_graphics_device device) noexcept {
+    if (device.id)
+        settle_graphics_device_releases(device);
+    else
+        (void)flush_render_executor();
+    finish_surface_frame_completions(surface);
+    if (device.id)
+        settle_graphics_device_releases(device);
 }
 
 void mark_surface_frames_lost(nk_surface surface) noexcept {
@@ -267,12 +302,16 @@ static bool standalone(const FrameSubmission &submission) noexcept {
 
 void drain_standalone_frame_completions() noexcept {
     for (;;) {
-        std::unique_ptr<FrameSubmission> submission;
+        std::shared_ptr<FrameSubmission> submission;
+        std::vector<FrameStep> steps;
+        FrameTicket ticket{};
+        nk_result execution_result = NK_OK;
+        bool need_finish = false;
         {
             std::lock_guard lock(frame_mutex);
             auto *link = &completed_frames;
             FrameSubmission *previous = nullptr;
-            while (*link && !standalone(**link)) {
+            while (*link && (!standalone(**link) || (*link)->finishing)) {
                 previous = link->get();
                 link = &previous->next;
             }
@@ -282,67 +321,111 @@ void drain_standalone_frame_completions() noexcept {
             *link = std::move(submission->next);
             if (!*link)
                 completed_tail = previous;
+            if (!submission->finished) {
+                submission->finishing = true;
+                steps = std::move(submission->steps);
+                submission->steps.clear();
+                ticket = submission->ticket;
+                execution_result = submission->result;
+                need_finish = true;
+            }
         }
-        if (!submission->finished) {
-            submission->result = finish_queued_frame(*submission);
-            complete_frame_steps(*submission);
+        if (need_finish) {
+            const nk_result final_result = finish_queued_frame(ticket, execution_result);
+            submission->result = final_result;
+            submission->finished = true;
+            submission->finishing = false;
+            complete_frame_steps(steps, final_result);
         }
     }
 }
 
 void finish_surface_frame_completions(nk_surface surface) noexcept {
-    drain_standalone_frame_completions();
-    std::unique_ptr<FrameSubmission> head;
-    {
-        std::lock_guard lock(frame_mutex);
-        head = std::move(completed_frames);
-        completed_tail = nullptr;
-    }
-    std::unique_ptr<FrameSubmission> keep_head;
-    FrameSubmission *keep_tail = nullptr;
-    while (head) {
-        auto submission = std::move(head);
-        head = std::move(submission->next);
-        if (!submission->finished &&
-            (standalone(*submission) || submission->ticket.surface == surface)) {
-            submission->result = finish_queued_frame(*submission);
-            complete_frame_steps(*submission);
-            submission->finished = true;
+    for (;;) {
+        std::shared_ptr<FrameSubmission> submission;
+        std::vector<FrameStep> steps;
+        FrameTicket ticket{};
+        nk_result execution_result = NK_OK;
+        {
+            std::lock_guard lock(frame_mutex);
+            auto *link = &completed_frames;
+            FrameSubmission *previous = nullptr;
+            while (*link) {
+                FrameSubmission &candidate = **link;
+                if (!candidate.finishing &&
+                    (standalone(candidate) ||
+                     (!candidate.finished && candidate.ticket.surface == surface)))
+                    break;
+                previous = link->get();
+                link = &previous->next;
+            }
+            if (!*link)
+                return;
+            if (standalone(**link)) {
+                submission = std::move(*link);
+                *link = std::move(submission->next);
+                if (!*link)
+                    completed_tail = previous;
+            } else {
+                /* Keep non-standalone submissions in place in completed_frames so
+                   re-entrant finish/poll/shutdown calls see every other surface's
+                   completions in their original FIFO order. */
+                submission = *link;
+            }
+            if (submission->finished)
+                continue;
+            submission->finishing = true;
+            steps = std::move(submission->steps);
+            submission->steps.clear();
+            ticket = submission->ticket;
+            execution_result = submission->result;
         }
-        if (standalone(*submission))
-            continue;
-        auto *raw = submission.get();
-        if (keep_tail)
-            keep_tail->next = std::move(submission);
-        else
-            keep_head = std::move(submission);
-        keep_tail = raw;
-    }
-    if (keep_head) {
-        std::lock_guard lock(frame_mutex);
-        const bool tail_was_empty = !completed_frames;
-        keep_tail->next = std::move(completed_frames);
-        if (tail_was_empty)
-            completed_tail = keep_tail;
-        completed_frames = std::move(keep_head);
+        const nk_result final_result = finish_queued_frame(ticket, execution_result);
+        {
+            std::lock_guard lock(frame_mutex);
+            submission->result = final_result;
+            submission->finished = true;
+            submission->finishing = false;
+        }
+        complete_frame_steps(steps, final_result);
     }
 }
 
 bool poll_frame_completion(nk_event &event) noexcept {
     for (;;) {
-        std::unique_ptr<FrameSubmission> submission;
+        std::shared_ptr<FrameSubmission> submission;
+        std::vector<FrameStep> steps;
+        FrameTicket ticket{};
+        nk_result execution_result = NK_OK;
+        bool need_finish = false;
         {
             std::lock_guard lock(frame_mutex);
-            if (!completed_frames)
+            auto *link = &completed_frames;
+            FrameSubmission *previous = nullptr;
+            while (*link && (*link)->finishing) {
+                previous = link->get();
+                link = &previous->next;
+            }
+            if (!*link)
                 return false;
-            submission = std::move(completed_frames);
-            completed_frames = std::move(submission->next);
-            if (!completed_frames)
-                completed_tail = nullptr;
+            submission = std::move(*link);
+            *link = std::move(submission->next);
+            if (!*link)
+                completed_tail = previous;
+            if (!submission->finished) {
+                submission->finishing = true;
+                steps = std::move(submission->steps);
+                submission->steps.clear();
+                ticket = submission->ticket;
+                execution_result = submission->result;
+                need_finish = true;
+            }
         }
-        if (!submission->finished) {
-            submission->result = finish_queued_frame(*submission);
-            complete_frame_steps(*submission);
+        if (need_finish) {
+            submission->result = finish_queued_frame(ticket, execution_result);
+            submission->finished = true;
+            submission->finishing = false;
+            complete_frame_steps(steps, submission->result);
         }
         if (standalone(*submission))
             continue;
@@ -370,7 +453,7 @@ void clear_frame_tickets() noexcept {
     drain_standalone_frame_completions();
     std::vector<FrameTicket> tickets;
     std::unordered_map<nk_surface_frame_step, FrameStep> discarded_steps;
-    std::unique_ptr<FrameSubmission> discarded_completions;
+    std::shared_ptr<FrameSubmission> discarded_completions;
     {
         std::lock_guard lock(frame_mutex);
         tickets.reserve(ticket_by_frame.size());
@@ -395,13 +478,18 @@ void clear_frame_tickets() noexcept {
      * it releases the acquired drawable/context and applies deferred resize
      * work without presenting an incomplete frame.
      */
-    if (!render_executor_physical() || !executor_satisfies(NK_EXECUTOR_PLATFORM))
-        return;
-    for (const auto &ticket : tickets) {
-        if (ticket.backend.finish)
-            (void)ticket.backend.finish(ticket);
-        else
-            (void)nk_frame_backend_finish(ticket.surface, &ticket.target);
+    if (render_executor_physical() && executor_satisfies(NK_EXECUTOR_PLATFORM)) {
+        for (const auto &ticket : tickets) {
+            if (ticket.backend.finish)
+                (void)ticket.backend.finish(ticket);
+            else
+                (void)nk_frame_backend_finish(ticket.surface, &ticket.target);
+        }
+    }
+    while (discarded_completions) {
+        auto next = std::move(discarded_completions->next);
+        discarded_completions.reset();
+        discarded_completions = std::move(next);
     }
 }
 
@@ -535,13 +623,22 @@ nk_result NK_CALL nk_surface_frame_submit(nk_surface_frame frame,
             return affinity;
         if (!steps || !count || count > max_frame_steps)
             return NK_ERROR_INVALID_ARGUMENT;
-        auto submission = std::make_unique<FrameSubmission>();
+        auto submission = std::make_shared<FrameSubmission>();
         submission->steps.reserve(count);
         {
             std::lock_guard lock(frame_mutex);
             const auto ticket = ticket_by_frame.find(frame);
             if (ticket == ticket_by_frame.end() || ticket->second.queue_owned)
                 return NK_ERROR_INVALID_HANDLE;
+            if (!surface_alive(ticket->second.surface)) {
+                const nk_surface dead_surface = ticket->second.surface;
+                surface_by_frame.erase(frame);
+                ticket_by_frame.erase(ticket);
+                const auto owner = frame_by_surface.find(dead_surface);
+                if (owner != frame_by_surface.end() && owner->second == frame)
+                    frame_by_surface.erase(owner);
+                return NK_ERROR_INVALID_HANDLE;
+            }
             submission->ticket = ticket->second;
             for (uint32_t i = 0; i < count; ++i) {
                 for (uint32_t previous = 0; previous < i; ++previous)
@@ -556,10 +653,13 @@ nk_result NK_CALL nk_surface_frame_submit(nk_surface_frame frame,
         submission->standalone =
             submission->steps.size() == 1 && submission->steps.front().complete != nullptr;
         const bool threaded = render_executor_physical();
-        auto task = threaded ? std::make_unique<std::unique_ptr<FrameSubmission>>() : nullptr;
+        auto task = threaded ? std::make_unique<std::shared_ptr<FrameSubmission>>() : nullptr;
         {
             std::lock_guard lock(frame_mutex);
-            ticket_by_frame.at(frame).queue_owned = true;
+            const auto ticket = ticket_by_frame.find(frame);
+            if (ticket == ticket_by_frame.end() || ticket->second.queue_owned)
+                return NK_ERROR_INVALID_HANDLE;
+            ticket->second.queue_owned = true;
         }
         if (threaded) {
             *task = std::move(submission);
@@ -568,7 +668,9 @@ nk_result NK_CALL nk_surface_frame_submit(nk_surface_frame frame,
                                    sizeof(FrameSubmission));
             if (queued != NK_OK) {
                 std::lock_guard lock(frame_mutex);
-                ticket_by_frame.at(frame).queue_owned = false;
+                if (const auto ticket = ticket_by_frame.find(frame);
+                    ticket != ticket_by_frame.end())
+                    ticket->second.queue_owned = false;
                 return queued;
             }
             (void)task.release();
@@ -580,10 +682,11 @@ nk_result NK_CALL nk_surface_frame_submit(nk_surface_frame frame,
         }
         if (!threaded) {
             execute_steps(*submission);
-            submission->result = finish_queued_frame(*submission);
-            complete_frame_steps(*submission);
+            submission->result = finish_queued_frame(submission->ticket, submission->result);
+            complete_frame_steps(submission->steps, submission->result);
             submission->finished = true;
-            enqueue_completion(std::move(submission));
+            if (!submission->standalone)
+                enqueue_completion(std::move(submission));
         }
         return NK_OK;
     });

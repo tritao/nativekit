@@ -339,6 +339,7 @@ struct MacSurfaceResource final : nk::core::Resource {
     bool ready = false;
     bool lost_reported = false;
     bool destroying = false;
+    bool settling_destroy = false;
     MacAccessibilityTree accessibility;
     /* The element of each node, kept while the node is, so an update touches only what changed and
        assistive technology keeps the elements it holds. */
@@ -831,16 +832,19 @@ void emit_surface_resize(MacSurfaceResource &resource) {
 }
 
 void sync_surface_drawable_size(MacSurfaceResource &resource) {
-    if (!resource.view || !resource.layer)
+    if (resource.destroying || !resource.view || !resource.layer)
         return;
     const CGFloat scale = resource.view.window ? resource.view.window.backingScaleFactor : 1.0;
     const NSSize view_size = resource.view.bounds.size;
     const CGFloat effective_scale = scale > 0.0 ? scale : 1.0;
     const int32_t width = static_cast<int32_t>(std::max(0.0, view_size.width * effective_scale));
     const int32_t height = static_cast<int32_t>(std::max(0.0, view_size.height * effective_scale));
+    auto active = surface(resource.handle);
     if (resource.frame_prepared) {
         resource.resize_pending = false;
         nk::core::finish_surface_frame_completions(resource.handle);
+        if (!active || active->destroying || !active->view || !active->layer)
+            return;
     }
     if (resource.frame_prepared) {
         const bool size_changed =
@@ -4203,8 +4207,8 @@ nk_result NK_CALL nk_window_destroy(nk_handle handle) {
     for (const nk_handle surface_handle : resource->surfaces) {
         auto child_surface = surface(surface_handle);
         if (child_surface)
-            nk::core::settle_graphics_device_releases(
-                nk_graphics_device{child_surface->device_handle});
+            nk::core::settle_surface_frame_releases(
+                surface_handle, nk_graphics_device{child_surface->device_handle});
         if (child_surface && (child_surface->share_dependents ||
                               nk_core_graphics_device_has_references(
                                   nk_graphics_device{child_surface->device_handle})))
@@ -5383,14 +5387,28 @@ nk_result NK_CALL nk_surface_destroy(nk_handle handle) {
     auto resource = surface(handle);
     if (!resource)
         return fail(NK_ERROR_INVALID_HANDLE, "invalid or stale graphics surface handle");
+    if (resource->destroying || resource->settling_destroy)
+        return fail(NK_ERROR_INVALID_REQUEST, "graphics surface is already being destroyed");
     if (resource->share_dependents)
         return fail(NK_ERROR_INVALID_REQUEST,
                     "graphics surface is still shared by another surface");
-    nk::core::settle_graphics_device_releases(nk_graphics_device{resource->device_handle});
+    {
+        struct SettlingGuard {
+            bool &flag;
+            ~SettlingGuard() { flag = false; }
+        } guard{resource->settling_destroy};
+        resource->settling_destroy = true;
+        nk::core::settle_surface_frame_releases(handle,
+                                                nk_graphics_device{resource->device_handle});
+    }
+    if (resource->share_dependents)
+        return fail(NK_ERROR_INVALID_REQUEST,
+                    "graphics surface is still shared by another surface");
     if (nk_core_graphics_device_has_references(nk_graphics_device{resource->device_handle}))
         return fail(NK_ERROR_INVALID_REQUEST, "graphics surface still owns retained GPU resources");
     resource->destroying = true;
     resource->frame_prepared = false;
+    nk::core::discard_unsubmitted_surface_frame(handle);
     [resource->frame_timer invalidate];
     resource->frame_timer = nil;
     resource->drawable = nil;
@@ -5735,6 +5753,10 @@ nk_result NK_CALL nk_surface_set_frame_callback(nk_handle handle,
                                    {
                                        FrameTickGuard tick_guard(*active);
                                        nk::core::finish_surface_frame_completions(handle);
+                                   }
+                                   if (active->destroying || active->frame_callback != callback) {
+                                       [timer invalidate];
+                                       return;
                                    }
                                    // Keep the next request pending until RENDER returns its ticket.
                                    if (nk::core::surface_has_open_frame(handle))

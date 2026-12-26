@@ -370,6 +370,14 @@ if(NK_BACKEND_GTK_AVAILABLE)
         target_link_libraries(nativekit_gtk_frame_step_release PRIVATE NativeKit::nativekit)
         add_test(NAME gtk_frame_step_release
             COMMAND ${XVFB_RUN} -a $<TARGET_FILE:nativekit_gtk_frame_step_release>)
+        add_executable(nativekit_gtk_surface_teardown_races
+            integration/gtk_surface_teardown_races.cpp)
+        target_compile_features(nativekit_gtk_surface_teardown_races PRIVATE cxx_std_17)
+        target_include_directories(nativekit_gtk_surface_teardown_races
+            PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(nativekit_gtk_surface_teardown_races PRIVATE NativeKit::nativekit)
+        add_test(NAME gtk_surface_teardown_races
+            COMMAND ${XVFB_RUN} -a $<TARGET_FILE:nativekit_gtk_surface_teardown_races>)
         add_executable(nativekit_gtk_accessibility integration/gtk_accessibility.c)
         target_link_libraries(nativekit_gtk_accessibility PRIVATE NativeKit::nativekit PkgConfig::GTK3)
         set_target_properties(nativekit_gtk_accessibility PROPERTIES LINKER_LANGUAGE CXX)

@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <condition_variable>
 #include <cstdio>
 
 using namespace nkcanvas_api;
@@ -127,15 +126,6 @@ void finish_counted_step(RenderSubmission &submission) noexcept {
         --slot->steps_to_run;
 }
 
-/* A renderer's backend handed to the render thread to release. The waiting caller and the task
-   share it. */
-struct RendererRelease {
-    std::unique_ptr<nkcanvas::CanvasRenderer> renderer;
-    std::mutex mutex;
-    std::condition_variable condition;
-    bool released = false;
-};
-
 void record_render_submission_stat(nkcanvas_renderer renderer,
                                    uint64_t nkcanvas_scheduler_stats::*counter) noexcept {
     std::lock_guard lock(renderers_mutex);
@@ -149,24 +139,6 @@ void record_render_submission_value(nkcanvas_renderer renderer,
     std::lock_guard lock(renderers_mutex);
     if (auto *slot = resolve(renderer))
         slot->stats.scheduler.*counter += value;
-}
-
-void NK_CALL run_renderer_release(void *data) {
-    (*static_cast<std::shared_ptr<RendererRelease> *>(data))->renderer.reset();
-}
-
-/* Runs after the task, or instead of it when a stopping executor discards it, so the caller
-   always wakes. */
-void finish_renderer_release(void *data) noexcept {
-    auto *task = static_cast<std::shared_ptr<RendererRelease> *>(data);
-    auto &release = **task;
-    release.renderer.reset();
-    {
-        std::lock_guard<std::mutex> lock(release.mutex);
-        release.released = true;
-    }
-    release.condition.notify_all();
-    delete task;
 }
 
 /* Releases a renderer's backend before returning, on every platform: a surface cannot close while
@@ -184,22 +156,23 @@ void release_renderer_backend(std::unique_ptr<nkcanvas::CanvasRenderer> renderer
     run_after_render_work(std::move(renderer));
 }
 
+struct RendererReleaseState {
+    std::unique_ptr<nkcanvas::CanvasRenderer> renderer;
+};
+
+void NK_CALL run_renderer_release(void *data) {
+    static_cast<RendererReleaseState *>(data)->renderer.reset();
+}
+
 /* Waits for the render work queued so far, releasing `renderer` (when there is one) on the render
-   thread after it. */
+   thread after it. Uses flush_render_executor() so a full render queue never bypasses the barrier
+   and destroys the backend while earlier render tasks still use it. */
 void run_after_render_work(std::unique_ptr<nkcanvas::CanvasRenderer> renderer) {
-    auto release = std::make_shared<RendererRelease>();
-    release->renderer = std::move(renderer);
-    auto *task = new std::shared_ptr<RendererRelease>(release);
-    if (nk::core::dispatch_to_render(&run_renderer_release, task, &finish_renderer_release,
-                                     sizeof(RendererRelease)) != NK_OK) {
-        /* An executor that is not running, or is stopping, takes no task; nothing else uses the
-           backend then. */
-        release->renderer.reset();
-        delete task;
-        return;
-    }
-    std::unique_lock<std::mutex> lock(release->mutex);
-    release->condition.wait(lock, [&] { return release->released; });
+    RendererReleaseState state{std::move(renderer)};
+    (void)nk::core::flush_render_executor(&run_renderer_release, &state);
+    /* When the render executor is stopping or stopped, flush_render_executor returns without
+       invoking the callback; nothing else uses the backend then, so state's destructor releases
+       any remaining renderer safely. */
 }
 
 bool render_sealed_submission(RenderSubmission &submission, bool target_bound = false) {

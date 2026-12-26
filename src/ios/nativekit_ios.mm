@@ -221,6 +221,7 @@ struct IOSSurface final : nk::core::Resource {
     bool ready = false;
     bool lost_reported = false;
     bool destroying = false;
+    bool settling_destroy = false;
     std::array<nk_input_action, NK_KEY_LAST + 1> keys{};
     std::array<nk_input_action, NK_POINTER_BUTTON_LAST + 1> pointer_buttons{};
     double pointer_x = 0;
@@ -3481,11 +3482,27 @@ nk_result NK_CALL nk_surface_destroy(nk_handle handle) {
         nk::core::set_error("invalid or stale iOS graphics surface handle");
         return NK_ERROR_INVALID_HANDLE;
     }
+    if (resource->destroying || resource->settling_destroy) {
+        nk::core::set_error("graphics surface is already being destroyed");
+        return NK_ERROR_INVALID_REQUEST;
+    }
     if (resource->share_dependents) {
         nk::core::set_error("graphics surface is still shared by another surface");
         return NK_ERROR_INVALID_REQUEST;
     }
-    nk::core::settle_graphics_device_releases(nk_graphics_device{resource->device_handle});
+    {
+        struct SettlingGuard {
+            bool &flag;
+            ~SettlingGuard() { flag = false; }
+        } guard{resource->settling_destroy};
+        resource->settling_destroy = true;
+        nk::core::settle_surface_frame_releases(handle,
+                                                nk_graphics_device{resource->device_handle});
+    }
+    if (resource->share_dependents) {
+        nk::core::set_error("graphics surface is still shared by another surface");
+        return NK_ERROR_INVALID_REQUEST;
+    }
     if (nk_core_graphics_device_has_references(nk_graphics_device{resource->device_handle})) {
         nk::core::set_error("graphics surface still owns retained GPU resources");
         return NK_ERROR_INVALID_REQUEST;
@@ -3494,6 +3511,7 @@ nk_result NK_CALL nk_surface_destroy(nk_handle handle) {
     [resource->input_view resignFirstResponder];
     resource->destroying = true;
     resource->frame_prepared = false;
+    nk::core::discard_unsubmitted_surface_frame(handle);
     [resource->frame_timer invalidate];
     resource->frame_timer = nil;
     resource->frame_timer_target = nil;

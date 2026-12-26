@@ -318,9 +318,6 @@ class BindingsKept {
 struct RenderWait {
     void (*task)(void *) = nullptr;
     void *data = nullptr;
-    std::mutex mutex;
-    std::condition_variable condition;
-    bool done = false;
     bool ran = false;
 };
 
@@ -330,24 +327,14 @@ void NK_CALL run_render_wait(void *data) {
     wait->ran = true;
 }
 
-void finish_render_wait(void *data) noexcept {
-    auto *wait = static_cast<RenderWait *>(data);
-    std::lock_guard lock(wait->mutex);
-    wait->done = true;
-    wait->condition.notify_all();
-}
-
 } // namespace
 
 bool run_on_render_and_wait(void (*task)(void *), void *data) noexcept {
     RenderWait wait;
     wait.task = task;
     wait.data = data;
-    if (nk::core::dispatch_to_render(&run_render_wait, &wait, &finish_render_wait, sizeof(wait)) !=
-        NK_OK)
+    if (!nk::core::flush_render_executor(&run_render_wait, &wait))
         return false;
-    std::unique_lock lock(wait.mutex);
-    wait.condition.wait(lock, [&] { return wait.done; });
     return wait.ran;
 }
 
@@ -608,11 +595,17 @@ nk_result OffscreenFrames::bind(const nk_surface_frame_target &target) noexcept 
     gl.framebuffer_renderbuffer(gl_framebuffer, gl_depth_stencil_attachment, gl_renderbuffer,
                                 image->depth_stencil);
     if (gl.check_framebuffer_status(gl_framebuffer) != gl_framebuffer_complete) {
+        std::lock_guard lock(mutex_);
+        image->width = 0;
+        image->height = 0;
         nk::core::set_error("the render thread's offscreen framebuffer is incomplete");
         return NK_ERROR_UNKNOWN;
     }
-    image->width = target.width;
-    image->height = target.height;
+    {
+        std::lock_guard lock(mutex_);
+        image->width = target.width;
+        image->height = target.height;
+    }
     return NK_OK;
 }
 

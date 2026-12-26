@@ -294,6 +294,9 @@ struct GtkSurfaceResource final : nk::core::Resource {
        real size, or at creation for a surface that is hidden or in a hidden window, which GTK does
        not allocate. */
     bool ready_queued = false;
+    bool destroying = false;
+    bool settling_destroy = false;
+    bool in_render_signal = false;
     std::shared_ptr<GtkSurfaceResource> shared_surface;
     /* With a render thread (gtk_render_thread.hpp): the device's render context, on the surface
        that owns the device, and the images this surface's frames are drawn into. */
@@ -2353,10 +2356,42 @@ gboolean on_surface_tick(GtkWidget *widget, GdkFrameClock *, gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+std::shared_ptr<GtkSurfaceResource> surface(nk_handle handle);
+
+/* Destroys a GTK widget on the next high-priority main-loop idle turn when teardown runs inside
+   GtkGLArea's "render" signal: destroying the widget synchronously inside gtk_gl_area_draw()
+   causes GTK 3 to call gdk_cairo_draw_from_gl() on the finalized widget immediately after the
+   signal returns. */
+void defer_gtk_widget_destroy(GtkWidget *widget) noexcept {
+    if (!widget)
+        return;
+    g_object_ref(widget);
+    g_idle_add_full(
+        G_PRIORITY_HIGH,
+        [](gpointer data) -> gboolean {
+            auto *target = static_cast<GtkWidget *>(data);
+            gtk_widget_destroy(target);
+            g_object_unref(target);
+            return G_SOURCE_REMOVE;
+        },
+        widget, nullptr);
+}
+
 gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
-    auto *resource = static_cast<GtkSurfaceResource *>(data);
-    if (!resource || !nk::core::is_runtime_generation(resource->generation))
+    auto *raw_resource = static_cast<GtkSurfaceResource *>(data);
+    if (!raw_resource || !nk::core::is_runtime_generation(raw_resource->generation))
         return TRUE;
+    /* Keep the surface resource alive across frame_callback and step release callbacks, which may
+       destroy this surface or its parent window. */
+    auto resource = surface(raw_resource->handle);
+    if (!resource || resource->destroying)
+        return TRUE;
+    struct RenderSignalGuard {
+        bool &flag;
+        bool previous;
+        explicit RenderSignalGuard(bool &value) : flag(value), previous(value) { flag = true; }
+        ~RenderSignalGuard() { flag = previous; }
+    } render_guard(resource->in_render_signal);
     const int scale = gtk_widget_get_scale_factor(GTK_WIDGET(area));
     const int target_width = gtk_widget_get_allocated_width(GTK_WIDGET(area)) * scale;
     const int target_height = gtk_widget_get_allocated_height(GTK_WIDGET(area)) * scale;
@@ -2377,10 +2412,15 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
         (scheduled || resource->frame_requests.continuous() || size_mismatch)) {
         if (frame_pacing().close_finished)
             nk::core::finish_surface_frame_completions(resource->handle);
-        if (may_overlap && nk::core::surface_has_open_frame(resource->handle)) {
+        if (resource->destroying || !resource->widget)
+            return TRUE;
+        if (may_overlap && resource->offscreen &&
+            nk::core::surface_has_open_frame(resource->handle)) {
             const bool shown = show_previous_frame(*resource, frame_pacing().wait);
             if (pacing)
                 nk::gtk::pacing::record("previous-shown", gtk_frame, 0, shown);
+            if (resource->destroying || !resource->widget)
+                return TRUE;
         }
         /* The render thread still has the previous frame: keep the request for the tick after it
          * completes. */
@@ -2401,13 +2441,16 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
             nk::core::run_surface_frame([&] {
                 const auto callback = resource->frame_callback;
                 void *user_data = resource->frame_user_data;
-                if (!callback || !nk::core::is_runtime_generation(resource->generation))
+                if (!callback || resource->destroying ||
+                    !nk::core::is_runtime_generation(resource->generation))
                     return;
                 callback(resource->handle, target_width, target_height, user_data);
                 // Return to the host after rendering so animation requests and managed
                 // input can be processed before waiting for another frame-clock tick.
                 nk::core::wake_events();
             });
+            if (resource->destroying || !resource->widget)
+                return TRUE;
             /* Wait briefly for the render thread to finish submitting this frame's GL commands so
              * interactive clicks and live resizes present in the same GTK frame instead of trailing
              * by an extra vblank. The wait is CPU-side only (until glFenceSync+glFlush). */
@@ -2424,7 +2467,7 @@ gboolean on_surface_render(GtkGLArea *area, GdkGLContext *, gpointer data) {
         }
     }
     /* With a render thread the area copies the latest submitted image into its framebuffer. */
-    if (resource->offscreen)
+    if (!resource->destroying && resource->offscreen)
         resource->offscreen->copy_shown_into_current_framebuffer(target_width, target_height);
     if (pacing)
         nk::gtk::pacing::record("render-end", gtk_frame, 0);
@@ -3880,10 +3923,11 @@ bool keep_awake_supported() noexcept {
 nk_result keep_awake_apply(bool enabled) noexcept {
     if (!enabled) {
         if (keep_awake_handle && keep_awake_bus) {
-            g_dbus_connection_call_sync(keep_awake_bus, "org.freedesktop.portal.Desktop",
-                                        keep_awake_handle, "org.freedesktop.portal.Request",
-                                        "Close", nullptr, nullptr, G_DBUS_CALL_FLAGS_NONE, 1000,
-                                        nullptr, nullptr);
+            if (GVariant *reply = g_dbus_connection_call_sync(
+                    keep_awake_bus, "org.freedesktop.portal.Desktop", keep_awake_handle,
+                    "org.freedesktop.portal.Request", "Close", nullptr, nullptr,
+                    G_DBUS_CALL_FLAGS_NONE, 1000, nullptr, nullptr))
+                g_variant_unref(reply);
         }
         g_clear_pointer(&keep_awake_handle, g_free);
         g_clear_object(&keep_awake_bus);
@@ -4207,6 +4251,11 @@ nk_result NK_CALL nk_window_destroy(nk_handle handle) {
     for (const auto child : views)
         nk_view_destroy(child);
     const auto surfaces = resource->surfaces;
+    bool defer_window_widget_destroy = false;
+    for (const auto child : surfaces) {
+        if (auto child_surface = surface(child); child_surface && child_surface->in_render_signal)
+            defer_window_widget_destroy = true;
+    }
     for (auto child = surfaces.rbegin(); child != surfaces.rend(); ++child)
         nk_surface_destroy(*child);
     if (resource->wrapped) {
@@ -4229,7 +4278,10 @@ nk_result NK_CALL nk_window_destroy(nk_handle handle) {
         resource->pointer_grabbed = false;
     }
     g_signal_handlers_disconnect_by_data(resource->window, resource.get());
-    gtk_widget_destroy(resource->window);
+    if (defer_window_widget_destroy)
+        defer_gtk_widget_destroy(resource->window);
+    else
+        gtk_widget_destroy(resource->window);
     resource->window = nullptr;
     resource->container = nullptr;
     if (auto owner = window(resource->owner)) {
@@ -5533,23 +5585,44 @@ nk_result NK_CALL nk_surface_destroy(nk_handle handle) {
     auto resource = surface(handle);
     if (!resource)
         return invalid_handle("graphics surface");
+    if (resource->destroying || resource->settling_destroy)
+        return fail(NK_ERROR_INVALID_REQUEST, "graphics surface is already being destroyed");
     if (resource->share_dependents)
         return fail(NK_ERROR_INVALID_REQUEST,
                     "graphics surface is still shared by another surface");
     auto device_surface = resource.get();
     while (device_surface->shared_surface)
         device_surface = device_surface->shared_surface.get();
-    if (device_surface == resource.get())
-        nk::core::settle_graphics_device_releases(nk_graphics_device{resource->handle});
+    {
+        struct SettlingGuard {
+            bool &flag;
+            ~SettlingGuard() { flag = false; }
+        } guard{resource->settling_destroy};
+        resource->settling_destroy = true;
+        nk::core::settle_surface_frame_releases(handle, nk_graphics_device{device_surface->handle});
+    }
+    if (resource->share_dependents)
+        return fail(NK_ERROR_INVALID_REQUEST,
+                    "graphics surface is still shared by another surface");
     if (device_surface == resource.get() &&
         nk_core_graphics_device_has_references(nk_graphics_device{resource->handle}))
         return fail(NK_ERROR_INVALID_REQUEST,
                     "graphics surface still owns retained sampled images");
+    resource->destroying = true;
+    resource->frame_callback = nullptr;
+    resource->frame_user_data = nullptr;
+    resource->frame_render_scheduled = false;
+    disarm_surface_frames(resource);
+    nk::core::discard_unsubmitted_surface_frame(handle);
     release_render_thread_objects(*resource);
     g_signal_handlers_disconnect_by_data(resource->widget, resource.get());
     g_object_set_data(G_OBJECT(resource->widget), k_accessibility_resource_data, nullptr);
-    gtk_widget_destroy(resource->widget);
+    GtkWidget *widget = resource->widget;
     resource->widget = nullptr;
+    if (resource->in_render_signal)
+        defer_gtk_widget_destroy(widget);
+    else
+        gtk_widget_destroy(widget);
     if (auto parent = window(resource->parent)) {
         auto &surfaces = parent->surfaces;
         surfaces.erase(std::remove(surfaces.begin(), surfaces.end(), handle), surfaces.end());

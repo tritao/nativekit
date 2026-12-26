@@ -6431,19 +6431,22 @@ static nkgpu_result end_frame(nkgpu_renderer r, bool present_surface) {
     if (!present_surface && rs->value.frame_target.frame != NK_INVALID_HANDLE) {
         nk_result submitted = NK_OK;
         nk::core::FrameTicket ticket{};
-        if (!nk::core::lookup_frame_ticket(rs->value.frame_target.frame, &ticket))
-            return fail(NKGPU_ERROR_INVALID_HANDLE, "render frame ticket is unavailable");
-        if (!ticket.backend.submit)
-            return fail(NKGPU_ERROR_UNKNOWN, "render frame ticket has no submit operation");
-        submitted = ticket.backend.submit(ticket);
-        if (submitted == NK_OK) {
-            nk::core::mark_frame_render_submitted(ticket.frame);
+        if (!nk::core::lookup_frame_ticket(rs->value.frame_target.frame, &ticket)) {
+            submit_result = fail(NKGPU_ERROR_INVALID_HANDLE, "render frame ticket is unavailable");
+        } else if (!ticket.backend.submit) {
+            submit_result =
+                fail(NKGPU_ERROR_UNKNOWN, "render frame ticket has no submit operation");
         } else {
-            if (submitted == NK_ERROR_SURFACE_LOST)
-                nk::core::mark_frame_surface_lost(ticket.frame);
-            submit_result = fail(submitted == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST
-                                                                    : NKGPU_ERROR_UNKNOWN,
-                                 "render submit: %s", nk_last_error());
+            submitted = ticket.backend.submit(ticket);
+            if (submitted == NK_OK) {
+                nk::core::mark_frame_render_submitted(ticket.frame);
+            } else {
+                if (submitted == NK_ERROR_SURFACE_LOST)
+                    nk::core::mark_frame_surface_lost(ticket.frame);
+                submit_result = fail(submitted == NK_ERROR_SURFACE_LOST ? NKGPU_ERROR_DEVICE_LOST
+                                                                        : NKGPU_ERROR_UNKNOWN,
+                                     "render submit: %s", nk_last_error());
+            }
         }
     }
     rs->value.state = RendererState::Ready;

@@ -505,6 +505,7 @@ struct WinSurfaceResource final : nk::core::Resource {
     bool ready = false;
     bool lost_reported = false;
     bool destroying = false;
+    bool settling_destroy = false;
 
     ~WinSurfaceResource() override {
         if (window && IsWindow(window))
@@ -2439,6 +2440,8 @@ void draw_surface_frame(WinSurfaceResource &surface) {
     active->frame_message_pending = true;
     nk::core::finish_surface_frame_completions(active->handle);
     active->frame_message_pending = was_pending;
+    if (active->destroying || !active->frame_callback)
+        return;
     // Preserve pending requests while RENDER owns the previous frame.
     // Its PLATFORM completion releases the ticket before the next callback.
     if (nk::core::surface_has_open_frame(active->handle))
@@ -2452,13 +2455,17 @@ void draw_surface_frame(WinSurfaceResource &surface) {
         }
         const auto callback = active->frame_callback;
         void *user_data = active->frame_user_data;
+        if (!callback || active->destroying)
+            return;
         callback(active->handle, active->framebuffer_width, active->framebuffer_height, user_data);
         // A ticket hands presentation to the asynchronous renderer. Only
         // callbacks using the synchronous surface API present here.
-        if (active->frame_prepared && !nk::core::surface_has_open_frame(active->handle))
+        if (!active->destroying && active->frame_prepared &&
+            !nk::core::surface_has_open_frame(active->handle))
             nk_surface_present(active->handle);
     });
-    arm_surface_frames(*active);
+    if (!active->destroying)
+        arm_surface_frames(*active);
     // A completed callback is work even when it produces no input event.
     nk::core::wake_events();
 }
@@ -2492,13 +2499,18 @@ LRESULT CALLBACK surface_window_proc(HWND window, UINT message, WPARAM wparam, L
     if (surface && message == WM_SIZE && surface->handle != NK_INVALID_HANDLE &&
         !surface->destroying) {
         nk::core::callback_boundary([&] {
-            if (surface->frame_prepared) {
-                surface->resize_pending = false;
-                nk::core::finish_surface_frame_completions(surface->handle);
+            auto active = get_surface(surface->handle);
+            if (!active || active->destroying)
+                return;
+            if (active->frame_prepared) {
+                active->resize_pending = false;
+                nk::core::finish_surface_frame_completions(active->handle);
+                if (active->destroying)
+                    return;
             }
-            if (!rebuild_surface_targets(*surface, static_cast<int32_t>(LOWORD(lparam)),
+            if (!rebuild_surface_targets(*active, static_cast<int32_t>(LOWORD(lparam)),
                                          static_cast<int32_t>(HIWORD(lparam))))
-                emit_surface_lost(*surface);
+                emit_surface_lost(*active);
         });
     }
     return DefWindowProcW(window, message, wparam, lparam);
@@ -4067,7 +4079,8 @@ nk_result NK_CALL nk_window_destroy(nk_handle handle) {
         auto child_surface = get_surface(surface_handle);
         if (!child_surface)
             continue;
-        nk::core::settle_graphics_device_releases(nk_graphics_device{child_surface->device_handle});
+        nk::core::settle_surface_frame_releases(surface_handle,
+                                                nk_graphics_device{child_surface->device_handle});
         if (child_surface->share_dependents ||
             nk_core_graphics_device_has_references(
                 nk_graphics_device{child_surface->device_handle}))
@@ -5342,14 +5355,28 @@ nk_result NK_CALL nk_surface_destroy(nk_handle handle) {
     auto resource = get_surface(handle);
     if (!resource)
         return fail(NK_ERROR_INVALID_HANDLE, "invalid or stale graphics surface handle");
+    if (resource->destroying || resource->settling_destroy)
+        return fail(NK_ERROR_INVALID_REQUEST, "graphics surface is already being destroyed");
     if (resource->share_dependents)
         return fail(NK_ERROR_INVALID_REQUEST,
                     "graphics surface is still shared by another surface");
-    nk::core::settle_graphics_device_releases(nk_graphics_device{resource->device_handle});
+    {
+        struct SettlingGuard {
+            bool &flag;
+            ~SettlingGuard() { flag = false; }
+        } guard{resource->settling_destroy};
+        resource->settling_destroy = true;
+        nk::core::settle_surface_frame_releases(handle,
+                                                nk_graphics_device{resource->device_handle});
+    }
+    if (resource->share_dependents)
+        return fail(NK_ERROR_INVALID_REQUEST,
+                    "graphics surface is still shared by another surface");
     if (nk_core_graphics_device_has_references(nk_graphics_device{resource->device_handle}))
         return fail(NK_ERROR_INVALID_REQUEST, "graphics surface still owns retained GPU resources");
     resource->destroying = true;
     resource->frame_prepared = false;
+    nk::core::discard_unsubmitted_surface_frame(handle);
     resource->render_target.Reset();
     resource->depth_stencil_target.Reset();
     resource->depth_texture.Reset();
