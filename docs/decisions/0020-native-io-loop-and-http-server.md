@@ -160,27 +160,34 @@ such slots wait. Its table is therefore bounded, insertion takes the same time
 after any number of requests, and a stale handle can only match a new one of
 the same type after at least 268 million later handles.
 
-### Several loops (Phase 2 design, not built)
+### Several cores: a process for each, on one port
 
-One loop carries every connection. More loops should pay once a program needs
-more than one core, but that is not shown yet: given a second core, the C
-server of Haxeon's `benchmarks/http-server` went from 251,000 to 272,000
-requests a second and still used about one core of CPU time, near the most its
-one-thread driver has reached (291,000). Measure first, with a driver that can
-load several cores.
+A server that sets `NK_HTTP_SERVER_REUSE_PORT` shares its port with every other
+server of the same user that sets it. A program runs one process for each core,
+and the kernel spreads new connections over them.
 
-- `nk_http_server_options` gains `io_loops` at its end, read only when
-  `struct_size` covers it. 0 and 1 mean one loop.
-- Each loop is a thread with its own `uv_loop_t`, listener and connections,
-  which never move. A request's bridge names its loop, and answers go there.
-- On Linux every listener binds with `UV_TCP_REUSEPORT` and the kernel spreads
-  the connections. Where libuv has no such flag (macOS, Windows), one loop
-  accepts and hands sockets out in turn. The first listener settles port 0.
-- `SO_REUSEPORT` also lets a second process of the same user bind the port, so
-  the "address in use" error is lost: it is set only for more than one loop.
-- `max_connections` is the server's, checked with one atomic at accept.
-- Events still go to one application thread through one queue. Past what that
-  thread can answer, the way on is several processes behind one port.
+- libuv's `UV_TCP_REUSEPORT` does it on Linux, Android, FreeBSD and DragonFly
+  BSD. Where libuv refuses the flag because the kernel wouldn't spread
+  connections (macOS, Windows), the server binds without it: the first process
+  serves alone, and another gets `NK_HTTP_SERVER_ERROR_ADDRESS_IN_USE`.
+- It is a flag and not the default, because a shared port loses that error: a
+  second copy started by mistake would take part of the connections.
+- A connection stays with the process that accepted it. One that arrived but
+  was not yet accepted is reset when its process ends.
+- `max_connections` and the counters are each process's own.
+
+**Several loops in one process were designed and not built.** The plan was
+`io_loops` threads, each with its own `uv_loop_t`, listener and connections,
+behind one event queue and one application thread. Haxeon's
+`benchmarks/http-server`, with a driver of 12 threads that was never the limit,
+shows that this is the wrong end: given four cores instead of one, one process
+answered no more requests (the C server 80,000 a second instead of 94,000 on
+the same efficiency cores) and used little over one core. Its two threads
+hand work to each other and mostly take turns. More loops would feed the same
+application thread, which does 35 to 40% of a request's work in a Haxeon server,
+so they could not pass about 2.5 to 3 times one core. Four processes gave about
+four times. Revisit this for a program that needs many connections in one
+address space.
 
 ## Consequences
 

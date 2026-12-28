@@ -31,7 +31,13 @@ enum NK_ENUM(nk_http_server_error) {
 typedef uint32_t nk_http_server_flags;
 enum NK_FLAGS(nk_http_server_flags) {
     /** Disable SO_REUSEADDR when binding the listening socket. */
-    NK_HTTP_SERVER_NO_REUSE_ADDR = 1u << 0
+    NK_HTTP_SERVER_NO_REUSE_ADDR = 1u << 0,
+    /** Share the port with other servers of the same user that set this flag too, usually one in
+     * each of several processes: the kernel spreads new connections over them (SO_REUSEPORT on
+     * Linux, Android and DragonFly BSD, SO_REUSEPORT_LB on FreeBSD). Elsewhere, as on macOS and
+     * Windows, the flag has no effect: the first server takes the port, and another gets
+     * NK_HTTP_SERVER_ERROR_ADDRESS_IN_USE. */
+    NK_HTTP_SERVER_REUSE_PORT = 1u << 1
 };
 
 /** Flags reported in nk_http_server_request_info.flags. */
@@ -169,6 +175,10 @@ typedef struct nk_http_server_request_info {
     uint32_t remote_address_size;
     uint16_t remote_port;
     uint16_t reserved3;
+    /** The header table: for each header in turn four uint64_t in native byte order, its name's
+     * offset and size and its value's offset and size, and after them the text. Offsets are from
+     * `headers`. nk_http_server_request_header() reads it; a copy of its headers_size bytes is a
+     * table too, which bindings can read without a call for each header. */
     const void *headers NK_BORROWED_BUFFER(headers_size);
     uint64_t headers_size;
     uint64_t reserved[2];

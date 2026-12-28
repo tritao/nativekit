@@ -1966,7 +1966,12 @@ nk_result NK_CALL nk_http_server_create(const nk_http_server_options *options,
             auto *box = new ListenerBox{server};
             server->listener.data = box;
 
-            uv_err = uv_tcp_bind(&server->listener, reinterpret_cast<const sockaddr *>(&addr), 0);
+            const auto *address = reinterpret_cast<const sockaddr *>(&addr);
+            const bool share_port = (server->config.flags & NK_HTTP_SERVER_REUSE_PORT) != 0;
+            uv_err = uv_tcp_bind(&server->listener, address, share_port ? UV_TCP_REUSEPORT : 0);
+            // The kernel doesn't spread connections here: the port is this server's alone.
+            if (share_port && uv_err == UV_ENOTSUP)
+                uv_err = uv_tcp_bind(&server->listener, address, 0);
             if (uv_err == 0) {
                 uv_err = uv_listen(reinterpret_cast<uv_stream_t *>(&server->listener),
                                    static_cast<int>(server->config.backlog), on_accept_connection);

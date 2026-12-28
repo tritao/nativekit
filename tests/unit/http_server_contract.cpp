@@ -918,6 +918,140 @@ void test_idle_deadline() {
 
 } // namespace
 
+nk_result create_server(uint16_t port, nk_http_server_flags flags, nk_http_server &server) {
+    nk_http_server_options opts{};
+    opts.struct_size = sizeof(opts);
+    opts.port = port;
+    opts.flags = flags;
+    return nk_http_server_create(&opts, &server);
+}
+
+uint16_t bound_port(nk_http_server server) {
+    nk_http_server_info info{};
+    info.struct_size = sizeof(info);
+    assert(nk_http_server_info_get(server, &info) == NK_OK);
+    return info.bound_port;
+}
+
+/* Servers that all ask for it share a port; one that didn't keeps it. */
+void test_reuse_port() {
+    nk_http_server alone = NK_INVALID_HANDLE, refused = NK_INVALID_HANDLE;
+    assert(create_server(0, 0, alone) == NK_OK);
+    assert(create_server(bound_port(alone), 0, refused) == NK_HTTP_SERVER_ERROR_ADDRESS_IN_USE);
+    assert(create_server(bound_port(alone), NK_HTTP_SERVER_REUSE_PORT, refused) ==
+           NK_HTTP_SERVER_ERROR_ADDRESS_IN_USE);
+    assert(refused == NK_INVALID_HANDLE);
+    assert(nk_http_server_destroy(alone) == NK_OK);
+
+    nk_http_server first = NK_INVALID_HANDLE, second = NK_INVALID_HANDLE;
+    assert(create_server(0, NK_HTTP_SERVER_REUSE_PORT, first) == NK_OK);
+    const uint16_t port = bound_port(first);
+    assert(port != 0);
+    assert(create_server(port, 0, refused) == NK_HTTP_SERVER_ERROR_ADDRESS_IN_USE);
+    const nk_result shared = create_server(port, NK_HTTP_SERVER_REUSE_PORT, second);
+#if defined(__linux__)
+    assert(shared == NK_OK);
+    assert(bound_port(second) == port);
+#else
+    if (shared != NK_OK) {
+        assert(shared == NK_HTTP_SERVER_ERROR_ADDRESS_IN_USE);
+        assert(nk_http_server_destroy(first) == NK_OK);
+        return;
+    }
+#endif
+
+    constexpr int k_clients = 64;
+    int served_first = 0, served_second = 0;
+    const auto exchange_all = [&] {
+        std::atomic<bool> done{false};
+        std::thread client([&] {
+            for (int i = 0; i < k_clients; ++i) {
+                const int fd = connect_tcp(port);
+                const std::string_view request = "GET / HTTP/1.1\r\nHost: h\r\n\r\n";
+                assert(send_all(fd, request.data(), request.size()));
+                std::string carry;
+                assert(recv_http_response(fd, carry).find("shared") != std::string::npos);
+                close(fd);
+            }
+            done = true;
+            nk_wake_events();
+        });
+        pump_until_tick(
+            done,
+            [&](const nk_event &event) {
+                if (event.kind != NK_EVENT_HTTP_SERVER_REQUEST)
+                    return;
+                nk_http_server_request_info info{};
+                info.struct_size = sizeof(info);
+                assert(nk_http_server_event_request(&event, &info) == NK_OK);
+                ++(event.source == first ? served_first : served_second);
+                respond_text(info.request, "shared");
+            },
+            [] {});
+        client.join();
+    };
+    // The kernel picks by a hash of the client's address: one server getting all 64 is 2^-63.
+    exchange_all();
+    assert(served_first > 0 && served_second > 0);
+    assert(served_first + served_second == k_clients);
+
+    // The port outlives one of its servers.
+    assert(nk_http_server_destroy(first) == NK_OK);
+    served_first = served_second = 0;
+    exchange_all();
+    assert(served_first == 0 && served_second == k_clients);
+    assert(nk_http_server_destroy(second) == NK_OK);
+}
+
+/* Bindings read a copy of the header table by the layout nativekit_http_server.h gives. */
+void test_header_table_layout() {
+    nk_http_server server = NK_INVALID_HANDLE;
+    assert(create_server(0, 0, server) == NK_OK);
+    const uint16_t port = bound_port(server);
+    std::atomic<bool> done{false};
+    std::thread client([&] {
+        const int fd = connect_tcp(port);
+        const std::string_view request =
+            "GET /?q HTTP/1.1\r\nHost: h\r\nX-Empty:\r\nX-Long-Name: some value\r\n\r\n";
+        assert(send_all(fd, request.data(), request.size()));
+        std::string carry;
+        assert(recv_http_response(fd, carry).find("read") != std::string::npos);
+        close(fd);
+        done = true;
+        nk_wake_events();
+    });
+    int requests = 0;
+    pump_until_tick(
+        done,
+        [&](const nk_event &event) {
+            if (event.kind != NK_EVENT_HTTP_SERVER_REQUEST)
+                return;
+            nk_http_server_request_info info{};
+            info.struct_size = sizeof(info);
+            assert(nk_http_server_event_request(&event, &info) == NK_OK);
+            assert(info.header_count == 3);
+            const auto *bytes = static_cast<const char *>(info.headers);
+            const std::vector<char> table(bytes, bytes + info.headers_size);
+            for (uint32_t i = 0; i < info.header_count; ++i) {
+                uint64_t entry[4];
+                std::memcpy(entry, table.data() + i * sizeof(entry), sizeof(entry));
+                assert(entry[0] + entry[1] <= table.size() && entry[2] + entry[3] <= table.size());
+                nk_http_header header{};
+                assert(nk_http_server_request_header(&info, i, &header) == NK_OK);
+                assert(std::string_view(table.data() + entry[0], entry[1]) ==
+                       std::string_view(header.name, header.name_size));
+                assert(std::string_view(table.data() + entry[2], entry[3]) ==
+                       std::string_view(header.value, header.value_size));
+            }
+            ++requests;
+            respond_text(info.request, "read");
+        },
+        [] {});
+    client.join();
+    assert(requests == 1);
+    assert(nk_http_server_destroy(server) == NK_OK);
+}
+
 int main() {
     nk_init_options init{};
     init.struct_size = sizeof(init);
@@ -935,6 +1069,8 @@ int main() {
     test_request_handles_are_recycled();
     test_headers_partial_writes_and_early_answers();
     test_idle_deadline();
+    test_reuse_port();
+    test_header_table_layout();
 
     nk_shutdown();
 
