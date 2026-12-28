@@ -9,6 +9,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Fetch the I/O loop's submodules
+        run: git submodule update --init --depth 1 vendor/libuv vendor/llhttp
       - name: Install ClangFormat
         run: >-
           python3 -m pip install --no-deps
