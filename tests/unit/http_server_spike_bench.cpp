@@ -7,6 +7,7 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/epoll.h>
@@ -900,6 +901,239 @@ void bench_aging() {
     assert(nk_http_server_destroy(server) == NK_OK);
 }
 
+// ---------------------------------------------------------------------------
+// 6. 1,000 WebSockets on one I/O thread: echo, then broadcast
+// ---------------------------------------------------------------------------
+constexpr int k_ws_clients = 1000;
+constexpr int k_ws_echoes = 100;    // For each client, one at a time.
+constexpr int k_ws_broadcasts = 50; // To every client, all queued at once.
+constexpr size_t k_ws_payload = 64;
+
+struct WsReport {
+    uint64_t echo_ns;
+    double echo_p50_us;
+    double echo_p99_us;
+    double echo_p999_us;
+    uint64_t broadcast_ns;
+    double broadcast_p99_us;
+};
+
+/* A masked frame of k_ws_payload bytes that starts with the time. */
+void send_ws_stamp(int fd) {
+    uint8_t frame[6 + k_ws_payload] = {0x82, 0x80 | k_ws_payload, 1, 2, 3, 4};
+    const uint64_t stamp = now_ns();
+    std::memcpy(frame + 6, &stamp, sizeof(stamp));
+    for (size_t i = 0; i < k_ws_payload; ++i)
+        frame[6 + i] ^= frame[2 + i % 4];
+    assert(send_all_blocking(fd, frame, sizeof(frame)));
+}
+
+void run_forked_ws_driver(uint16_t port, int report_fd, int go_fd) {
+    constexpr size_t k_frame = 2 + k_ws_payload;
+    const std::string request = "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+                                "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+                                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    struct Client {
+        int fd = -1;
+        int received = 0;
+        std::string input;
+    };
+    std::vector<Client> clients(k_ws_clients);
+    const int ep = epoll_create1(0);
+    assert(ep >= 0);
+    for (int i = 0; i < k_ws_clients; ++i) {
+        auto &client = clients[static_cast<size_t>(i)];
+        client.fd = connect_blocking(port);
+        assert(send_all_blocking(client.fd, request.data(), request.size()));
+        epoll_event ev{};
+        ev.events = EPOLLIN;
+        ev.data.u32 = static_cast<uint32_t>(i);
+        assert(epoll_ctl(ep, EPOLL_CTL_ADD, client.fd, &ev) == 0);
+    }
+
+    // Calls `on_data` for each client with new input, until it has returned true `count` times.
+    const auto receive = [&](int count, auto &&on_data) {
+        std::vector<epoll_event> events(512);
+        char tmp[8192];
+        while (count > 0) {
+            const int n = epoll_wait(ep, events.data(), static_cast<int>(events.size()), 10000);
+            assert(n > 0);
+            for (int e = 0; e < n; ++e) {
+                auto &client = clients[events[static_cast<size_t>(e)].data.u32];
+                const ssize_t got = recv(client.fd, tmp, sizeof(tmp), 0);
+                assert(got > 0);
+                client.input.append(tmp, static_cast<size_t>(got));
+                if (on_data(client))
+                    --count;
+            }
+        }
+    };
+    std::vector<uint64_t> latencies;
+    // Takes the whole frames of a client, and answers how many there were.
+    const auto take_frames = [&](Client &client) {
+        const size_t count = client.input.size() / k_frame;
+        const uint64_t now = now_ns();
+        for (size_t i = 0; i < count; ++i) {
+            const char *frame = client.input.data() + i * k_frame;
+            assert(static_cast<uint8_t>(frame[0]) == 0x82 && frame[1] == k_ws_payload);
+            uint64_t stamp = 0;
+            std::memcpy(&stamp, frame + 2, sizeof(stamp));
+            latencies.push_back(now - stamp);
+        }
+        client.input.erase(0, count * k_frame);
+        client.received += static_cast<int>(count);
+        return static_cast<int>(count);
+    };
+
+    receive(k_ws_clients, [](Client &client) {
+        if (client.input.find("\r\n\r\n") == std::string::npos)
+            return false;
+        assert(client.input.find("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") != std::string::npos);
+        client.input.clear();
+        return true;
+    });
+    char byte = 'u';
+    assert(write(report_fd, &byte, 1) == 1 && read(go_fd, &byte, 1) == 1);
+
+    WsReport report{};
+    latencies.reserve(static_cast<size_t>(k_ws_clients) * k_ws_echoes);
+    uint64_t start = now_ns();
+    for (auto &client : clients)
+        send_ws_stamp(client.fd);
+    receive(k_ws_clients, [&](Client &client) {
+        if (take_frames(client) == 0)
+            return false;
+        if (client.received == k_ws_echoes)
+            return true;
+        send_ws_stamp(client.fd);
+        return false;
+    });
+    report.echo_ns = now_ns() - start;
+    report.echo_p50_us = percentile_us(latencies, 50.0);
+    report.echo_p99_us = percentile_us(latencies, 99.0);
+    report.echo_p999_us = percentile_us(latencies, 99.9);
+
+    latencies.clear();
+    for (auto &client : clients)
+        client.received = 0;
+    start = now_ns();
+    assert(write(report_fd, &byte, 1) == 1);
+    receive(k_ws_clients, [&](Client &client) {
+        return take_frames(client) > 0 && client.received == k_ws_broadcasts;
+    });
+    report.broadcast_ns = now_ns() - start;
+    report.broadcast_p99_us = percentile_us(latencies, 99.0);
+    assert(write(report_fd, &report, sizeof(report)) == static_cast<ssize_t>(sizeof(report)));
+    // The parent reads its memory while the connections are open.
+    assert(read(go_fd, &byte, 1) == 1);
+    _exit(0);
+}
+
+void bench_1000_websockets() {
+    nk_http_server_options opts{};
+    opts.struct_size = sizeof(opts);
+    opts.backlog = 2048;
+    nk_http_server server = NK_INVALID_HANDLE;
+    assert(nk_http_server_create(&opts, &server) == NK_OK);
+    nk_http_server_info info{};
+    info.struct_size = sizeof(info);
+    assert(nk_http_server_info_get(server, &info) == NK_OK);
+
+    int report_pipe[2];
+    int go_pipe[2];
+    assert(pipe(report_pipe) == 0 && pipe(go_pipe) == 0);
+#if defined(__GLIBC__)
+    // What the benchmarks before this one freed must not hide what these connections take.
+    malloc_trim(0);
+#endif
+    const uint64_t rss_before = read_rss_kb();
+    const pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0)
+        run_forked_ws_driver(info.bound_port, report_pipe[1], go_pipe[0]);
+    close(report_pipe[1]);
+    close(go_pipe[0]);
+    fcntl(report_pipe[0], F_SETFL, O_NONBLOCK);
+
+    std::vector<nk_http_server_request> sockets;
+    uint64_t rss_idle = 0;
+    WsReport report{};
+    bool done = false;
+    int phase = 0;
+    nk_event ev{};
+    ev.struct_size = sizeof(ev);
+    while (!done) {
+        (void)nk_wait_events_timeout(0.002);
+        for (;;) {
+            assert(nk_poll_event(&ev) == NK_OK);
+            if (ev.kind == NK_EVENT_NONE)
+                break;
+            if (ev.kind == NK_EVENT_HTTP_SERVER_REQUEST) {
+                nk_http_server_request_info req{};
+                req.struct_size = sizeof(req);
+                assert(nk_http_server_event_request(&ev, &req) == NK_OK);
+                nk_http_server_ws_options ws{};
+                ws.struct_size = sizeof(ws);
+                assert(nk_http_server_upgrade_websocket(req.request, &ws) == NK_OK);
+                sockets.push_back(req.request);
+            } else if (ev.kind == NK_EVENT_HTTP_SERVER_WS_MESSAGE) {
+                nk_http_server_ws_message message{};
+                message.struct_size = sizeof(message);
+                assert(nk_http_server_ws_event_message(&ev, &message) == NK_OK);
+                assert(nk_http_server_ws_send(message.request, message.opcode, message.data,
+                                              message.data_size) == NK_OK);
+            }
+            nk_event_release(&ev);
+        }
+        char byte = 0;
+        if (phase == 0 && read(report_pipe[0], &byte, 1) == 1) {
+            phase = 1;
+            rss_idle = read_rss_kb();
+            assert(write(go_pipe[1], &byte, 1) == 1);
+        } else if (phase == 1 && read(report_pipe[0], &byte, 1) == 1) {
+            phase = 2;
+            uint8_t payload[k_ws_payload] = {};
+            for (int i = 0; i < k_ws_broadcasts; ++i) {
+                const uint64_t stamp = now_ns();
+                std::memcpy(payload, &stamp, sizeof(stamp));
+                for (const nk_http_server_request socket : sockets)
+                    assert(nk_http_server_ws_send(socket, NK_HTTP_SERVER_WS_BINARY, payload,
+                                                  sizeof(payload)) == NK_OK);
+            }
+        } else if (phase == 2 && read(report_pipe[0], &report, sizeof(report)) ==
+                                     static_cast<ssize_t>(sizeof(report))) {
+            done = true;
+        }
+    }
+    const uint64_t rss_active = read_rss_kb();
+    assert(nk_http_server_info_get(server, &info) == NK_OK);
+    assert(info.active_connections == static_cast<uint32_t>(k_ws_clients));
+    assert(write(go_pipe[1], "q", 1) == 1);
+    close(go_pipe[1]);
+    close(report_pipe[0]);
+    int status = 0;
+    assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+    const auto per_second = [](int messages, uint64_t ns) {
+        return static_cast<double>(messages) * 1e9 / static_cast<double>(ns);
+    };
+    const auto per_connection = [&](uint64_t rss) {
+        return (static_cast<double>(rss) - static_cast<double>(rss_before)) / k_ws_clients;
+    };
+    std::printf("BENCH_WS_ECHO clients=%d messages=%d payload=%zu msg_s=%.0f p50_us=%.1f "
+                "p99_us=%.1f p999_us=%.1f\n",
+                k_ws_clients, k_ws_clients * k_ws_echoes, k_ws_payload,
+                per_second(k_ws_clients * k_ws_echoes, report.echo_ns), report.echo_p50_us,
+                report.echo_p99_us, report.echo_p999_us);
+    std::printf("BENCH_WS_BROADCAST clients=%d messages=%d msg_s=%.0f p99_us=%.1f\n", k_ws_clients,
+                k_ws_clients * k_ws_broadcasts,
+                per_second(k_ws_clients * k_ws_broadcasts, report.broadcast_ns),
+                report.broadcast_p99_us);
+    std::printf("BENCH_WS_MEMORY idle_kb_per_conn=%.2f after_kb_per_conn=%.2f\n",
+                per_connection(rss_idle), per_connection(rss_active));
+    assert(nk_http_server_destroy(server) == NK_OK);
+}
+
 } // namespace
 
 int main() {
@@ -917,6 +1151,7 @@ int main() {
     bench_streamed_upload_hashing();
     bench_large_file_sendfile();
     bench_aging();
+    bench_1000_websockets();
 
     nk_shutdown();
     std::printf("=== Spike Benchmark Complete ===\n");

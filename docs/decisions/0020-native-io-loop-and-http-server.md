@@ -57,8 +57,8 @@ ranged file responses. A thread per connection doesn't serve that, and ADR
   (`uv_fs_sendfile`), so file bytes never pass through the application's
   heap or thread.
 - Server-Sent Events are a streamed response with keep-alive comments.
-- A WebSocket upgrade can be handed to `nk_transport` once transports run on
-  the same loop, so one port serves HTTP and WebSocket.
+- A request can be upgraded to a WebSocket on the same socket and loop, so one
+  port serves HTTP and WebSocket (see "WebSocket upgrade" below).
 - The capability is advertised as `NK_CAP_HTTP_SERVER` only where the native
   loop exists; Web never advertises it.
 
@@ -159,6 +159,62 @@ slot at once, and a slot whose 4,095 generations are used up only when 65,536
 such slots wait. Its table is therefore bounded, insertion takes the same time
 after any number of requests, and a stale handle can only match a new one of
 the same type after at least 268 million later handles.
+
+### WebSocket upgrade
+
+`nk_http_server_upgrade_websocket()` answers a request with `101` and turns its
+connection from llhttp to RFC 6455 framing. It is part of `NK_CAP_HTTP_SERVER`:
+no backend has one without the other.
+
+- **The request's handle becomes the WebSocket's.** It already names the
+  connection, its write accounting and its `WRITE_DRAIN` and `REQUEST_CLOSED`
+  events. The only new event is `NK_EVENT_HTTP_SERVER_WS_MESSAGE`; the closed
+  event of an upgraded request carries the close status and reason. A second
+  handle would need its own closing order between the two.
+- **The I/O thread validates the opening handshake** when the headers arrive and
+  flags the request (`NK_HTTP_SERVER_REQ_WEBSOCKET`). An upgrade the application
+  declines, or cannot accept, leaves an ordinary HTTP request to answer.
+- **Pings, fragments and the client's Close never wake the application.** While
+  a client's socket takes no data only its latest Ping is remembered, so Pings
+  cannot grow a queue. Pongs are not reported. Instead `ping_interval_ms` lets
+  the I/O thread find clients that are gone.
+- **Sending is appending to one buffer.** Frames are formatted on the calling
+  thread, and the loop takes all that has gathered in one `uv_try_write`. A
+  broadcast of several messages costs one write for each connection.
+- **Outbound backpressure is the streamed response's**:
+  `NK_HTTP_ERROR_WOULD_BLOCK`, then `WRITE_DRAIN` at half the mark. There is no
+  separate "busy" error for the same condition.
+- **Inbound backpressure counts what the application has not decoded.** Each
+  message event says how far into the connection's input it reaches, and
+  `nk_http_server_ws_event_message()` reports that back. At the mark the loop
+  stops reading the socket. Message events are never refused by a full event
+  queue, for a lost message would corrupt the stream; the marks bound them, at
+  `receive_high_water_bytes` and one read (32 KiB) for each connection, or one
+  message where that is larger.
+- **A connection that breaks the protocol is told why**: `1002`, `1007` or
+  `1009`. The server then shuts down its side and drops input until the client
+  closes, or for 5 seconds. Closing at once would reset the connection of a client
+  that is still sending, and the Close frame with it.
+- `permessage-deflate` is not offered. It costs memory for each connection, and
+  its use with secrets needs care; it can be added as an option.
+
+An application must check `Origin` itself where it trusts cookies: browsers let
+any page open a WebSocket to any server.
+
+Measured on the Linux x86_64 machine of the spike, Release, by
+`tests/unit/http_server_spike_bench.cpp`: 1,000 connections, 64-byte binary
+messages, the client in another process, the medians of five runs while other
+work kept about six of 20 hardware threads busy, and the range of the runs:
+
+| Metric | Median | Range |
+| --- | --- | --- |
+| Echo through the application thread, one message in flight for each client (100,000) | `277,000 msg/s` | `209,000` to `308,000` |
+| Echo latency at that load | p50 `3.4 ms`, p99 `6.2 ms` | p99 `3.9` to `9.9 ms` |
+| Broadcast of 50 messages to every client (50,000 deliveries) | `5.2 M msg/s`, p99 `4.3 ms` after sending | `2.7` to `6.3 M msg/s` |
+| Process memory for each idle WebSocket (VmRSS, without the kernel's) | `2.6 KiB` | `2.2` to `2.7 KiB` |
+| The same after the echoes and broadcasts, with the buffers kept for reuse | `6.9 KiB` | `6.4` to `7.4 KiB` |
+
+The echo latency is mostly queueing, as 1,000 messages are always in flight.
 
 ### Several cores: a process for each, on one port
 

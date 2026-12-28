@@ -17,11 +17,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1052,6 +1054,725 @@ void test_header_table_layout() {
     assert(nk_http_server_destroy(server) == NK_OK);
 }
 
+// ---------------------------------------------------------------------------
+// WebSocket upgrade (RFC 6455)
+// ---------------------------------------------------------------------------
+
+constexpr std::string_view k_ws_test_key = "dGhlIHNhbXBsZSBub25jZQ==";
+constexpr std::string_view k_ws_test_accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+
+std::string ws_upgrade_request(std::string_view path, std::string_view more = {}) {
+    return "GET " + std::string(path) +
+           " HTTP/1.1\r\nHost: h\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\n"
+           "Sec-WebSocket-Key: " +
+           std::string(k_ws_test_key) + "\r\nSec-WebSocket-Version: 13\r\n" + std::string(more) +
+           "\r\n";
+}
+
+std::string ws_frame(uint8_t first, std::string_view payload, bool masked = true) {
+    std::string out(1, static_cast<char>(first));
+    const char mask_bit = masked ? static_cast<char>(0x80) : '\0';
+    if (payload.size() < 126) {
+        out += static_cast<char>(mask_bit | static_cast<char>(payload.size()));
+    } else {
+        const int bytes = payload.size() <= 0xffff ? 2 : 8;
+        out += static_cast<char>(mask_bit | static_cast<char>(bytes == 2 ? 126 : 127));
+        for (int shift = (bytes - 1) * 8; shift >= 0; shift -= 8)
+            out += static_cast<char>((static_cast<uint64_t>(payload.size()) >> shift) & 0xff);
+    }
+    if (!masked)
+        return out += payload;
+    const char mask[4] = {0x37, static_cast<char>(0xfa), 0x21, 0x3d};
+    out.append(mask, sizeof(mask));
+    for (size_t i = 0; i < payload.size(); ++i)
+        out += static_cast<char>(payload[i] ^ mask[i % 4]);
+    return out;
+}
+
+std::string ws_close_body(uint32_t status, std::string_view reason = {}) {
+    return std::string{static_cast<char>(status >> 8), static_cast<char>(status & 0xff)} +
+           std::string(reason);
+}
+
+struct WsClient {
+    int fd = -1;
+    std::string carry;
+
+    explicit WsClient(uint16_t port) : fd(connect_tcp(port)) {}
+    WsClient(const WsClient &) = delete;
+    WsClient &operator=(const WsClient &) = delete;
+    ~WsClient() { close(fd); }
+
+    void send(std::string_view bytes) { assert(send_all(fd, bytes.data(), bytes.size())); }
+
+    std::string upgrade(std::string_view path, std::string_view more = {}) {
+        send(ws_upgrade_request(path, more));
+        return recv_http_response(fd, carry, true);
+    }
+
+    /* False once the server closed the connection. */
+    bool fill(size_t size) {
+        char tmp[16384];
+        while (carry.size() < size) {
+            const ssize_t n = recv(fd, tmp, sizeof(tmp), 0);
+            if (n <= 0)
+                return false;
+            carry.append(tmp, static_cast<size_t>(n));
+        }
+        return true;
+    }
+
+    /* Reads one frame, which must be whole and unmasked, and answers its payload. */
+    std::string expect(uint8_t first) {
+        assert(fill(2));
+        assert(static_cast<uint8_t>(carry[0]) == first);
+        uint64_t size = static_cast<uint8_t>(carry[1]);
+        assert(size < 128);
+        size_t header = 2;
+        if (size >= 126) {
+            const size_t bytes = size == 126 ? 2 : 8;
+            header += bytes;
+            assert(fill(header));
+            size = 0;
+            for (size_t i = 0; i < bytes; ++i)
+                size = (size << 8) | static_cast<uint8_t>(carry[2 + i]);
+            assert(size >= (bytes == 2 ? 126u : 65536u));
+        }
+        assert(fill(header + static_cast<size_t>(size)));
+        std::string payload = carry.substr(header, static_cast<size_t>(size));
+        carry.erase(0, header + static_cast<size_t>(size));
+        return payload;
+    }
+
+    void expect_end() { assert(!fill(carry.size() + 1) && carry.empty()); }
+};
+
+struct WsClosed {
+    uint32_t status = 0;
+    std::string reason;
+    nk_result result = NK_OK;
+};
+
+/* An application that echoes, and does what a connection's path asks for. */
+struct WsApp {
+    nk_http_server server = NK_INVALID_HANDLE;
+    uint16_t port = 0;
+    nk_http_server_ws_options options{};
+    std::unordered_map<nk_http_server_request, std::string> open;
+    std::vector<WsClosed> closed;
+    std::atomic<int> closed_count{0};
+    int messages = 0;
+    int drains = 0;
+    int refused = 0;
+    std::atomic<bool> stop_flood{false};
+    std::atomic<int> flood_sends{0};
+    std::atomic<bool> hold{false};
+    std::vector<nk_event> held;
+    std::deque<std::pair<nk_http_server_ws_opcode, std::string>> unsent;
+    std::atomic<size_t> held_count{0};
+
+    WsApp() {
+        nk_http_server_options opts{};
+        opts.struct_size = sizeof(opts);
+        assert(nk_http_server_create(&opts, &server) == NK_OK);
+        port = bound_port(server);
+        options.struct_size = sizeof(options);
+    }
+    ~WsApp() {
+        for (auto &event : held)
+            nk_event_release(&event);
+        if (server != NK_INVALID_HANDLE)
+            assert(nk_http_server_destroy(server) == NK_OK);
+    }
+
+    /* A call fails as expected, or because the client has ended the connection by now. */
+    static bool refuses(nk_result result, nk_result expected) {
+        return result == expected || result == NK_ERROR_INVALID_HANDLE;
+    }
+
+    void on_request(const nk_event &event) {
+        nk_http_server_request_info info{};
+        info.struct_size = sizeof(info);
+        assert(nk_http_server_event_request(&event, &info) == NK_OK);
+        const std::string path(info.path, info.path_size);
+        const nk_http_server_request request = info.request;
+        const bool valid = (info.flags & NK_HTTP_SERVER_REQ_WEBSOCKET) != 0;
+        if (path == "/plain") {
+            respond_text(request, "plain");
+            return;
+        }
+        nk_http_header extra[2]{};
+        extra[0] = {"X-Extra", 7, "yes", 3};
+        extra[1] = {"Sec-WebSocket-Accept", 20, "forged", 6};
+        auto opts = options;
+        opts.headers = extra;
+        opts.header_count = 2;
+        if (path == "/chat") {
+            opts.protocol = "not.offered";
+            assert(nk_http_server_upgrade_websocket(request, &opts) == NK_ERROR_NOT_FOUND);
+            opts.protocol = "chat.v2";
+        }
+        assert(nk_http_server_ws_send(request, NK_HTTP_SERVER_WS_TEXT, "x", 1) ==
+               NK_ERROR_INVALID_REQUEST);
+        const nk_result upgraded = nk_http_server_upgrade_websocket(request, &opts);
+        assert((upgraded == NK_OK) == valid);
+        if (!valid) {
+            assert(upgraded == NK_ERROR_INVALID_DATA);
+            ++refused;
+            respond_text(request, "refused");
+            return;
+        }
+        // It is answered: neither a response nor another upgrade is possible.
+        assert(refuses(nk_http_server_upgrade_websocket(request, &opts), NK_ERROR_INVALID_REQUEST));
+        assert(refuses(nk_http_server_stream_write(request, "x", 1), NK_ERROR_INVALID_REQUEST));
+        open.emplace(request, path);
+        if (path == "/bye") {
+            assert(nk_http_server_ws_close(request, 1005, nullptr, 0) == NK_ERROR_INVALID_ARGUMENT);
+            assert(nk_http_server_ws_close(request, 0, "why", 3) == NK_ERROR_INVALID_ARGUMENT);
+            assert(nk_http_server_ws_send(request, NK_HTTP_SERVER_WS_TEXT, "\xff", 1) ==
+                   NK_ERROR_INVALID_ARGUMENT);
+            assert(nk_http_server_ws_send(request, 8, "x", 1) == NK_ERROR_INVALID_ARGUMENT);
+            assert(nk_http_server_ws_send(request, NK_HTTP_SERVER_WS_TEXT, "last", 4) == NK_OK);
+            assert(nk_http_server_ws_ping(request, "p", 1) == NK_OK);
+            assert(nk_http_server_ws_close(request, 4001, "bye", 3) == NK_OK);
+            assert(refuses(nk_http_server_ws_send(request, NK_HTTP_SERVER_WS_TEXT, "x", 1),
+                           NK_HTTP_SERVER_ERROR_CLOSED));
+            assert(refuses(nk_http_server_ws_close(request, 1000, nullptr, 0),
+                           NK_HTTP_SERVER_ERROR_CLOSED));
+        } else if (path == "/flood") {
+            flood(request);
+        } else if (path == "/abort") {
+            assert(nk_http_server_request_abort(request) == NK_OK);
+        }
+    }
+
+    void flood(nk_http_server_request request) {
+        const std::string block(32768, 'f');
+        nk_result result = NK_OK;
+        while (result == NK_OK) {
+            result = nk_http_server_ws_send(request, NK_HTTP_SERVER_WS_BINARY, block.data(),
+                                            block.size());
+            ++flood_sends;
+            if (stop_flood && result == NK_OK) {
+                assert(nk_http_server_ws_close(request, 1000, nullptr, 0) == NK_OK);
+                return;
+            }
+        }
+        assert(result == NK_HTTP_ERROR_WOULD_BLOCK);
+    }
+
+    void on_message(const nk_event &event) {
+        nk_http_server_ws_message message{};
+        message.struct_size = sizeof(message);
+        assert(nk_http_server_ws_event_message(&event, &message) == NK_OK);
+        assert(nk_http_server_ws_event_message(&event, &message) == NK_OK);
+        assert(message.request == event.source && open.count(event.source) == 1);
+        ++messages;
+        unsent.emplace_back(message.opcode, std::string(static_cast<const char *>(message.data),
+                                                        static_cast<size_t>(message.data_size)));
+        send_unsent(event.source);
+    }
+
+    /* Only one connection at a time has echoes that wait for a drain. */
+    void send_unsent(nk_http_server_request request) {
+        for (; !unsent.empty(); unsent.pop_front()) {
+            const auto &[opcode, data] = unsent.front();
+            const nk_result sent =
+                nk_http_server_ws_send(request, opcode, data.data(), data.size());
+            if (sent == NK_HTTP_ERROR_WOULD_BLOCK)
+                return;
+            // Closing, or closed with the event for that still queued.
+            assert(sent == NK_OK || sent == NK_HTTP_SERVER_ERROR_CLOSED ||
+                   sent == NK_ERROR_INVALID_HANDLE);
+        }
+    }
+
+    /* Answers whether it kept the event. */
+    bool on_event(nk_event &event) {
+        nk_http_server_ws_close_info info{};
+        info.struct_size = sizeof(info);
+        switch (event.kind) {
+        case NK_EVENT_HTTP_SERVER_REQUEST:
+            on_request(event);
+            break;
+        case NK_EVENT_HTTP_SERVER_WS_MESSAGE:
+            if (hold) {
+                held.push_back(event);
+                held_count = held.size();
+                return true;
+            }
+            on_message(event);
+            break;
+        case NK_EVENT_HTTP_SERVER_WRITE_DRAIN:
+            ++drains;
+            if (open.at(event.source) == "/flood")
+                flood(event.source);
+            else
+                send_unsent(event.source);
+            break;
+        case NK_EVENT_HTTP_SERVER_REQUEST_CLOSED:
+            if (open.erase(event.source) == 0) {
+                assert(nk_http_server_ws_event_close(&event, &info) == NK_ERROR_INVALID_DATA);
+                break;
+            }
+            assert(nk_http_server_ws_event_close(&event, &info) == NK_OK);
+            closed.push_back(
+                {info.status_code, std::string(info.reason, info.reason_size), event.result});
+            closed_count = static_cast<int>(closed.size());
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+
+    /* Runs `client` on a thread and the application on this one, until the client is done and
+     * `closes` connections have ended. */
+    template <typename Client> void run(size_t closes, Client &&client) {
+        std::atomic<bool> done{false};
+        std::thread thread([&] {
+            client();
+            done = true;
+            nk_wake_events();
+        });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!done || closed.size() < closes) {
+            assert(std::chrono::steady_clock::now() < deadline);
+            (void)nk_wait_events_timeout(0.01);
+            if (!hold && !held.empty()) {
+                for (auto &event : held) {
+                    on_message(event);
+                    nk_event_release(&event);
+                }
+                held.clear();
+            }
+            for (;;) {
+                nk_event event{};
+                event.struct_size = sizeof(event);
+                assert(nk_poll_event(&event) == NK_OK);
+                if (event.kind == NK_EVENT_NONE)
+                    break;
+                if (!on_event(event))
+                    nk_event_release(&event);
+            }
+        }
+        thread.join();
+        assert(closed.size() == closes && open.empty());
+    }
+};
+
+void test_ws_handshake_and_echo() {
+    WsApp app;
+    app.options.max_message_bytes = 4u << 20;
+    app.run(2, [&] {
+        WsClient ws(app.port);
+        const std::string head = ws.upgrade(
+            "/chat", "Sec-WebSocket-Protocol: chat.v1, chat.v2\r\nSec-WebSocket-Protocol: x\r\n");
+        assert(head.find("HTTP/1.1 101 Switching Protocols\r\n") == 0);
+        assert(head.find("\r\nUpgrade: websocket\r\n") != std::string::npos);
+        assert(head.find("\r\nConnection: Upgrade\r\n") != std::string::npos);
+        assert(head.find("\r\nSec-WebSocket-Accept: " + std::string(k_ws_test_accept) + "\r\n") !=
+               std::string::npos);
+        assert(head.find("\r\nSec-WebSocket-Protocol: chat.v2\r\n") != std::string::npos);
+        assert(head.find("\r\nX-Extra: yes\r\n") != std::string::npos);
+        assert(head.find("forged") == std::string::npos);
+
+        // Each length encoding, whole and in one byte per write.
+        for (const size_t size : {0u, 1u, 7u, 125u, 126u, 65535u, 65536u, 3000000u}) {
+            std::string payload(size, '\0');
+            for (size_t i = 0; i < size; ++i)
+                payload[i] = static_cast<char>(i * 31 + (i >> 8));
+            ws.send(ws_frame(0x82, payload));
+            assert(ws.expect(0x82) == payload);
+        }
+        for (const char byte : ws_frame(0x81, "h\xc3\xa9llo"))
+            ws.send({&byte, 1});
+        assert(ws.expect(0x81) == "h\xc3\xa9llo");
+        ws.send(ws_frame(0x88, ws_close_body(1000, "done")));
+        assert(ws.expect(0x88) == ws_close_body(1000));
+        ws.expect_end();
+
+        // Frames in the same segment as the request, and a Close without a status.
+        WsClient early(app.port);
+        early.send(ws_upgrade_request("/echo") + ws_frame(0x81, "one") + ws_frame(0x81, "two") +
+                   ws_frame(0x88, {}));
+        const std::string early_head = recv_http_response(early.fd, early.carry, true);
+        assert(early_head.find(" 101 ") != std::string::npos);
+        assert(early_head.find("Sec-WebSocket-Protocol") == std::string::npos);
+        // The echoes may come too late: the client closed.
+        assert(early.fill(2));
+        while (static_cast<uint8_t>(early.carry[0]) == 0x81)
+            (void)early.expect(0x81);
+        assert(early.expect(0x88).empty());
+        early.expect_end();
+    });
+    assert(app.messages == 11);
+    assert(app.closed[0].status == 1000 && app.closed[0].reason == "done");
+    assert(app.closed[1].status == 1005 && app.closed[1].reason.empty());
+    assert(app.closed[0].result == NK_OK && app.closed[1].result == NK_OK);
+    std::printf("  [PASS] WebSocket handshake, subprotocol, echo and early frames\n");
+}
+
+void test_ws_refused_upgrades() {
+    WsApp app;
+    app.run(0, [&] {
+        const std::string good = ws_upgrade_request("/echo");
+        const auto with = [&](std::string_view from, std::string_view to) {
+            std::string request = good;
+            const size_t at = request.find(from);
+            assert(at != std::string::npos);
+            return request.replace(at, from.size(), to);
+        };
+        const std::string bad[] = {
+            with("GET", "POST"),
+            with("HTTP/1.1", "HTTP/1.0"),
+            with("WebSocket\r\n", "h2c\r\n"),
+            with("keep-alive, Upgrade", "keep-alive"),
+            with("Version: 13", "Version: 8"),
+            with("Sec-WebSocket-Version: 13\r\n", ""),
+            with("dGhl", "dGh"),
+            with("ZQ==", "ZR=="),
+            with("dGhl", "dG*l"),
+            with("Host: h\r\n", "Host: h\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n"),
+        };
+        WsClient ws(app.port);
+        for (const std::string &request : bad) {
+            // A refused upgrade leaves an HTTP connection that still works, but for HTTP/1.0's.
+            if (request.find("HTTP/1.0") != std::string::npos) {
+                WsClient old(app.port);
+                old.send(request);
+                assert(recv_http_response(old.fd, old.carry).find("refused") != std::string::npos);
+                continue;
+            }
+            ws.send(request + "GET /plain HTTP/1.1\r\nHost: h\r\n\r\n");
+            assert(recv_http_response(ws.fd, ws.carry).find("refused") != std::string::npos);
+            assert(recv_http_response(ws.fd, ws.carry).find("plain") != std::string::npos);
+        }
+    });
+    assert(app.refused == 10);
+    std::printf("  [PASS] invalid WebSocket upgrades are refused and HTTP goes on\n");
+}
+
+void test_ws_fragments_and_control_frames() {
+    WsApp app;
+    app.run(1, [&] {
+        WsClient ws(app.port);
+        (void)ws.upgrade("/echo");
+        // UTF-8 may be split anywhere between fragments, and Pings come in between.
+        ws.send(ws_frame(0x01, "caf\xc3"));
+        ws.send(ws_frame(0x89, "beat"));
+        assert(ws.expect(0x8a) == "beat");
+        ws.send(ws_frame(0x00, "\xa9 "));
+        ws.send(ws_frame(0x8a, "unasked"));
+        ws.send(ws_frame(0x00, ""));
+        ws.send(ws_frame(0x80, "au lait"));
+        assert(ws.expect(0x81) == "caf\xc3\xa9 au lait");
+
+        const std::string part(70000, 'b');
+        ws.send(ws_frame(0x02, part));
+        ws.send(ws_frame(0x80, part));
+        assert(ws.expect(0x82) == part + part);
+        // An empty message in two fragments, and the largest Ping.
+        ws.send(ws_frame(0x02, "") + ws_frame(0x80, "") + ws_frame(0x89, std::string(125, 'p')));
+        bool message = false;
+        for (int i = 0; i < 2; ++i) {
+            assert(ws.fill(2));
+            if (static_cast<uint8_t>(ws.carry[0]) == 0x82) {
+                assert(ws.expect(0x82).empty());
+                message = true;
+            } else {
+                assert(ws.expect(0x8a) == std::string(125, 'p'));
+            }
+        }
+        assert(message);
+        ws.send(ws_frame(0x88, ws_close_body(3000)));
+        assert(ws.expect(0x88) == ws_close_body(3000));
+    });
+    assert(app.messages == 3 && app.closed[0].status == 3000);
+
+    // The I/O thread answers Pings while the application does nothing.
+    std::atomic<bool> upgraded{false};
+    std::atomic<bool> answered{false};
+    std::thread client([&] {
+        WsClient ws(app.port);
+        (void)ws.upgrade("/echo");
+        upgraded = true;
+        nk_wake_events();
+        ws.send(ws_frame(0x89, "idle"));
+        assert(ws.expect(0x8a) == "idle");
+        answered = true;
+        ws.send(ws_frame(0x88, ws_close_body(1000)));
+        (void)ws.expect(0x88);
+    });
+    pump_until(upgraded, [&](const nk_event &event) {
+        nk_event copy = event;
+        (void)app.on_event(copy);
+    });
+    while (!answered)
+        std::this_thread::yield();
+    client.join();
+    app.run(2, [] {});
+    std::printf("  [PASS] WebSocket fragments, interleaved Pings, Pong without the application\n");
+}
+
+void test_ws_protocol_errors() {
+    struct Case {
+        std::string bytes;
+        uint32_t status;
+        nk_result result;
+    };
+    std::vector<Case> cases = {
+        {ws_frame(0x81, "bare", false), 1002, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0xc1, "rsv1"), 1002, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0x83, "opcode"), 1002, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0x8b, "opcode"), 1002, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0x80, "nothing to continue"), 1002, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0x01, "a") + ws_frame(0x81, "b"), 1002, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0x09, "fragmented"), 1002, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0x89, std::string(126, 'p')), 1002, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0x88, "x"), 1002, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0x88, ws_close_body(1005)), 1002, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0x88, ws_close_body(1000, "\xff")), 1007, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0x81, "\xc3\x28"), 1007, NK_HTTP_ERROR_PROTOCOL},
+        {ws_frame(0x01, "\xed\xa0") + ws_frame(0x80, "\x80"), 1007, NK_HTTP_ERROR_PROTOCOL},
+        // One whose header says enough, one whose fragments add up, and one the client goes on
+        // sending: it must still read why.
+        {ws_frame(0x82, std::string(1001, 'x')).substr(0, 8), 1009, NK_ERROR_PAYLOAD_TOO_LARGE},
+        {ws_frame(0x02, std::string(600, 'x')) + ws_frame(0x80, std::string(600, 'x')), 1009,
+         NK_ERROR_PAYLOAD_TOO_LARGE},
+        {ws_frame(0x82, std::string(500000, 'x')), 1009, NK_ERROR_PAYLOAD_TOO_LARGE},
+    };
+    // A 64-bit length whose highest bit is set.
+    cases.push_back(
+        {std::string("\x82\xff\x80\0\0\0\0\0\0\0mask", 14), 1002, NK_HTTP_ERROR_PROTOCOL});
+    WsApp app;
+    app.options.max_message_bytes = 1000;
+    app.run(cases.size(), [&] {
+        int done = 0;
+        for (const Case &c : cases) {
+            WsClient ws(app.port);
+            (void)ws.upgrade("/echo");
+            ws.send(c.bytes);
+            assert(ws.expect(0x88) == ws_close_body(c.status));
+            ws.expect_end();
+            close(ws.fd);
+            ws.fd = -1;
+            ++done;
+            // The end of the client's stream ends the connection, not the timeout.
+            while (app.closed_count < done)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    for (size_t i = 0; i < cases.size(); ++i)
+        assert(app.closed[i].status == cases[i].status && app.closed[i].result == cases[i].result);
+    assert(app.messages == 0);
+    nk_http_server_info info{};
+    info.struct_size = sizeof(info);
+    assert(nk_http_server_info_get(app.server, &info) == NK_OK);
+    assert(info.rejected_requests == cases.size() && info.active_connections == 0);
+    std::printf("  [PASS] WebSocket protocol errors: 1002, 1007 and 1009\n");
+}
+
+void test_ws_closing() {
+    WsApp app;
+    app.run(4, [&] {
+        // The application closes. What the client sends before it answers is dropped.
+        WsClient ws(app.port);
+        (void)ws.upgrade("/bye");
+        assert(ws.expect(0x81) == "last");
+        assert(ws.expect(0x89) == "p");
+        assert(ws.expect(0x88) == ws_close_body(4001, "bye"));
+        ws.send(ws_frame(0x81, "too late") + ws_frame(0x88, ws_close_body(4001)));
+        ws.expect_end();
+
+        // The client is gone without a Close, in the middle of a message.
+        {
+            WsClient lost(app.port);
+            (void)lost.upgrade("/echo");
+            lost.send(ws_frame(0x01, "half"));
+            lost.send(std::string_view("\x80\xfe", 2));
+            linger hard{1, 0};
+            setsockopt(lost.fd, SOL_SOCKET, SO_LINGER, &hard, sizeof(hard));
+        }
+        // The application aborts. The 101 response is not sure to arrive.
+        WsClient aborted(app.port);
+        aborted.send(ws_upgrade_request("/abort"));
+        while (aborted.fill(aborted.carry.size() + 1)) {
+        }
+        while (app.closed_count < 3)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // A client that never answers the Close.
+        WsClient silent(app.port);
+        (void)silent.upgrade("/bye");
+        const auto start = std::chrono::steady_clock::now();
+        timeval wait{8, 0};
+        setsockopt(silent.fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+        while (silent.fill(silent.carry.size() + 1)) {
+        }
+        const auto waited = std::chrono::steady_clock::now() - start;
+        assert(waited > std::chrono::seconds(4) && waited < std::chrono::seconds(7));
+    });
+    assert(app.messages == 0);
+    assert(app.closed[0].status == 4001 && app.closed[0].result == NK_OK);
+    for (size_t i = 1; i < 4; ++i)
+        assert(app.closed[i].status == 1006 && app.closed[i].reason.empty());
+    std::vector<nk_result> results = {app.closed[1].result, app.closed[2].result};
+    std::sort(results.begin(), results.end());
+    std::vector<nk_result> expected = {NK_HTTP_ERROR_CONNECTION, NK_HTTP_ERROR_CANCELED};
+    std::sort(expected.begin(), expected.end());
+    assert(results == expected && app.closed[3].result == NK_HTTP_ERROR_TIMEOUT);
+
+    // A server that is destroyed tells its clients.
+    std::atomic<bool> upgraded{false};
+    std::thread client([&] {
+        WsClient ws(app.port);
+        (void)ws.upgrade("/echo");
+        upgraded = true;
+        assert(ws.expect(0x88) == ws_close_body(1001));
+        ws.expect_end();
+    });
+    pump_until(upgraded, [&](const nk_event &event) {
+        nk_event copy = event;
+        (void)app.on_event(copy);
+    });
+    assert(nk_http_server_destroy(app.server) == NK_OK);
+    app.server = NK_INVALID_HANDLE;
+    client.join();
+    app.run(5, [] {});
+    assert(app.closed[4].result == NK_HTTP_ERROR_CANCELED);
+    std::printf(
+        "  [PASS] WebSocket closing: by server, by loss, by abort, by timeout, going away\n");
+}
+
+void test_ws_backpressure() {
+    WsApp app;
+    app.options.write_high_water_bytes = 65536;
+    app.options.receive_high_water_bytes = 65536;
+    app.run(1, [&] {
+        // The application sends faster than the client reads.
+        WsClient ws(app.port);
+        (void)ws.upgrade("/flood");
+        // The kernel's buffers fill up, and then the application gets no further.
+        for (int before = -1; before != app.flood_sends;) {
+            before = app.flood_sends;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+        // Pings meanwhile are answered once, for the latest.
+        for (int i = 0; i < 100; ++i)
+            ws.send(ws_frame(0x89, std::to_string(i)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        app.stop_flood = true;
+        int blocks = 0;
+        std::string last_pong;
+        int pongs = 0;
+        while (ws.fill(2) && static_cast<uint8_t>(ws.carry[0]) != 0x88) {
+            if (static_cast<uint8_t>(ws.carry[0]) == 0x8a) {
+                last_pong = ws.expect(0x8a);
+                ++pongs;
+                continue;
+            }
+            assert(ws.expect(0x82) == std::string(32768, 'f'));
+            ++blocks;
+        }
+        assert(blocks > 2 && last_pong == "99" && pongs < 100);
+        assert(ws.expect(0x88) == ws_close_body(1000));
+        ws.send(ws_frame(0x88, ws_close_body(1000)));
+        ws.expect_end();
+    });
+    assert(app.drains > 0);
+
+    // The client sends faster than the application takes: the server stops reading its socket.
+    app.hold = true;
+    app.messages = 0;
+    constexpr int k_messages = 3000;
+    app.run(2, [&] {
+        WsClient ws(app.port);
+        (void)ws.upgrade("/echo");
+        const std::string frame = ws_frame(0x82, std::string(10000, 'i'));
+        std::thread sender([&] {
+            for (int i = 0; i < k_messages; ++i)
+                ws.send(frame);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        app.hold = false;
+        nk_wake_events();
+        for (int i = 0; i < k_messages; ++i)
+            assert(ws.expect(0x82).size() == 10000);
+        sender.join();
+        ws.send(ws_frame(0x88, ws_close_body(1000)));
+        (void)ws.expect(0x88);
+    });
+    assert(app.messages == k_messages);
+    std::printf("  [PASS] WebSocket backpressure in both directions\n");
+}
+
+/* What the held application above can have been given at most. */
+void test_ws_receive_limit() {
+    WsApp app;
+    app.options.receive_high_water_bytes = 65536;
+    app.hold = true;
+    app.run(1, [&] {
+        WsClient ws(app.port);
+        (void)ws.upgrade("/echo");
+        // Empty messages count too. The kernel's buffers take the rest.
+        std::string frames;
+        for (int i = 0; i < 10000; ++i)
+            frames += ws_frame(0x82, {});
+        ws.send(frames);
+        while (app.held_count < 1024)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const size_t held = app.held_count.load();
+        assert(held <= 1024 + 32768 / 6 + 1);
+        // The client closes unseen, behind messages that are not read yet.
+        ws.send(ws_frame(0x88, ws_close_body(1000)));
+        app.hold = false;
+        nk_wake_events();
+        for (int i = 0; i < 10000 && ws.fill(2) && static_cast<uint8_t>(ws.carry[0]) == 0x82; ++i)
+            assert(ws.expect(0x82).empty());
+        (void)ws.expect(0x88);
+    });
+    assert(app.messages == 10000);
+    std::printf("  [PASS] WebSocket receive limit counts empty messages\n");
+}
+
+void test_ws_keepalive_pings() {
+    WsApp app;
+    app.options.ping_interval_ms = 100;
+    app.run(1, [&] {
+        WsClient ws(app.port);
+        (void)ws.upgrade("/echo");
+        for (int i = 0; i < 3; ++i) {
+            assert(ws.expect(0x89).empty());
+            ws.send(ws_frame(0x8a, {}));
+        }
+        // Without an answer the connection ends.
+        assert(ws.expect(0x89).empty());
+        ws.expect_end();
+    });
+    assert(app.closed[0].status == 1006 && app.closed[0].result == NK_HTTP_ERROR_TIMEOUT);
+    std::printf("  [PASS] WebSocket keep-alive Pings find a silent client\n");
+}
+
+/* A full event queue refuses events, but none that carry messages. */
+void test_ws_small_event_queue() {
+    WsApp app;
+    app.run(1, [&] {
+        WsClient ws(app.port);
+        (void)ws.upgrade("/echo");
+        std::string frames;
+        for (int i = 0; i < 1000; ++i)
+            frames += ws_frame(0x81, std::to_string(i));
+        ws.send(frames);
+        for (int i = 0; i < 1000; ++i)
+            assert(ws.expect(0x81) == std::to_string(i));
+        ws.send(ws_frame(0x88, ws_close_body(1000)));
+        (void)ws.expect(0x88);
+    });
+    assert(app.messages == 1000);
+    std::printf("  [PASS] WebSocket messages survive a small event queue, in order\n");
+}
+
 int main() {
     nk_init_options init{};
     init.struct_size = sizeof(init);
@@ -1071,10 +1792,24 @@ int main() {
     test_idle_deadline();
     test_reuse_port();
     test_header_table_layout();
+    test_ws_handshake_and_echo();
+    test_ws_refused_upgrades();
+    test_ws_fragments_and_control_frames();
+    test_ws_protocol_errors();
+    test_ws_closing();
+    test_ws_backpressure();
+    test_ws_receive_limit();
+    test_ws_keepalive_pings();
 
     nk_shutdown();
 
+    init.event_queue_capacity = 8;
+    assert(nk_init(&init) == NK_OK);
+    test_ws_small_event_queue();
+    nk_shutdown();
+
     // Verify clean re-initialization across generations.
+    init.event_queue_capacity = 4096;
     assert(nk_init(&init) == NK_OK);
     nk_http_server_options opts{};
     opts.struct_size = sizeof(opts);

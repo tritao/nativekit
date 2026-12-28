@@ -15,7 +15,8 @@ extern "C" {
 /** An HTTP/1.1 server running on NativeKit's private I/O loop (ADR 0020). */
 typedef uint32_t nk_http_server NK_HANDLE NK_HANDLE_DESTROY(nk_http_server_destroy);
 
-/** One active incoming HTTP/1.1 request/response exchange on a server. */
+/** One active incoming HTTP/1.1 request/response exchange on a server, or the WebSocket it was
+ * upgraded to with nk_http_server_upgrade_websocket(). */
 typedef uint32_t nk_http_server_request NK_HANDLE;
 
 /** Server-specific error codes reported via nk_result / event.result. */
@@ -50,7 +51,10 @@ enum NK_FLAGS(nk_http_server_request_flags) {
     /** The request body uses chunked transfer encoding. */
     NK_HTTP_SERVER_REQ_CHUNKED = 1u << 2,
     /** The entire request body had already arrived when headers were dispatched. */
-    NK_HTTP_SERVER_REQ_BODY_COMPLETE = 1u << 3
+    NK_HTTP_SERVER_REQ_BODY_COMPLETE = 1u << 3,
+    /** The request is a valid RFC 6455 opening handshake: nk_http_server_upgrade_websocket()
+     * accepts it. */
+    NK_HTTP_SERVER_REQ_WEBSOCKET = 1u << 4
 };
 
 /** Flags reported in nk_http_server_body_info.flags. */
@@ -91,6 +95,15 @@ enum NK_FLAGS(nk_http_server_file_flags) {
     NK_HTTP_SERVER_FILE_HONOR_RANGE = 1u << 0,
     /** Close the TCP connection after the file transfer finishes. */
     NK_HTTP_SERVER_FILE_CLOSE = 1u << 1
+};
+
+/** The type of a WebSocket message, by its RFC 6455 opcode. */
+typedef uint32_t nk_http_server_ws_opcode;
+enum NK_ENUM(nk_http_server_ws_opcode) {
+    /** UTF-8 text. */
+    NK_HTTP_SERVER_WS_TEXT = 1,
+    /** Arbitrary bytes. */
+    NK_HTTP_SERVER_WS_BINARY = 2
 };
 
 /* ------------------------------------------------------------------------- */
@@ -242,6 +255,57 @@ typedef struct nk_http_server_file_options {
     uint64_t reserved[2];
 } nk_http_server_file_options;
 
+/** Configuration for a WebSocket upgrade. Zero selects defaults. */
+typedef struct nk_http_server_ws_options {
+    uint32_t struct_size NK_STRUCT_SIZE;
+    uint32_t header_count;
+    /** Extra headers for the 101 response. Those the handshake decides are left out. */
+    const nk_http_header *headers NK_BORROWED_ARRAY(header_count);
+    /** The subprotocol to select, which must be one the client offered in Sec-WebSocket-Protocol,
+     * or NULL for none. */
+    const char *protocol NK_NULLABLE_UTF8;
+    /** Largest message accepted, over all its fragments (0 defaults to 1 MiB). A larger one closes
+     * the connection with status 1009. */
+    uint64_t max_message_bytes;
+    /** Pending writes at which nk_http_server_ws_send() answers WOULD_BLOCK (0 defaults to the
+     * server's response_high_water_bytes). */
+    uint64_t write_high_water_bytes;
+    /** Received bytes waiting for the application at which the socket is no longer read (0 defaults
+     * to 256 KiB). Each message counts 64 bytes more than its payload. */
+    uint64_t receive_high_water_bytes;
+    /** Sends a Ping to a client silent for this many ms, and closes the connection when it stays
+     * silent for as long again (0 disables both). */
+    uint32_t ping_interval_ms;
+    uint32_t reserved0;
+    uint64_t reserved[2];
+} nk_http_server_ws_options;
+
+/** Message view decoded from NK_EVENT_HTTP_SERVER_WS_MESSAGE; valid until nk_event_release(). */
+typedef struct nk_http_server_ws_message {
+    uint32_t struct_size NK_STRUCT_SIZE;
+    nk_http_server_request request;
+    nk_http_server_ws_opcode opcode;
+    uint32_t reserved0;
+    const void *data NK_BORROWED_BUFFER(data_size);
+    uint64_t data_size;
+    uint64_t reserved[2];
+} nk_http_server_ws_message;
+
+/** How a WebSocket ended, decoded from its NK_EVENT_HTTP_SERVER_REQUEST_CLOSED; valid until
+ * nk_event_release(). */
+typedef struct nk_http_server_ws_close_info {
+    uint32_t struct_size NK_STRUCT_SIZE;
+    nk_http_server_request request;
+    /** The client's close status, 1005 when its Close frame had none, or 1006 when the connection
+     * was lost without one. When NativeKit failed the connection, the status it sent: 1002, 1007
+     * or 1009. */
+    uint32_t status_code;
+    uint32_t reason_size;
+    /** The client's UTF-8 close reason. */
+    const char *reason NK_BORROWED_BUFFER(reason_size);
+    uint64_t reserved[2];
+} nk_http_server_ws_close_info;
+
 /* ------------------------------------------------------------------------- */
 /* Server lifecycle, request inspection, body streaming, and responses       */
 /* ------------------------------------------------------------------------- */
@@ -319,6 +383,65 @@ NK_API nk_result NK_CALL nk_http_server_respond_file(nk_http_server_request requ
 
 /** Aborts an active request and closes its TCP connection. */
 NK_API nk_result NK_CALL nk_http_server_request_abort(nk_http_server_request request);
+
+/* ------------------------------------------------------------------------- */
+/* WebSocket (RFC 6455)                                                      */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Answers a request that has NK_HTTP_SERVER_REQ_WEBSOCKET with 101 Switching Protocols. Its handle
+ * is then the WebSocket's, until NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, which
+ * nk_http_server_ws_event_close() decodes. Messages may be sent as soon as this returns.
+ *
+ * Returns NK_ERROR_INVALID_DATA when the client's request is no valid opening handshake, and
+ * NK_ERROR_NOT_FOUND when the client did not offer options->protocol. The request is then
+ * still unanswered, for the application to refuse (426 with "Sec-WebSocket-Version: 13" tells a
+ * client of another version what to use).
+ *
+ * The I/O thread answers Pings, joins fragments and answers a client's Close by itself.
+ */
+NK_API nk_result NK_CALL nk_http_server_upgrade_websocket(nk_http_server_request request,
+                                                          const nk_http_server_ws_options *options);
+
+/**
+ * Decodes the message of an NK_EVENT_HTTP_SERVER_WS_MESSAGE event. Text is valid UTF-8.
+ * This also tells NativeKit that the application took this message and those before it: a client
+ * whose messages are not decoded is no longer read at receive_high_water_bytes.
+ */
+NK_API nk_result NK_CALL nk_http_server_ws_event_message(
+    const nk_event *event, nk_http_server_ws_message *out_message NK_OUT);
+
+/** Decodes how a WebSocket ended from its NK_EVENT_HTTP_SERVER_REQUEST_CLOSED event. Returns
+ * NK_ERROR_INVALID_DATA for a request that was not upgraded. */
+NK_API nk_result NK_CALL
+nk_http_server_ws_event_close(const nk_event *event, nk_http_server_ws_close_info *out_info NK_OUT);
+
+/**
+ * Queues one message. Thread-safe; text must be valid UTF-8.
+ * Returns NK_HTTP_ERROR_WOULD_BLOCK, having queued nothing, when pending writes have reached
+ * write_high_water_bytes; NK_EVENT_HTTP_SERVER_WRITE_DRAIN is posted once they drain to half of it.
+ * Returns NK_HTTP_SERVER_ERROR_CLOSED while the WebSocket is closing, and NK_ERROR_INVALID_HANDLE
+ * once it closed, which may be before the application has polled the event for that.
+ */
+NK_API nk_result NK_CALL nk_http_server_ws_send(nk_http_server_request request,
+                                                nk_http_server_ws_opcode opcode,
+                                                const void *data NK_IN_ARRAY(size), uint64_t size);
+
+/** Queues a Ping with up to 125 bytes of payload. As nk_http_server_ws_send() otherwise. The Pong
+ * is not reported; ping_interval_ms finds clients that are gone. */
+NK_API nk_result NK_CALL nk_http_server_ws_ping(nk_http_server_request request,
+                                                const void *data NK_IN_ARRAY(size), uint64_t size);
+
+/**
+ * Starts the closing handshake after everything already queued. The connection closes when the
+ * client answers, or after 5 seconds; messages it sends meanwhile are dropped.
+ * status_code is 1000 to 1003, 1007 to 1014, 3000 to 4999, or 0 for none. `reason` is up to 123
+ * bytes of UTF-8, and needs a status.
+ */
+NK_API nk_result NK_CALL nk_http_server_ws_close(nk_http_server_request request,
+                                                 uint32_t status_code,
+                                                 const void *reason NK_IN_ARRAY(reason_size),
+                                                 uint64_t reason_size);
 
 #ifdef __cplusplus
 }

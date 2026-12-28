@@ -423,6 +423,9 @@ enum NK_ENUM(nk_event_kind) {
     NK_EVENT_HTTP_SERVER_WRITE_DRAIN = 972,
     /** An HTTP server request finished, aborted, timed out, or lost its client connection. */
     NK_EVENT_HTTP_SERVER_REQUEST_CLOSED = 973,
+    /** An HTTP server request upgraded to a WebSocket received a whole message; decode with
+     * nk_http_server_ws_event_message. */
+    NK_EVENT_HTTP_SERVER_WS_MESSAGE = 974,
     /** A native task reported copied progress data. */
     NK_EVENT_TASK_PROGRESS = 1100,
     /** A native task completed successfully with copied result data. */

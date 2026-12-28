@@ -98,4 +98,31 @@ nk_result NK_CALL nk_http_server_request_abort(nk_http_server_request) {
     return unsupported();
 }
 
+nk_result NK_CALL nk_http_server_upgrade_websocket(nk_http_server_request,
+                                                   const nk_http_server_ws_options *) {
+    return unsupported();
+}
+
+nk_result NK_CALL nk_http_server_ws_event_message(const nk_event *, nk_http_server_ws_message *) {
+    return unsupported();
+}
+
+nk_result NK_CALL nk_http_server_ws_event_close(const nk_event *, nk_http_server_ws_close_info *) {
+    return unsupported();
+}
+
+nk_result NK_CALL nk_http_server_ws_send(nk_http_server_request, nk_http_server_ws_opcode,
+                                         const void *, uint64_t) {
+    return unsupported();
+}
+
+nk_result NK_CALL nk_http_server_ws_ping(nk_http_server_request, const void *, uint64_t) {
+    return unsupported();
+}
+
+nk_result NK_CALL nk_http_server_ws_close(nk_http_server_request, uint32_t, const void *,
+                                          uint64_t) {
+    return unsupported();
+}
+
 } // extern "C"

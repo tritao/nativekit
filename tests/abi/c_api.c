@@ -111,8 +111,12 @@ _Static_assert(sizeof(nk_http_server) == sizeof(uint32_t) &&
                "HTTP server handles remain four-byte tokens");
 _Static_assert(NK_EVENT_HTTP_SERVER_REQUEST == 970 && NK_EVENT_HTTP_SERVER_BODY_DATA == 971 &&
                    NK_EVENT_HTTP_SERVER_WRITE_DRAIN == 972 &&
-                   NK_EVENT_HTTP_SERVER_REQUEST_CLOSED == 973,
+                   NK_EVENT_HTTP_SERVER_REQUEST_CLOSED == 973 &&
+                   NK_EVENT_HTTP_SERVER_WS_MESSAGE == 974,
                "HTTP server event kinds are stable");
+_Static_assert(NK_HTTP_SERVER_REQ_WEBSOCKET == 16 && NK_HTTP_SERVER_WS_TEXT == 1 &&
+                   NK_HTTP_SERVER_WS_BINARY == 2,
+               "HTTP server WebSocket values are stable");
 _Static_assert(NK_CAP_HTTP_SERVER == (UINT64_C(1) << 47), "HTTP server capability bit is stable");
 _Static_assert(NK_EVENT_MENU_ITEM_ACTIVATED == 510 && NK_EVENT_APPLICATION_QUIT_REQUESTED == 511,
                "menu event kinds are stable");

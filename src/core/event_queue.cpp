@@ -12,11 +12,14 @@
 namespace nk::core {
 
 namespace {
+/* Events that are never refused, however full the queue is. */
 bool is_terminal_request_event(const QueuedEvent &event) {
     if (event.kind == NK_EVENT_TRANSPORT_CONNECTED || event.kind == NK_EVENT_TRANSPORT_ACCEPTED ||
         event.kind == NK_EVENT_TRANSPORT_CLOSED || event.kind == NK_EVENT_TRANSPORT_FAILED ||
         event.kind == NK_EVENT_HTTP_SERVER_REQUEST ||
-        event.kind == NK_EVENT_HTTP_SERVER_REQUEST_CLOSED)
+        event.kind == NK_EVENT_HTTP_SERVER_REQUEST_CLOSED ||
+        /* Not terminal, but a stream may not lose a message. Each connection limits its own. */
+        event.kind == NK_EVENT_HTTP_SERVER_WS_MESSAGE)
         return true;
     if (event.kind == NK_EVENT_AUDIO_VOICE_COMPLETE || event.kind == NK_EVENT_AUDIO_VOICE_READY ||
         event.kind == NK_EVENT_AUDIO_VOICE_LOAD_FAILED || event.kind == NK_EVENT_AUDIO_CLIP_READY ||

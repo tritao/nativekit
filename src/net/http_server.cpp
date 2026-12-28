@@ -3,6 +3,7 @@
 #include "core/boundary.hpp"
 #include "core/error.hpp"
 #include "core/handle_registry.hpp"
+#include "core/resource_events.hpp"
 #include "core/runtime.hpp"
 #include "io/io_loop.hpp"
 #include "net/http_server.hpp"
@@ -11,6 +12,7 @@
 #include <uv.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <condition_variable>
@@ -50,6 +52,21 @@ constexpr size_t k_read_alloc_cap = 32u * 1024u;
 /* The largest request and response buffers a keep-alive connection holds on to between requests. */
 constexpr size_t k_retained_buffer_bytes = 4096u;
 constexpr size_t k_sendfile_chunk_bytes = 256u * 1024u;
+
+constexpr uint64_t k_default_ws_max_message_bytes = 1024u * 1024u;
+constexpr uint64_t k_default_ws_receive_high_water_bytes = 256u * 1024u;
+/* What a received message counts beside its payload, so that empty ones are limited too. */
+constexpr uint64_t k_ws_message_overhead = 64u;
+/* Keeps every write, a message on top of the high-water mark, within uv_buf_t's 32-bit length. */
+constexpr uint64_t k_ws_max_write_bytes = 1024u * 1024u * 1024u;
+constexpr uint32_t k_ws_close_timeout_ms = 5000u;
+constexpr size_t k_ws_max_control_bytes = 125u;
+constexpr uint8_t k_ws_continuation = 0x0;
+constexpr uint8_t k_ws_text = NK_HTTP_SERVER_WS_TEXT;
+constexpr uint8_t k_ws_binary = NK_HTTP_SERVER_WS_BINARY;
+constexpr uint8_t k_ws_close = 0x8;
+constexpr uint8_t k_ws_ping = 0x9;
+constexpr uint8_t k_ws_pong = 0xa;
 #if defined(_WIN32)
 constexpr size_t k_win_file_slab_bytes = 64u * 1024u;
 constexpr uint64_t k_stat_ifmt = _S_IFMT;
@@ -88,6 +105,24 @@ struct WireHeader {
     uint64_t name_size;
     uint64_t value_offset;
     uint64_t value_size;
+};
+
+/* Before a WebSocket message's payload in its event. */
+struct WireWsMessage {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t opcode;
+    uint32_t reserved0;
+    /* What the connection has received up to and including this message (ws_received). */
+    uint64_t received;
+};
+
+/* Before the close reason in the closed event of a WebSocket. */
+struct WireWsClose {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t status_code;
+    uint32_t reason_size;
 };
 
 struct OwnedHeader {
@@ -171,6 +206,22 @@ struct RequestBridge final : nk::core::Resource {
     bool response_ended = false;
     bool connection_closed = false;
     bool closed_event_sent = false;
+
+    // The opening handshake, set before the request is announced: the key is empty unless the
+    // request is a valid one.
+    std::string ws_key;
+    std::string ws_protocols;
+
+    // The upgraded connection, guarded by mutex.
+    bool ws_open = false;
+    bool ws_close_queued = false;  // ws_out ends, or ended, with the Close frame.
+    bool ws_flush_posted = false;  // The I/O thread is on its way to ws_out.
+    std::vector<char> ws_out;      // Whole frames, and before them the 101 response.
+    uint64_t ws_received = 0;      // Messages queued as events, in bytes with their overhead.
+    uint64_t ws_taken = 0;         // How much of ws_received the application has decoded.
+    uint64_t ws_receive_limit = 0; // The difference at which the socket is not read.
+    uint64_t ws_max_message_bytes = 0;
+    uint32_t ws_ping_interval_ms = 0;
 };
 
 struct ServerState {
@@ -222,6 +273,39 @@ struct FileSendPlan {
     uint64_t length = NK_HTTP_CONTENT_LENGTH_UNKNOWN;
 };
 
+/* The receiving side of an upgraded connection. I/O thread only. */
+struct WsConnection {
+    uint64_t max_message_bytes = 0;
+    uint32_t ping_interval_ms = 0;
+
+    std::array<uint8_t, 14> header{}; // The frame's header, as far as it has arrived.
+    size_t header_size = 0;
+    bool in_payload = false;
+    uint8_t opcode = 0;
+    bool final = false;
+    std::array<uint8_t, 4> mask{};
+    uint64_t payload_size = 0;
+    uint64_t payload_read = 0;
+
+    uint8_t message_opcode = 0; // Of the message whose fragments are arriving, or 0.
+    std::vector<uint8_t> message;
+    std::array<uint8_t, k_ws_max_control_bytes> control{};
+
+    bool pong_waiting = false; // The latest Ping, to be answered once the socket takes data.
+    std::vector<char> pong;
+
+    bool ping_sent = false;  // Nothing has arrived since the last keep-alive Ping.
+    bool close_sent = false; // Messages are dropped; the client's Close ends the connection.
+    bool failed = false;     // Input is dropped; its end ends the connection.
+    uint32_t close_status = 1006;
+    std::string close_reason;
+    nk_result close_result = NK_HTTP_ERROR_CONNECTION;
+    uv_shutdown_t shutdown{};
+
+    /* The client's Close arrived: nothing it sends after that counts. */
+    bool peer_closed() const noexcept { return close_result == NK_OK; }
+};
+
 struct Connection {
     std::shared_ptr<ServerState> server;
     uv_tcp_t tcp{};
@@ -260,6 +344,7 @@ struct Connection {
     std::vector<char> leftover_input;
     std::vector<char> spare_wire; // A finished response's buffer, for the next one.
     std::shared_ptr<RequestBridge> current_bridge;
+    std::unique_ptr<WsConnection> ws; // Set once upgraded.
 
     // File-response state (I/O thread only).
     bool file_op_pending = false;
@@ -492,6 +577,204 @@ void push_server_event(nk_event_kind kind, nk_handle source, nk_request_id reque
         nk::io::IoLoop::instance().note_deferred_event();
 }
 
+/* RFC 6455's Sec-WebSocket-Accept value: Base64(SHA-1(key + GUID)). */
+std::string websocket_accept(std::string_view key) {
+    std::string text(key);
+    text += "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    const uint64_t bit_count = uint64_t(text.size()) * 8u;
+    text += static_cast<char>(0x80);
+    while (text.size() % 64u != 56u)
+        text += '\0';
+    for (int shift = 56; shift >= 0; shift -= 8)
+        text += static_cast<char>((bit_count >> shift) & 0xffu);
+
+    const auto rotate = [](uint32_t value, unsigned bits) {
+        return (value << bits) | (value >> (32u - bits));
+    };
+    std::array<uint32_t, 5> state{0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u, 0xc3d2e1f0u};
+    for (size_t block = 0; block < text.size(); block += 64u) {
+        std::array<uint32_t, 80> w{};
+        for (size_t i = 0; i < 64u; ++i)
+            w[i / 4u] = (w[i / 4u] << 8) | static_cast<uint8_t>(text[block + i]);
+        for (size_t i = 16; i < 80u; ++i)
+            w[i] = rotate(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        auto [a, b, c, d, e] = state;
+        for (size_t i = 0; i < 80u; ++i) {
+            uint32_t mixed = 0;
+            if (i < 20u)
+                mixed = ((b & c) | (~b & d)) + 0x5a827999u;
+            else if (i < 40u)
+                mixed = (b ^ c ^ d) + 0x6ed9eba1u;
+            else if (i < 60u)
+                mixed = ((b & c) | (b & d) | (c & d)) + 0x8f1bbcdcu;
+            else
+                mixed = (b ^ c ^ d) + 0xca62c1d6u;
+            const uint32_t next = rotate(a, 5) + mixed + e + w[i];
+            e = d;
+            d = c;
+            c = rotate(b, 30);
+            b = a;
+            a = next;
+        }
+        state[0] += a;
+        state[1] += b;
+        state[2] += c;
+        state[3] += d;
+        state[4] += e;
+    }
+
+    constexpr char k_alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    // The digest's 20 bytes and one of padding: 28 digits, of which the last stands for padding.
+    const auto digest_byte = [&state](size_t i) -> uint32_t {
+        return i < 20u ? (state[i / 4u] >> (24 - 8 * static_cast<int>(i % 4u))) & 0xffu : 0u;
+    };
+    std::string out;
+    out.reserve(28);
+    for (size_t i = 0; i < 21u; i += 3u) {
+        const uint32_t bits =
+            (digest_byte(i) << 16) | (digest_byte(i + 1) << 8) | digest_byte(i + 2);
+        for (int shift = 18; shift >= 0; shift -= 6)
+            out += k_alphabet[(bits >> shift) & 63u];
+    }
+    out.back() = '=';
+    return out;
+}
+
+/* 16 bytes in base64: 22 digits, the last with its low four bits clear, and two of padding. */
+bool valid_websocket_key(std::string_view key) noexcept {
+    if (key.size() != 24 || key.substr(22) != "==")
+        return false;
+    for (const char c : key.substr(0, 22)) {
+        const bool digit = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                           (c >= '0' && c <= '9') || c == '+' || c == '/';
+        if (!digit)
+            return false;
+    }
+    return std::string_view("AQgw").find(key[21]) != std::string_view::npos;
+}
+
+/* Calls `visit` with each element of a comma-separated header value until it returns true. */
+template <typename Visit> bool any_list_element(std::string_view list, Visit &&visit) {
+    while (!list.empty()) {
+        const size_t comma = std::min(list.find(','), list.size());
+        std::string_view element = list.substr(0, comma);
+        list.remove_prefix(std::min(comma + 1, list.size()));
+        while (!element.empty() && (element.front() == ' ' || element.front() == '\t'))
+            element.remove_prefix(1);
+        while (!element.empty() && (element.back() == ' ' || element.back() == '\t'))
+            element.remove_suffix(1);
+        if (!element.empty() && visit(element))
+            return true;
+    }
+    return false;
+}
+
+/* Keeps the key and the offered subprotocols of a valid opening handshake (RFC 6455, 4.2.1). The
+ * caller has checked the method, the HTTP version, the body and "Connection: Upgrade". */
+void read_websocket_handshake(const Connection &conn, RequestBridge &bridge) {
+    const std::string_view text = conn.header_text;
+    std::string_view key;
+    unsigned keys = 0;
+    unsigned versions = 0;
+    bool websocket = false;
+    bool version_13 = false;
+    std::string protocols;
+    for (const auto &h : conn.headers) {
+        const std::string_view name = text.substr(h.name_offset, h.name_size);
+        std::string_view value = text.substr(h.value_offset, h.value_size);
+        while (!value.empty() && (value.back() == ' ' || value.back() == '\t'))
+            value.remove_suffix(1);
+        if (iequals_ascii(name, "Upgrade")) {
+            websocket = websocket || any_list_element(value, [](std::string_view element) {
+                            return iequals_ascii(element, "websocket");
+                        });
+        } else if (iequals_ascii(name, "Sec-WebSocket-Version")) {
+            ++versions;
+            version_13 = value == "13";
+        } else if (iequals_ascii(name, "Sec-WebSocket-Key")) {
+            ++keys;
+            key = value;
+        } else if (iequals_ascii(name, "Sec-WebSocket-Protocol")) {
+            protocols += protocols.empty() ? "" : ",";
+            protocols += value;
+        }
+    }
+    if (!websocket || versions != 1 || !version_13 || keys != 1 || !valid_websocket_key(key))
+        return;
+    bridge.ws_key = key;
+    bridge.ws_protocols = std::move(protocols);
+}
+
+// The headers of a 101 response that the handshake decides.
+bool is_handshake_header(std::string_view name) noexcept {
+    return is_framing_header(name) || iequals_ascii(name, "Upgrade") ||
+           iequals_ascii(name, "Sec-WebSocket-Accept") ||
+           iequals_ascii(name, "Sec-WebSocket-Protocol") ||
+           iequals_ascii(name, "Sec-WebSocket-Extensions");
+}
+
+/* Appends one unfragmented frame. A server's frames are not masked. */
+void append_ws_frame(std::vector<char> &out, uint8_t opcode, const void *data, size_t size) {
+    // One growth for the frame, without giving up the vector's own geometric growth.
+    if (out.capacity() - out.size() < size + 10u)
+        out.reserve(std::max(out.capacity() * 2u, out.size() + size + 10u));
+    out.push_back(static_cast<char>(0x80u | opcode));
+    if (size < 126u) {
+        out.push_back(static_cast<char>(size));
+    } else {
+        const int bytes = size <= 0xffffu ? 2 : 8;
+        out.push_back(static_cast<char>(bytes == 2 ? 126 : 127));
+        for (int shift = (bytes - 1) * 8; shift >= 0; shift -= 8)
+            out.push_back(static_cast<char>((uint64_t(size) >> shift) & 0xffu));
+    }
+    if (size > 0) {
+        const auto *bytes = static_cast<const char *>(data);
+        out.insert(out.end(), bytes, bytes + size);
+    }
+}
+
+void append_ws_close_frame(std::vector<char> &out, uint32_t status, std::string_view reason) {
+    std::array<char, k_ws_max_control_bytes> body{};
+    size_t size = 0;
+    if (status != 0) {
+        body[0] = static_cast<char>(status >> 8);
+        body[1] = static_cast<char>(status & 0xffu);
+        std::copy(reason.begin(), reason.end(), body.begin() + 2);
+        size = 2u + reason.size();
+    }
+    append_ws_frame(out, k_ws_close, body.data(), size);
+}
+
+/* The statuses an endpoint may send in a Close frame (RFC 6455, 7.4, and its IANA registry). */
+bool valid_ws_close_status(uint32_t status) noexcept {
+    return (status >= 1000 && status <= 1003) || (status >= 1007 && status <= 1014) ||
+           (status >= 3000 && status <= 4999);
+}
+
+/* Copies `size` bytes whose first is `phase` bytes into the frame's payload, unmasked. */
+void unmask(uint8_t *out, const uint8_t *in, size_t size, const std::array<uint8_t, 4> &mask,
+            uint64_t phase) noexcept {
+    std::array<uint8_t, 8> key{};
+    for (size_t i = 0; i < key.size(); ++i)
+        key[i] = mask[static_cast<size_t>((phase + i) % 4u)];
+    uint64_t wide_key = 0;
+    std::memcpy(&wide_key, key.data(), sizeof(wide_key));
+    size_t i = 0;
+    for (; i + 8u <= size; i += 8u) {
+        uint64_t word = 0;
+        std::memcpy(&word, in + i, sizeof(word));
+        word ^= wide_key;
+        std::memcpy(out + i, &word, sizeof(word));
+    }
+    for (; i < size; ++i)
+        out[i] = static_cast<uint8_t>(in[i] ^ key[i % 8u]);
+}
+
+bool valid_utf8(const void *data, size_t size) noexcept {
+    return size == 0 || nk::platform::valid_utf8({static_cast<const char *>(data), size});
+}
+
 nk::core::EventBuffer pack_request_event(const RequestBridge &bridge,
                                          nk_http_server_request_flags flags, uint16_t http_major,
                                          uint16_t http_minor, const Connection &conn) {
@@ -567,6 +850,17 @@ void start_file_transfer(Connection *conn) noexcept;
 void arm_timer(Connection *conn, uint32_t timeout_ms) noexcept;
 void stop_timer(Connection *conn) noexcept;
 void stop_sse_timer(Connection *conn) noexcept;
+void feed_ws(Connection *conn, const uint8_t *data, size_t len) noexcept;
+void on_ws_deadline(Connection *conn) noexcept;
+
+nk::core::EventBuffer pack_ws_close(const WsConnection &ws) {
+    nk::core::EventBuffer payload(sizeof(WireWsClose) + ws.close_reason.size());
+    const WireWsClose wire{k_wire_magic, k_wire_version, ws.close_status,
+                           static_cast<uint32_t>(ws.close_reason.size())};
+    std::memcpy(payload.bytes.get(), &wire, sizeof(wire));
+    std::memcpy(payload.bytes.get() + sizeof(wire), ws.close_reason.data(), ws.close_reason.size());
+    return payload;
+}
 
 void notify_server_close_if_done(const std::shared_ptr<ServerState> &server) noexcept {
     if (!server)
@@ -657,7 +951,7 @@ void begin_close(Connection *conn, nk_result close_result) noexcept {
                                       nk::core::ResourceType::http_server_request);
         if (send_closed) {
             push_server_event(NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, req_handle, req_id, close_result,
-                              gen);
+                              gen, conn->ws ? pack_ws_close(*conn->ws) : nk::core::EventBuffer{});
         }
     }
 
@@ -677,6 +971,10 @@ void begin_close(Connection *conn, nk_result close_result) noexcept {
 }
 
 void on_deadline(Connection *conn) noexcept {
+    if (conn->ws) {
+        on_ws_deadline(conn);
+        return;
+    }
     if (conn->current_bridge) {
         bool resp_started = false;
         {
@@ -788,10 +1086,14 @@ void complete_write(Connection *conn, RequestBridge *bridge, uint64_t accounted,
         finish_response(conn);
 }
 
+void send_waiting_pong(Connection *conn) noexcept;
+
 void on_write_complete(uv_write_t *req, int status) noexcept {
     const std::unique_ptr<WriteOp> op(static_cast<WriteOp *>(req->data));
     complete_write(op->conn, op->bridge.get(), op->accounted_bytes, op->finish_after_write,
                    op->close_after_write, op->start_file_after_write, status);
+    if (op->conn->ws)
+        send_waiting_pong(op->conn);
 }
 
 /* Writes at once what the socket takes, which for most responses is all of it: then nothing is
@@ -871,6 +1173,316 @@ void arm_sse_keepalive(Connection *conn) noexcept {
             queue_raw_write(c, std::move(wire), c->current_bridge, 0, false, false);
         },
         conn->sse_interval_ms, conn->sse_interval_ms);
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket connections (RFC 6455)
+// ---------------------------------------------------------------------------
+
+/* Sends what is in ws_out, in one write however many messages it holds. */
+void flush_ws(Connection *conn, bool close_after_write) noexcept {
+    const auto &bridge = conn->current_bridge;
+    std::vector<char> wire = std::move(conn->spare_wire);
+    wire.clear();
+    {
+        std::lock_guard lock(bridge->mutex);
+        wire.swap(bridge->ws_out);
+        bridge->ws_flush_posted = false;
+        if (bridge->ws_close_queued)
+            conn->ws->close_sent = true;
+    }
+    const uint64_t size = wire.size();
+    if (size > 0)
+        queue_raw_write(conn, std::move(wire), bridge, size, false, close_after_write);
+    else if (close_after_write)
+        begin_close(conn, conn->ws->close_result);
+}
+
+/* Queues the Close frame, unless the application's own is there already. */
+void queue_ws_close(Connection *conn, uint32_t status, std::string_view reason) noexcept {
+    RequestBridge &bridge = *conn->current_bridge;
+    std::lock_guard lock(bridge.mutex);
+    if (bridge.ws_close_queued)
+        return;
+    const size_t before = bridge.ws_out.size();
+    append_ws_close_frame(bridge.ws_out, status, reason);
+    bridge.pending_write_bytes += bridge.ws_out.size() - before;
+    bridge.ws_close_queued = true;
+    bridge.response_ended = true;
+}
+
+/* Fails the connection: tells the client why, and closes once it has read that. Closing at once
+ * would reset the connection when the client is still sending, and the Close frame with it. */
+void fail_ws(Connection *conn, uint32_t status, nk_result result) noexcept {
+    WsConnection &ws = *conn->ws;
+    ws.failed = true;
+    ws.close_status = status;
+    ws.close_result = result;
+    std::vector<uint8_t>().swap(ws.message);
+    conn->server->rejected_requests.fetch_add(1, std::memory_order_relaxed);
+    queue_ws_close(conn, status, {});
+    flush_ws(conn, false);
+    if (conn->closing)
+        return;
+    arm_timer(conn, k_ws_close_timeout_ms);
+    start_reading(conn);
+    if (uv_shutdown(&ws.shutdown, reinterpret_cast<uv_stream_t *>(&conn->tcp),
+                    [](uv_shutdown_t *, int) {}) != 0)
+        begin_close(conn, result);
+}
+
+void on_ws_deadline(Connection *conn) noexcept {
+    WsConnection &ws = *conn->ws;
+    if (ws.failed) {
+        begin_close(conn, ws.close_result);
+        return;
+    }
+    if (ws.close_sent) {
+        begin_close(conn, NK_HTTP_ERROR_TIMEOUT);
+        return;
+    }
+    // While the application holds back reads, silence says nothing about the client.
+    if (conn->read_active) {
+        if (ws.ping_sent) {
+            begin_close(conn, NK_HTTP_ERROR_TIMEOUT);
+            return;
+        }
+        ws.ping_sent = true;
+        std::vector<char> ping;
+        append_ws_frame(ping, k_ws_ping, nullptr, 0);
+        queue_raw_write(conn, std::move(ping), nullptr, 0, false, false);
+    }
+    arm_timer(conn, ws.ping_interval_ms);
+}
+
+void send_waiting_pong(Connection *conn) noexcept {
+    WsConnection &ws = *conn->ws;
+    if (conn->closing || !ws.pong_waiting || ws.close_sent)
+        return;
+    ws.pong_waiting = false;
+    queue_raw_write(conn, std::move(ws.pong), nullptr, 0, false, false);
+    ws.pong.clear();
+}
+
+/* Answers a Ping. While the socket takes no data only the latest one is kept, as RFC 6455 allows:
+ * a client that sends Pings and reads nothing costs no memory. */
+void answer_ws_ping(Connection *conn, const uint8_t *data, size_t size) noexcept {
+    WsConnection &ws = *conn->ws;
+    ws.pong.clear();
+    append_ws_frame(ws.pong, k_ws_pong, data, size);
+    ws.pong_waiting = true;
+    if (uv_stream_get_write_queue_size(reinterpret_cast<uv_stream_t *>(&conn->tcp)) == 0)
+        send_waiting_pong(conn);
+}
+
+void on_ws_control(Connection *conn, const uint8_t *data, size_t size) noexcept {
+    WsConnection &ws = *conn->ws;
+    if (ws.opcode == k_ws_ping) {
+        if (!ws.close_sent)
+            answer_ws_ping(conn, data, size);
+        return;
+    }
+    if (ws.opcode == k_ws_pong)
+        return;
+
+    // Close. It is answered with its own status, or is itself the answer to ours.
+    uint32_t status = 0;
+    std::string_view reason;
+    if (size == 1) {
+        fail_ws(conn, 1002, NK_HTTP_ERROR_PROTOCOL);
+        return;
+    }
+    if (size >= 2) {
+        status = (uint32_t(data[0]) << 8) | data[1];
+        reason = {reinterpret_cast<const char *>(data) + 2, size - 2};
+        if (!valid_ws_close_status(status)) {
+            fail_ws(conn, 1002, NK_HTTP_ERROR_PROTOCOL);
+            return;
+        }
+        if (!valid_utf8(reason.data(), reason.size())) {
+            fail_ws(conn, 1007, NK_HTTP_ERROR_PROTOCOL);
+            return;
+        }
+    }
+    ws.close_status = status != 0 ? status : 1005u;
+    ws.close_reason = reason;
+    ws.close_result = NK_OK;
+    stop_reading(conn);
+    arm_timer(conn, k_ws_close_timeout_ms);
+    queue_ws_close(conn, status, {});
+    flush_ws(conn, true);
+}
+
+/* Hands a whole message to the application, and stops reading when it has enough waiting. */
+void deliver_ws_message(Connection *conn, uint8_t opcode, nk::core::EventBuffer payload) noexcept {
+    WsConnection &ws = *conn->ws;
+    const std::byte *data = payload.bytes.get() + sizeof(WireWsMessage);
+    const size_t size = payload.size - sizeof(WireWsMessage);
+    if (opcode == k_ws_text && !valid_utf8(data, size)) {
+        fail_ws(conn, 1007, NK_HTTP_ERROR_PROTOCOL);
+        return;
+    }
+    if (ws.close_sent)
+        return;
+    RequestBridge &bridge = *conn->current_bridge;
+    WireWsMessage wire{k_wire_magic, k_wire_version, opcode, 0, 0};
+    bool pause = false;
+    {
+        std::lock_guard lock(bridge.mutex);
+        bridge.ws_received += size + k_ws_message_overhead;
+        wire.received = bridge.ws_received;
+        if (!bridge.ws_close_queued &&
+            bridge.ws_received - bridge.ws_taken >= bridge.ws_receive_limit) {
+            bridge.read_paused = true;
+            pause = true;
+        }
+    }
+    std::memcpy(payload.bytes.get(), &wire, sizeof(wire));
+    if (pause)
+        stop_reading(conn);
+    push_server_event(NK_EVENT_HTTP_SERVER_WS_MESSAGE, bridge.request_handle, bridge.request_id,
+                      NK_OK, bridge.runtime_generation, std::move(payload));
+}
+
+/* Reads a frame's header, once it is all in ws.header. False when it breaks the protocol, which has
+ * then been answered. */
+bool begin_ws_frame(Connection *conn) noexcept {
+    WsConnection &ws = *conn->ws;
+    ws.final = (ws.header[0] & 0x80u) != 0;
+    ws.opcode = static_cast<uint8_t>(ws.header[0] & 0x0fu);
+    const unsigned length = ws.header[1] & 0x7fu;
+    const size_t length_bytes = length == 126u ? 2u : length == 127u ? 8u : 0u;
+    ws.payload_size = length_bytes == 0 ? length : 0u;
+    for (size_t i = 0; i < length_bytes; ++i)
+        ws.payload_size = (ws.payload_size << 8) | ws.header[2 + i];
+    std::copy_n(ws.header.begin() + static_cast<std::ptrdiff_t>(2u + length_bytes), 4,
+                ws.mask.begin());
+    ws.payload_read = 0;
+    ws.in_payload = true;
+
+    bool valid = (ws.payload_size >> 63) == 0;
+    if ((ws.opcode & 0x8u) != 0)
+        valid = valid && ws.final && ws.payload_size <= k_ws_max_control_bytes &&
+                ws.opcode <= k_ws_pong;
+    else if (ws.opcode == k_ws_continuation)
+        valid = valid && ws.message_opcode != 0;
+    else
+        valid = valid && ws.opcode <= k_ws_binary && ws.message_opcode == 0;
+    if (!valid) {
+        fail_ws(conn, 1002, NK_HTTP_ERROR_PROTOCOL);
+        return false;
+    }
+    if ((ws.opcode & 0x8u) == 0 && (ws.payload_size > ws.max_message_bytes ||
+                                    ws.message.size() > ws.max_message_bytes - ws.payload_size)) {
+        fail_ws(conn, 1009, NK_ERROR_PAYLOAD_TOO_LARGE);
+        return false;
+    }
+    return true;
+}
+
+nk::core::EventBuffer make_ws_message(size_t size) {
+    return nk::core::EventBuffer(sizeof(WireWsMessage) + size);
+}
+
+/* Takes a data frame's payload, as much of it as there is. Answers how much that was. */
+size_t read_ws_data(Connection *conn, const uint8_t *data, size_t len) noexcept {
+    WsConnection &ws = *conn->ws;
+    const auto amount =
+        static_cast<size_t>(std::min<uint64_t>(len, ws.payload_size - ws.payload_read));
+    if (ws.final && ws.message_opcode == 0 && ws.payload_read == 0 && amount == ws.payload_size) {
+        // The whole message is here: it goes into its event at once.
+        auto payload = make_ws_message(amount);
+        unmask(reinterpret_cast<uint8_t *>(payload.bytes.get()) + sizeof(WireWsMessage), data,
+               amount, ws.mask, 0);
+        ws.in_payload = false;
+        deliver_ws_message(conn, ws.opcode, std::move(payload));
+        return amount;
+    }
+    // The buffer grows with what arrives and not by what the header announced.
+    const size_t before = ws.message.size();
+    ws.message.resize(before + amount);
+    unmask(ws.message.data() + before, data, amount, ws.mask, ws.payload_read);
+    ws.payload_read += amount;
+    if (ws.payload_read < ws.payload_size)
+        return amount;
+
+    ws.in_payload = false;
+    if (ws.message_opcode == 0)
+        ws.message_opcode = ws.opcode;
+    if (!ws.final)
+        return amount;
+    auto payload = make_ws_message(ws.message.size());
+    if (!ws.message.empty())
+        std::memcpy(payload.bytes.get() + sizeof(WireWsMessage), ws.message.data(),
+                    ws.message.size());
+    const uint8_t opcode = ws.message_opcode;
+    ws.message_opcode = 0;
+    ws.message.clear();
+    if (ws.message.capacity() > k_retained_buffer_bytes)
+        std::vector<uint8_t>().swap(ws.message);
+    deliver_ws_message(conn, opcode, std::move(payload));
+    return amount;
+}
+
+void feed_ws(Connection *conn, const uint8_t *data, size_t len) noexcept {
+    WsConnection &ws = *conn->ws;
+    if (ws.failed)
+        return;
+    if (!ws.close_sent) {
+        ws.ping_sent = false;
+        arm_timer(conn, ws.ping_interval_ms);
+    }
+    // An empty payload is complete without a byte of input.
+    while (!conn->closing && !ws.failed && !ws.peer_closed() && (len > 0 || ws.in_payload)) {
+        if (!ws.in_payload) {
+            ws.header[ws.header_size++] = *data++;
+            --len;
+            // Extensions were not negotiated, and a client must mask. Neither needs the rest.
+            if ((ws.header[0] & 0x70u) != 0 ||
+                (ws.header_size >= 2 && (ws.header[1] & 0x80u) == 0)) {
+                fail_ws(conn, 1002, NK_HTTP_ERROR_PROTOCOL);
+                return;
+            }
+            const unsigned length = ws.header_size >= 2 ? ws.header[1] & 0x7fu : 0u;
+            const size_t needed = length == 126u ? 8u : length == 127u ? 14u : 6u;
+            if (ws.header_size < needed)
+                continue;
+            ws.header_size = 0;
+            if (!begin_ws_frame(conn))
+                return;
+        }
+        if ((ws.opcode & 0x8u) == 0) {
+            const size_t amount = read_ws_data(conn, data, len);
+            data += amount;
+            len -= amount;
+            if (ws.in_payload)
+                return;
+            continue;
+        }
+        const auto amount =
+            static_cast<size_t>(std::min<uint64_t>(len, ws.payload_size - ws.payload_read));
+        unmask(ws.control.data() + ws.payload_read, data, amount, ws.mask, ws.payload_read);
+        ws.payload_read += amount;
+        data += amount;
+        len -= amount;
+        if (ws.payload_read < ws.payload_size)
+            return;
+        ws.in_payload = false;
+        on_ws_control(conn, ws.control.data(), static_cast<size_t>(ws.payload_size));
+    }
+}
+
+/* From HTTP to WebSocket on the same socket. The caller sends the 101 response. */
+void begin_ws(Connection *conn) noexcept {
+    const RequestBridge &bridge = *conn->current_bridge;
+    conn->ws = std::make_unique<WsConnection>();
+    conn->ws->max_message_bytes = bridge.ws_max_message_bytes;
+    conn->ws->ping_interval_ms = bridge.ws_ping_interval_ms;
+    // The connection has no further request: what was kept for one is not needed.
+    std::string().swap(conn->url);
+    std::string().swap(conn->header_text);
+    std::vector<HeaderSpan>().swap(conn->headers);
+    arm_timer(conn, conn->ws->ping_interval_ms);
 }
 
 void send_error_and_close(Connection *conn, uint32_t status, nk_result close_result) noexcept {
@@ -1426,6 +2038,14 @@ int cb_on_headers_complete(llhttp_t *parser) noexcept {
             break;
         }
     }
+    if (parser->upgrade != 0 && method != NK_HTTP_METHOD_CONNECT) {
+        if (method == NK_HTTP_METHOD_GET && !has_body && parser->http_major == 1 &&
+            parser->http_minor >= 1)
+            read_websocket_handshake(*conn, *bridge);
+        // The application may decline an upgrade, and then HTTP goes on. An upgraded connection
+        // doesn't come back to the parser.
+        parser->upgrade = 0;
+    }
 
     const nk_handle handle =
         nk::core::handles().insert(nk::core::ResourceType::http_server_request, bridge);
@@ -1446,6 +2066,8 @@ int cb_on_headers_complete(llhttp_t *parser) noexcept {
         req_flags |= NK_HTTP_SERVER_REQ_BODY_COMPLETE;
     if (is_chunked)
         req_flags |= NK_HTTP_SERVER_REQ_CHUNKED;
+    if (!bridge->ws_key.empty())
+        req_flags |= NK_HTTP_SERVER_REQ_WEBSOCKET;
 
     if (has_body)
         arm_timer(conn, conn->server->config.body_timeout_ms);
@@ -1548,6 +2170,10 @@ int cb_on_message_complete(llhttp_t *parser) noexcept {
 void feed_input(Connection *conn, const char *data, size_t len) noexcept {
     if (!conn || conn->closing || len == 0)
         return;
+    if (conn->ws) {
+        feed_ws(conn, reinterpret_cast<const uint8_t *>(data), len);
+        return;
+    }
 
     if (conn->awaiting_response_end) {
         // Pipelined bytes received while response is still in flight.
@@ -1607,6 +2233,10 @@ void on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) noexcept {
         feed_input(conn, buf->base, static_cast<size_t>(nread));
     } else if (nread < 0) {
         // UV_EOF or socket reset.
+        if (conn->ws) {
+            begin_close(conn, conn->ws->close_result);
+            return;
+        }
         const nk_result r = (nread == UV_EOF && !conn->current_bridge)
                                 ? static_cast<nk_result>(NK_OK)
                                 : static_cast<nk_result>(NK_HTTP_ERROR_CONNECTION);
@@ -1819,6 +2449,86 @@ void end_stream(const std::shared_ptr<void> &context, uint64_t chunked) noexcept
         finish_response(conn);
 }
 
+/* Sends what the application queued for a WebSocket. The first time, that starts with the 101
+ * response, and the connection changes over. */
+void send_ws_output(const std::shared_ptr<void> &context, uint64_t) noexcept {
+    Connection *conn = live_connection(*static_cast<RequestBridge *>(context.get()));
+    if (!conn)
+        return;
+    const bool upgrading = !conn->ws;
+    if (upgrading)
+        begin_ws(conn);
+    const bool was_closing = conn->ws->close_sent;
+    flush_ws(conn, false);
+    if (conn->closing)
+        return;
+    if (conn->ws->close_sent && !was_closing) {
+        // Messages are dropped from here on, so nothing may hold back the client's Close.
+        arm_timer(conn, k_ws_close_timeout_ms);
+        start_reading(conn);
+    }
+    if (!upgrading)
+        return;
+    // Frames that came right behind the request.
+    const std::vector<char> early = std::move(conn->leftover_input);
+    conn->leftover_input = {};
+    feed_input(conn, early.data(), early.size());
+    if (conn->closing || conn->ws->peer_closed())
+        return;
+    bool paused = false;
+    {
+        std::lock_guard lock(conn->current_bridge->mutex);
+        paused = conn->current_bridge->read_paused;
+    }
+    if (!paused)
+        start_reading(conn);
+}
+
+void resume_ws_reads(const std::shared_ptr<void> &context, uint64_t) noexcept {
+    Connection *conn = live_connection(*static_cast<RequestBridge *>(context.get()));
+    if (!conn || !conn->ws || conn->ws->peer_closed())
+        return;
+    if (!conn->ws->close_sent) {
+        conn->ws->ping_sent = false;
+        arm_timer(conn, conn->ws->ping_interval_ms);
+    }
+    start_reading(conn);
+}
+
+/* Appends to an open WebSocket's output with `append` and has the I/O thread send it. Everything
+ * appended before it gets there goes out in one write. */
+template <typename Append>
+nk_result queue_ws_output(nk_http_server_request handle, bool closing, Append &&append) {
+    auto bridge = lookup_request(handle);
+    if (!bridge)
+        return fail(NK_ERROR_INVALID_HANDLE, "invalid HTTP server request handle");
+    bool post = false;
+    {
+        std::lock_guard lock(bridge->mutex);
+        if (bridge->connection_closed || bridge->ws_close_queued)
+            return fail(NK_HTTP_SERVER_ERROR_CLOSED, "WebSocket is closed or closing");
+        if (!bridge->ws_open)
+            return fail(NK_ERROR_INVALID_REQUEST, "request was not upgraded to a WebSocket");
+        // A Close is never held back: it is small, and the last.
+        if (!closing && bridge->pending_write_bytes >= bridge->high_water_bytes) {
+            bridge->write_drain_needed = true;
+            return NK_HTTP_ERROR_WOULD_BLOCK;
+        }
+        const size_t before = bridge->ws_out.size();
+        append(bridge->ws_out);
+        bridge->pending_write_bytes += bridge->ws_out.size() - before;
+        if (closing) {
+            bridge->ws_close_queued = true;
+            bridge->response_ended = true;
+        }
+        post = !bridge->ws_flush_posted;
+        bridge->ws_flush_posted = true;
+    }
+    if (post && nk::io::IoLoop::instance().post(send_ws_output, std::move(bridge)) != NK_OK)
+        return fail(NK_HTTP_SERVER_ERROR_CLOSED, "I/O loop is not running");
+    return NK_OK;
+}
+
 void abort_request(const std::shared_ptr<void> &context, uint64_t) noexcept {
     if (Connection *conn = live_connection(*static_cast<RequestBridge *>(context.get())))
         begin_close(conn, NK_HTTP_ERROR_CANCELED);
@@ -1834,8 +2544,16 @@ void destroy_server_state(const std::shared_ptr<ServerState> &server) noexcept {
         server->closing = true;
 
         std::vector<Connection *> live(server->connections.begin(), server->connections.end());
-        for (Connection *conn : live)
+        for (Connection *conn : live) {
+            if (conn->ws && !conn->ws->close_sent) {
+                // "Going away", for clients whose socket takes it at once.
+                std::vector<char> wire;
+                append_ws_close_frame(wire, 1001, {});
+                uv_buf_t buf = uv_buf_init(wire.data(), static_cast<unsigned int>(wire.size()));
+                (void)uv_try_write(reinterpret_cast<uv_stream_t *>(&conn->tcp), &buf, 1);
+            }
             begin_close(conn, NK_HTTP_ERROR_CANCELED);
+        }
 
         if (server->listener_initialized && !server->listener_closed &&
             !uv_is_closing(reinterpret_cast<uv_handle_t *>(&server->listener))) {
@@ -2616,6 +3334,194 @@ nk_result NK_CALL nk_http_server_request_abort(nk_http_server_request handle) {
         nk::core::handles().erase(handle, nk::core::ResourceType::http_server_request);
         (void)nk::io::IoLoop::instance().post(abort_request, std::move(bridge));
         return NK_OK;
+    });
+}
+
+nk_result NK_CALL nk_http_server_upgrade_websocket(nk_http_server_request handle,
+                                                   const nk_http_server_ws_options *options) {
+    return nk::core::result_boundary("nk_http_server", [&]() -> nk_result {
+        nk::core::clear_error();
+        if (!options || options->struct_size < sizeof(nk_http_server_ws_options))
+            return fail(NK_ERROR_INVALID_ARGUMENT,
+                        "nk_http_server_ws_options is missing or too small");
+        if (!valid_user_headers(options->headers, options->header_count))
+            return fail(NK_ERROR_INVALID_ARGUMENT, "WebSocket response headers are invalid");
+        auto bridge = lookup_request(handle);
+        if (!bridge)
+            return fail(NK_ERROR_INVALID_HANDLE, "invalid HTTP server request handle");
+        if (bridge->ws_key.empty())
+            return fail(NK_ERROR_INVALID_DATA,
+                        "request is not a valid WebSocket opening handshake");
+        const std::string_view protocol = options->protocol ? options->protocol : "";
+        if (!protocol.empty() &&
+            !any_list_element(bridge->ws_protocols,
+                              [&](std::string_view offered) { return offered == protocol; }))
+            return fail(NK_ERROR_NOT_FOUND, "the client did not offer the WebSocket subprotocol");
+        {
+            std::lock_guard lock(bridge->mutex);
+            if (bridge->connection_closed)
+                return fail(NK_HTTP_SERVER_ERROR_CLOSED, "HTTP client connection is closed");
+            if (bridge->response_started)
+                return fail(NK_ERROR_INVALID_REQUEST,
+                            "response was already started for this request");
+            bridge->response_started = true;
+            bridge->ws_open = true;
+            bridge->ws_max_message_bytes = options->max_message_bytes != 0
+                                               ? options->max_message_bytes
+                                               : k_default_ws_max_message_bytes;
+            bridge->ws_receive_limit = options->receive_high_water_bytes != 0
+                                           ? options->receive_high_water_bytes
+                                           : k_default_ws_receive_high_water_bytes;
+            bridge->ws_ping_interval_ms = options->ping_interval_ms;
+            if (options->write_high_water_bytes != 0)
+                bridge->high_water_bytes = options->write_high_water_bytes;
+            bridge->high_water_bytes = std::min(bridge->high_water_bytes, k_ws_max_write_bytes);
+
+            auto &wire = bridge->ws_out;
+            wire = std::move(bridge->wire);
+            wire.clear();
+            append_status_line(wire, 101);
+            append_header_line(wire, "Upgrade", "websocket");
+            append_header_line(wire, "Connection", "Upgrade");
+            append_header_line(wire, "Sec-WebSocket-Accept", websocket_accept(bridge->ws_key));
+            if (!protocol.empty())
+                append_header_line(wire, "Sec-WebSocket-Protocol", protocol);
+            for (uint32_t i = 0; i < options->header_count; ++i) {
+                const auto &h = options->headers[i];
+                const std::string_view name(h.name, h.name_size);
+                if (!is_handshake_header(name))
+                    append_header_line(wire, name, {h.value ? h.value : "", h.value_size});
+            }
+            append_str(wire, "\r\n");
+            bridge->pending_write_bytes += wire.size();
+            bridge->ws_flush_posted = true;
+        }
+        if (nk::io::IoLoop::instance().post(send_ws_output, std::move(bridge)) != NK_OK)
+            return fail(NK_HTTP_SERVER_ERROR_CLOSED, "I/O loop is not running");
+        return NK_OK;
+    });
+}
+
+nk_result NK_CALL nk_http_server_ws_event_message(const nk_event *event,
+                                                  nk_http_server_ws_message *out_message) {
+    return nk::core::result_boundary("nk_http_server", [&]() -> nk_result {
+        nk::core::clear_error();
+        if (!event || !out_message || out_message->struct_size < sizeof(nk_http_server_ws_message))
+            return fail(NK_ERROR_INVALID_ARGUMENT, "invalid WebSocket message event arguments");
+        if (event->kind != NK_EVENT_HTTP_SERVER_WS_MESSAGE)
+            return fail(NK_ERROR_INVALID_ARGUMENT, "event is not NK_EVENT_HTTP_SERVER_WS_MESSAGE");
+        WireWsMessage wire{};
+        if (!event->data || event->data_size < sizeof(wire))
+            return fail(NK_ERROR_INVALID_DATA, "WebSocket message event payload is truncated");
+        std::memcpy(&wire, event->data, sizeof(wire));
+        if (wire.magic != k_wire_magic || wire.version != k_wire_version)
+            return fail(NK_ERROR_INVALID_DATA, "WebSocket message event payload is invalid");
+
+        const uint32_t struct_size = out_message->struct_size;
+        *out_message = {};
+        out_message->struct_size = struct_size;
+        out_message->request = event->source;
+        out_message->opcode = wire.opcode;
+        out_message->data = static_cast<const char *>(event->data) + sizeof(wire);
+        out_message->data_size = event->data_size - sizeof(wire);
+
+        // Counted by position in the stream: decoding an event twice takes nothing twice.
+        auto bridge = lookup_request(event->source);
+        if (!bridge)
+            return NK_OK;
+        bool resume = false;
+        {
+            std::lock_guard lock(bridge->mutex);
+            bridge->ws_taken = std::max(bridge->ws_taken, wire.received);
+            if (bridge->read_paused &&
+                bridge->ws_received - bridge->ws_taken <= bridge->ws_receive_limit / 2) {
+                bridge->read_paused = false;
+                resume = true;
+            }
+        }
+        if (resume)
+            (void)nk::io::IoLoop::instance().post(resume_ws_reads, std::move(bridge));
+        return NK_OK;
+    });
+}
+
+nk_result NK_CALL nk_http_server_ws_event_close(const nk_event *event,
+                                                nk_http_server_ws_close_info *out_info) {
+    return nk::core::result_boundary("nk_http_server", [&]() -> nk_result {
+        nk::core::clear_error();
+        if (!event || !out_info || out_info->struct_size < sizeof(nk_http_server_ws_close_info))
+            return fail(NK_ERROR_INVALID_ARGUMENT, "invalid WebSocket close event arguments");
+        if (event->kind != NK_EVENT_HTTP_SERVER_REQUEST_CLOSED)
+            return fail(NK_ERROR_INVALID_ARGUMENT,
+                        "event is not NK_EVENT_HTTP_SERVER_REQUEST_CLOSED");
+        WireWsClose wire{};
+        if (!event->data || event->data_size < sizeof(wire))
+            return fail(NK_ERROR_INVALID_DATA, "the request was not upgraded to a WebSocket");
+        std::memcpy(&wire, event->data, sizeof(wire));
+        if (wire.magic != k_wire_magic || wire.version != k_wire_version ||
+            wire.reason_size > event->data_size - sizeof(wire))
+            return fail(NK_ERROR_INVALID_DATA, "WebSocket close event payload is invalid");
+
+        const uint32_t struct_size = out_info->struct_size;
+        *out_info = {};
+        out_info->struct_size = struct_size;
+        out_info->request = event->source;
+        out_info->status_code = wire.status_code;
+        out_info->reason = static_cast<const char *>(event->data) + sizeof(wire);
+        out_info->reason_size = wire.reason_size;
+        return NK_OK;
+    });
+}
+
+nk_result NK_CALL nk_http_server_ws_send(nk_http_server_request handle,
+                                         nk_http_server_ws_opcode opcode, const void *data,
+                                         uint64_t size) {
+    return nk::core::result_boundary("nk_http_server", [&]() -> nk_result {
+        nk::core::clear_error();
+        if (size > 0 && !data)
+            return fail(NK_ERROR_INVALID_ARGUMENT, "WebSocket data is null with non-zero size");
+        if (opcode != NK_HTTP_SERVER_WS_TEXT && opcode != NK_HTTP_SERVER_WS_BINARY)
+            return fail(NK_ERROR_INVALID_ARGUMENT, "WebSocket opcode must be text or binary");
+        if (size > k_ws_max_write_bytes)
+            return fail(NK_ERROR_PAYLOAD_TOO_LARGE, "WebSocket message is larger than 1 GiB");
+        const auto length = static_cast<size_t>(size);
+        if (opcode == NK_HTTP_SERVER_WS_TEXT && !valid_utf8(data, length))
+            return fail(NK_ERROR_INVALID_ARGUMENT, "WebSocket text is not valid UTF-8");
+        return queue_ws_output(handle, false, [&](std::vector<char> &out) {
+            append_ws_frame(out, static_cast<uint8_t>(opcode), data, length);
+        });
+    });
+}
+
+nk_result NK_CALL nk_http_server_ws_ping(nk_http_server_request handle, const void *data,
+                                         uint64_t size) {
+    return nk::core::result_boundary("nk_http_server", [&]() -> nk_result {
+        nk::core::clear_error();
+        if (size > k_ws_max_control_bytes || (size > 0 && !data))
+            return fail(NK_ERROR_INVALID_ARGUMENT, "a WebSocket Ping has up to 125 bytes");
+        return queue_ws_output(handle, false, [&](std::vector<char> &out) {
+            append_ws_frame(out, k_ws_ping, data, static_cast<size_t>(size));
+        });
+    });
+}
+
+nk_result NK_CALL nk_http_server_ws_close(nk_http_server_request handle, uint32_t status_code,
+                                          const void *reason, uint64_t reason_size) {
+    return nk::core::result_boundary("nk_http_server", [&]() -> nk_result {
+        nk::core::clear_error();
+        if (status_code != 0 && !valid_ws_close_status(status_code))
+            return fail(NK_ERROR_INVALID_ARGUMENT, "WebSocket close status may not be sent");
+        if (reason_size > k_ws_max_control_bytes - 2u || (reason_size > 0 && !reason) ||
+            (reason_size > 0 && status_code == 0))
+            return fail(NK_ERROR_INVALID_ARGUMENT,
+                        "a WebSocket close reason needs a status and has up to 123 bytes");
+        const std::string_view text(reason ? static_cast<const char *>(reason) : "",
+                                    static_cast<size_t>(reason_size));
+        if (!valid_utf8(text.data(), text.size()))
+            return fail(NK_ERROR_INVALID_ARGUMENT, "WebSocket close reason is not valid UTF-8");
+        return queue_ws_output(handle, true, [&](std::vector<char> &out) {
+            append_ws_close_frame(out, status_code, text);
+        });
     });
 }
 
