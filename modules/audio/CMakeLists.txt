@@ -29,12 +29,13 @@ target_compile_definitions(nativekit_miniaudio PRIVATE MA_NO_ENCODING)
 set_target_properties(nativekit_miniaudio PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     C_VISIBILITY_PRESET hidden)
+# Audio is mixed against a deadline, so the web build optimizes it for speed, not size.
+nk_web_options(nativekit_miniaudio NO_SIZE_OPTIMIZATION)
 if(EMSCRIPTEN)
     target_compile_definitions(nativekit_miniaudio PRIVATE
         MA_NO_RUNTIME_LINKING MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_WEBAUDIO)
     if(NK_AUDIO_WEB_WORKLETS)
         target_compile_definitions(nativekit_miniaudio PRIVATE MA_ENABLE_AUDIO_WORKLETS)
-        target_compile_options(nativekit_miniaudio PRIVATE -pthread)
     endif()
 endif()
 
@@ -87,41 +88,52 @@ target_include_directories(nativekit_daisysp SYSTEM PRIVATE
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     target_compile_options(nativekit_daisysp PRIVATE -Wno-enum-compare-conditional)
 endif()
-if(NK_AUDIO_WEB_WORKLETS)
-    target_compile_options(nativekit_daisysp PRIVATE -pthread)
-endif()
+nk_web_options(nativekit_daisysp NO_SIZE_OPTIMIZATION)
+
+# The effects and the Daisy sources stand apart from the rest of the module, and their tests link these same objects.
+function(nk_add_audio_objects target)
+    add_library(${target} OBJECT ${ARGN})
+    target_compile_features(${target} PRIVATE cxx_std_17)
+    target_compile_definitions(${target} PRIVATE NKAUDIO_BUILDING_LIBRARY DAISYSP_SCOPED_RANDOM)
+    target_include_directories(${target} PRIVATE
+        include src "${NK_SOURCE_DIR}/include" "${NK_SOURCE_DIR}/src" "${NK_AUDIO_VENDOR_DIR}/miniaudio")
+    target_include_directories(${target} SYSTEM PRIVATE
+        "${NK_AUDIO_VENDOR_DIR}/daisysp/Source"
+        "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Utility"
+        "${NK_AUDIO_VENDOR_DIR}/signalsmith-basics/include"
+        "${NK_AUDIO_VENDOR_DIR}/signalsmith-dsp/include")
+    if(NOT NK_LIBRARY_TYPE STREQUAL "SHARED")
+        target_compile_definitions(${target} PRIVATE NK_STATIC)
+    endif()
+    if(NK_LIBRARY_TYPE STREQUAL "SHARED")
+        set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+    nk_common_options(${target} RTTI NO_SIZE_OPTIMIZATION)
+endfunction()
+nk_add_audio_objects(nativekit_audio_effects src/audio_effect_processor.cpp src/audio_delay_processor.cpp)
+nk_add_audio_objects(nativekit_audio_daisy src/audio_dsp_backend.cpp src/audio_daisy_source.cpp)
 
 # Audio is its own library on top of the public NativeKit runtime, so the core
 # library is the same whether or not audio is built. It reaches NativeKit's
 # handles, events, errors and workers through the internal module bridge.
 add_library(nativekit_audio ${NK_LIBRARY_TYPE}
     src/audio.cpp
-    src/audio_effect_processor.cpp
-    src/audio_delay_processor.cpp
     src/audio_dsp.cpp
     src/audio_sample_source.cpp
     src/audio_soundfont.cpp
-    src/audio_dsp_backend.cpp
-    src/audio_daisy_source.cpp
+    $<TARGET_OBJECTS:nativekit_audio_effects>
+    $<TARGET_OBJECTS:nativekit_audio_daisy>
     $<TARGET_OBJECTS:nativekit_miniaudio>
     $<TARGET_OBJECTS:nativekit_daisysp>)
 add_library(NativeKit::audio ALIAS nativekit_audio)
 target_compile_features(nativekit_audio PRIVATE cxx_std_17)
 target_compile_definitions(nativekit_audio PRIVATE NKAUDIO_BUILDING_LIBRARY DAISYSP_SCOPED_RANDOM)
-if(NK_ENABLE_NO_EXCEPTIONS)
-    target_compile_definitions(nativekit_audio PRIVATE NK_ENABLE_NO_EXCEPTIONS=1)
-    if(MSVC)
-        target_compile_options(nativekit_audio PRIVATE /EHs-c-)
-    else()
-        target_compile_options(nativekit_audio PRIVATE -fno-exceptions)
-    endif()
-endif()
 target_include_directories(nativekit_audio
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
-        "${PROJECT_SOURCE_DIR}/src"
+        "${NK_SOURCE_DIR}/src"
         "${NK_AUDIO_VENDOR_DIR}/miniaudio")
 target_include_directories(nativekit_audio SYSTEM PRIVATE
     "${NK_AUDIO_VENDOR_DIR}/daisysp/Source"
@@ -130,15 +142,6 @@ target_include_directories(nativekit_audio SYSTEM PRIVATE
     "${NK_AUDIO_VENDOR_DIR}/signalsmith-dsp/include"
     "${NK_AUDIO_VENDOR_DIR}/tinysoundfont")
 target_link_libraries(nativekit_audio PUBLIC NativeKit::nativekit)
-if(MSVC)
-    target_compile_options(nativekit_audio PRIVATE /W4 /permissive-)
-else()
-    target_compile_options(nativekit_audio PRIVATE -Wall -Wextra -Wpedantic)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(nativekit_audio PRIVATE
-            -Wno-nullability-extension -Wno-nullability-completeness)
-    endif()
-endif()
 if(APPLE)
     target_link_libraries(nativekit_audio PRIVATE "-framework CoreAudio" "-framework AudioToolbox")
 elseif(UNIX AND NOT EMSCRIPTEN)
@@ -150,18 +153,7 @@ if(NK_AUDIO_WEB_WORKLETS)
     target_link_options(nativekit_audio INTERFACE
         -pthread -sAUDIO_WORKLET=1 -sWASM_WORKERS=1 -sASYNCIFY)
 endif()
-if(NK_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    target_compile_options(nativekit_audio PRIVATE
-        -fsanitize=address,undefined -fno-omit-frame-pointer)
-    target_link_options(nativekit_audio PRIVATE -fsanitize=address,undefined)
-endif()
-set_target_properties(nativekit_audio PROPERTIES
-    EXPORT_NAME audio
-    C_VISIBILITY_PRESET hidden
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN YES
-    VERSION ${PROJECT_VERSION}
-    SOVERSION 0)
+nk_configure_library(nativekit_audio EXPORT_NAME audio RTTI NO_SIZE_OPTIMIZATION)
 
 add_library(nativekit_audio_graph INTERFACE)
 add_library(NativeKit::audio_graph ALIAS nativekit_audio_graph)
@@ -216,12 +208,13 @@ if(NK_BUILD_TESTS)
     add_test(NAME audio COMMAND nativekit_audio_tests)
     set_tests_properties(audio PROPERTIES LABELS "audio" SKIP_RETURN_CODE 77)
 
-    add_executable(nativekit_audio_effects_tests tests/audio_effects.cpp src/audio_effect_processor.cpp src/audio_delay_processor.cpp)
+    add_executable(nativekit_audio_effects_tests tests/audio_effects.cpp)
     target_compile_features(nativekit_audio_effects_tests PRIVATE cxx_std_17)
     target_include_directories(nativekit_audio_effects_tests PRIVATE src "${NK_AUDIO_VENDOR_DIR}/miniaudio")
     target_include_directories(nativekit_audio_effects_tests SYSTEM PRIVATE
             "${NK_AUDIO_VENDOR_DIR}/signalsmith-basics/include" "${NK_AUDIO_VENDOR_DIR}/signalsmith-dsp/include")
-    target_sources(nativekit_audio_effects_tests PRIVATE $<TARGET_OBJECTS:nativekit_miniaudio>)
+    target_sources(nativekit_audio_effects_tests PRIVATE
+        $<TARGET_OBJECTS:nativekit_audio_effects> $<TARGET_OBJECTS:nativekit_miniaudio>)
     target_link_libraries(nativekit_audio_effects_tests PRIVATE NativeKit::audio_graph)
     if(UNIX AND NOT APPLE)
         target_link_libraries(nativekit_audio_effects_tests PRIVATE ${CMAKE_DL_LIBS} pthread m)
@@ -232,11 +225,11 @@ if(NK_BUILD_TESTS)
     set_tests_properties(audio_effects PROPERTIES LABELS "audio")
 
     add_executable(nativekit_audio_daisy_boundaries_tests
-        tests/audio_daisy_boundaries.cpp src/audio_dsp_backend.cpp src/audio_daisy_source.cpp
-        $<TARGET_OBJECTS:nativekit_daisysp>)
+        tests/audio_daisy_boundaries.cpp
+        $<TARGET_OBJECTS:nativekit_audio_daisy> $<TARGET_OBJECTS:nativekit_daisysp>)
     target_compile_definitions(nativekit_audio_daisy_boundaries_tests PRIVATE DAISYSP_SCOPED_RANDOM)
     target_compile_features(nativekit_audio_daisy_boundaries_tests PRIVATE cxx_std_17)
-    target_include_directories(nativekit_audio_daisy_boundaries_tests PRIVATE src include "${PROJECT_SOURCE_DIR}/include")
+    target_include_directories(nativekit_audio_daisy_boundaries_tests PRIVATE src include "${NK_SOURCE_DIR}/include")
     target_include_directories(nativekit_audio_daisy_boundaries_tests SYSTEM PRIVATE
         "${NK_AUDIO_VENDOR_DIR}/daisysp/Source" "${NK_AUDIO_VENDOR_DIR}/daisysp/Source/Utility")
     add_test(NAME audio_daisy_boundaries COMMAND nativekit_audio_daisy_boundaries_tests)
@@ -294,6 +287,8 @@ if(NK_BUILD_EXAMPLES)
     target_link_libraries(nativekit_audio_example PRIVATE NativeKit::audio_graph)
     set_target_properties(nativekit_audio_example PROPERTIES LINKER_LANGUAGE CXX)
 endif()
+
+nk_sanitize_programs()
 
 install(TARGETS nativekit_audio nativekit_audio_graph nativekit_audio_dsp
     EXPORT NativeKitAudioTargets

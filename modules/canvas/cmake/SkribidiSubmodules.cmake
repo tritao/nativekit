@@ -124,13 +124,15 @@ if((NK_LIBRARY_TYPE STREQUAL "SHARED" AND NOT EMSCRIPTEN) OR EMSCRIPTEN)
         endif()
     endif()
 endif()
-if(NKCANVAS_ENABLE_HARFBUZZ_SIZE_OPTIMIZATION AND
-   CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
-    if(EMSCRIPTEN)
-        target_compile_options(harfbuzz PRIVATE $<$<CONFIG:Release>:-Oz>)
-    else()
-        target_compile_options(harfbuzz PRIVATE $<$<CONFIG:Release>:-Os>)
+if(EMSCRIPTEN)
+    set(_nkcanvas_size "")
+    if(NOT NKCANVAS_ENABLE_HARFBUZZ_SIZE_OPTIMIZATION)
+        set(_nkcanvas_size NO_SIZE_OPTIMIZATION)
     endif()
+    nk_web_options(harfbuzz ${_nkcanvas_size})
+elseif(NKCANVAS_ENABLE_HARFBUZZ_SIZE_OPTIMIZATION AND
+       CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    target_compile_options(harfbuzz PRIVATE $<$<CONFIG:Release>:-Os>)
 endif()
 # The pinned CoreText backend uses an int format for unsigned diagnostic values;
 # keep this third-party warning out of AppleClang builds.
@@ -186,12 +188,12 @@ add_library(nkcanvas_skribidi STATIC
     "${NKCANVAS_SKRIBIDI_DIR}/src/skb_rich_text.c"
     "${NKCANVAS_SKRIBIDI_DIR}/src/skb_text.c")
 target_compile_features(nkcanvas_skribidi PUBLIC c_std_17)
-target_include_directories(nkcanvas_skribidi
+target_include_directories(nkcanvas_skribidi SYSTEM
     PUBLIC "$<BUILD_INTERFACE:${NKCANVAS_SKRIBIDI_DIR}/include>"
     PRIVATE "${NKCANVAS_SKRIBIDI_DIR}/src")
 target_link_libraries(nkcanvas_skribidi PRIVATE
     "$<BUILD_INTERFACE:harfbuzz>"
-    "$<INSTALL_INTERFACE:NativeKit::ui_harfbuzz>"
+    "$<INSTALL_INTERFACE:NativeKit::canvas_harfbuzz>"
     nkcanvas_sheenbidi nkcanvas_libunibreak)
 if(EMSCRIPTEN)
     # Skribidi's platform detector checks the lowercase emscripten macro,
@@ -215,7 +217,5 @@ foreach(target IN LISTS NKCANVAS_SKRIBIDI_TARGETS)
     set_target_properties(${target} PROPERTIES
         POSITION_INDEPENDENT_CODE YES
         C_VISIBILITY_PRESET hidden)
-    if(EMSCRIPTEN)
-        target_compile_options(${target} PRIVATE $<$<CONFIG:Release>:-Oz>)
-    endif()
+    nk_web_options(${target})
 endforeach()

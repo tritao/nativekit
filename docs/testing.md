@@ -53,8 +53,9 @@ The Haxeon package CI owns binding audits and managed runtime smoke tests. UIKit
 and profiling tests run in the sibling `uikit` project.
 
 `NK_ENABLE_SANITIZERS=ON` enables AddressSanitizer and UndefinedBehaviorSanitizer.
-Leak detection remains enabled for the core tests. It is disabled only for the
-GTK integration process because GTK, Pango, and Fontconfig retain
+Every library and test program of the build is instrumented. Leak detection
+remains enabled except for the GTK integration tests (`gtk_*` and
+`capability_conformance`), because GTK, Pango, and Fontconfig retain
 process-lifetime caches outside NativeKit's ownership.
 
 ## Web task test

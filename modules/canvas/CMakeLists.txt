@@ -2,7 +2,6 @@ if(NOT TARGET NativeKit::nativekit OR NOT TARGET NativeKit::gpu)
     message(FATAL_ERROR "NativeKit::canvas requires NativeKit::nativekit and NativeKit::gpu")
 endif()
 
-set(NKCANVAS_NATIVEKIT_DIR "${PROJECT_SOURCE_DIR}")
 if(NOT DEFINED NKCANVAS_VENDOR_DIR)
     set(NKCANVAS_VENDOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor")
 endif()
@@ -22,6 +21,10 @@ option(NKCANVAS_ENABLE_BUDOUX
 option(NKCANVAS_WEB_CANVAS_TEXT
     "Use the browser Canvas 2D text backend instead of Skribidi/HarfBuzz on Emscripten"
     ON)
+set(NKCANVAS_SIZE_OPTIMIZATION "")
+if(NOT NKCANVAS_ENABLE_WEB_SIZE_OPTIMIZATION)
+    set(NKCANVAS_SIZE_OPTIMIZATION NO_SIZE_OPTIMIZATION)
+endif()
 option(NKCANVAS_EXPORT_INTERNALS
     "Export internal C++ symbols from nativekit_canvas for downstream modules"
     OFF)
@@ -41,11 +44,9 @@ include(cmake/NanoVGSubmodules.cmake)
 # The text engine decodes bitmap color glyphs with it, so its own test programs link it too.
 add_library(nkcanvas_image_decode STATIC src/image_decode.cpp)
 target_compile_features(nkcanvas_image_decode PRIVATE cxx_std_20)
-target_include_directories(nkcanvas_image_decode PRIVATE "${NKCANVAS_VENDOR_DIR}/nanovg/src")
-set_target_properties(nkcanvas_image_decode PROPERTIES
-    POSITION_INDEPENDENT_CODE ON
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN YES)
+target_include_directories(nkcanvas_image_decode SYSTEM PRIVATE "${NKCANVAS_VENDOR_DIR}/nanovg/src")
+set_target_properties(nkcanvas_image_decode PROPERTIES POSITION_INDEPENDENT_CODE ON)
+nk_common_options(nkcanvas_image_decode ${NKCANVAS_SIZE_OPTIMIZATION})
 
 if(NKCANVAS_USE_WEB_CANVAS_TEXT)
     set(NKCANVAS_TEXT_ENGINE_SOURCES
@@ -101,43 +102,23 @@ add_library(nativekit_canvas ${NK_LIBRARY_TYPE}
     ${NKCANVAS_RENDERER_SOURCES})
 add_library(NativeKit::canvas ALIAS nativekit_canvas)
 target_compile_features(nativekit_canvas PRIVATE cxx_std_20)
-set_target_properties(nativekit_canvas PROPERTIES
-    EXPORT_NAME canvas
-    POSITION_INDEPENDENT_CODE ON
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN YES
-    VERSION ${PROJECT_VERSION}
-    SOVERSION 0)
+set_target_properties(nativekit_canvas PROPERTIES POSITION_INDEPENDENT_CODE ON)
+nk_configure_library(nativekit_canvas EXPORT_NAME canvas ${NKCANVAS_SIZE_OPTIMIZATION})
 if(NKCANVAS_EXPORT_INTERNALS)
     target_compile_definitions(nativekit_canvas PUBLIC NKCANVAS_EXPORT_INTERNALS=1)
-endif()
-if(EMSCRIPTEN AND NKCANVAS_ENABLE_WEB_SIZE_OPTIMIZATION)
-    target_compile_options(nativekit_canvas PRIVATE $<$<CONFIG:Release>:-Oz>)
-endif()
-if(EMSCRIPTEN)
-    target_compile_options(nativekit_canvas PRIVATE -fno-rtti)
 endif()
 if(NOT NK_BUILD_TESTS AND NOT NKCANVAS_ENABLE_RELEASE_RENDER_VERIFICATION)
     target_compile_definitions(nativekit_canvas PRIVATE $<$<CONFIG:Release>:NKCANVAS_DISABLE_RENDER_VERIFICATION=1>)
 endif()
-if(NK_ENABLE_NO_EXCEPTIONS)
-    target_compile_definitions(nativekit_canvas PRIVATE NK_ENABLE_NO_EXCEPTIONS=1)
-    if(MSVC)
-        target_compile_options(nativekit_canvas PRIVATE /EHs-c-)
-    else()
-        target_compile_options(nativekit_canvas PRIVATE -fno-exceptions)
-    endif()
-endif()
 target_include_directories(nativekit_canvas
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<BUILD_INTERFACE:${NKCANVAS_NATIVEKIT_DIR}/include>
+        $<BUILD_INTERFACE:${NK_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${NKCANVAS_VENDOR_DIR}/nanovg/src"
-        "${NKCANVAS_NATIVEKIT_DIR}/src"
-        "${NKCANVAS_NATIVEKIT_DIR}/modules/gpu/src")
+        "${NK_SOURCE_DIR}/src"
+        "${NK_SOURCE_DIR}/modules/gpu/src")
 target_link_libraries(nativekit_canvas
     PUBLIC NativeKit::gpu
     PRIVATE nkcanvas_nanovg_core nkcanvas_image_decode nkcanvas_sheenbidi)
@@ -148,12 +129,6 @@ else()
 endif()
 nkcanvas_use_system_fonts(nativekit_canvas)
 target_compile_definitions(nativekit_canvas PRIVATE NKCANVAS_BUILDING_LIBRARY)
-if(NK_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    target_compile_options(nativekit_canvas PRIVATE
-        -fsanitize=address,undefined -fno-omit-frame-pointer)
-    target_link_options(nativekit_canvas PRIVATE -fsanitize=address,undefined)
-endif()
-
 if(NKCANVAS_ENABLE_SECTION_GC AND
    CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang" AND
    CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
@@ -166,8 +141,7 @@ if(NKCANVAS_ENABLE_SECTION_GC AND
         list(APPEND NKCANVAS_SIZE_TARGETS nkcanvas_budouxc)
     endif()
     foreach(NKCANVAS_SIZE_TARGET IN LISTS NKCANVAS_SIZE_TARGETS)
-        target_compile_options(${NKCANVAS_SIZE_TARGET} PRIVATE
-            -ffunction-sections -fdata-sections)
+        nk_section_options(${NKCANVAS_SIZE_TARGET})
     endforeach()
     if(NK_LIBRARY_TYPE STREQUAL "SHARED" AND NOT APPLE)
         target_link_options(nativekit_canvas PRIVATE -Wl,--gc-sections)
@@ -178,12 +152,6 @@ if(EMSCRIPTEN)
     option(NKCANVAS_EMBED_DEFAULT_FONT
         "Embed IBMPlexSans-Regular.ttf into the Emscripten web host"
         ON)
-    target_compile_options(nativekit_canvas PRIVATE
-        $<$<CONFIG:Release>:-Oz>
-        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
-    target_compile_options(nkcanvas_image_decode PRIVATE
-        $<$<CONFIG:Release>:-Oz>
-        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
     if(NKCANVAS_EMBED_DEFAULT_FONT)
         if(NOT DEFINED NKCANVAS_DEFAULT_FONT)
             set(NKCANVAS_DEFAULT_FONT "${NKCANVAS_VENDOR_DIR}/skribidi/example/data/IBMPlexSans-Regular.ttf")
@@ -296,7 +264,7 @@ if(NK_BUILD_TESTS)
         tests/frame_resources.cpp src/display_list/display_list.cpp
         tests/nanovg_recorder_fixture.cpp src/prepare/nanovg_path.cpp src/render/frame_resources.cpp)
     target_include_directories(nativekit_canvas_frame_resources_test PRIVATE
-        src "${NKCANVAS_NATIVEKIT_DIR}/include")
+        src "${NK_SOURCE_DIR}/include")
     target_link_libraries(nativekit_canvas_frame_resources_test PRIVATE
         nkcanvas_nanovg_core NativeKit::nativekit)
     add_test(NAME nativekit_canvas_frame_resources COMMAND nativekit_canvas_frame_resources_test)
@@ -308,7 +276,7 @@ if(NK_BUILD_TESTS)
         NKGPU_TESTING=1
         NKCANVAS_TEST_FONT_PATH="${NKCANVAS_VENDOR_DIR}/skribidi/example/data/IBMPlexSans-Regular.ttf")
     target_include_directories(nativekit_canvas_public_renderer_smoke_test PRIVATE
-        "${NKCANVAS_NATIVEKIT_DIR}/modules/gpu/src")
+        "${NK_SOURCE_DIR}/modules/gpu/src")
     target_link_libraries(nativekit_canvas_public_renderer_smoke_test PRIVATE NativeKit::canvas)
     if(NOT EMSCRIPTEN AND NOT ANDROID)
         find_package(OpenGL QUIET)
@@ -362,6 +330,8 @@ if(NK_BUILD_EXAMPLES)
             LABELS "graphics;canvas;abi" TIMEOUT 60 ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1")
     endif()
 endif()
+
+nk_sanitize_programs()
 
 if(NOT EMSCRIPTEN)
     install(TARGETS nativekit_canvas EXPORT NativeKitCanvasTargets

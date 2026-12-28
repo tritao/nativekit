@@ -9,7 +9,7 @@ endforeach()
 
 add_library(nkcanvas_nanovg_core STATIC
     "${NKCANVAS_VENDOR_DIR}/nanovg/src/nanovg.c")
-target_include_directories(nkcanvas_nanovg_core
+target_include_directories(nkcanvas_nanovg_core SYSTEM
     PUBLIC "$<BUILD_INTERFACE:${NKCANVAS_VENDOR_DIR}/nanovg/src>"
 )
 target_compile_definitions(nkcanvas_nanovg_core
@@ -18,6 +18,4 @@ target_compile_definitions(nkcanvas_nanovg_core
 set_target_properties(nkcanvas_nanovg_core PROPERTIES
     POSITION_INDEPENDENT_CODE YES
     C_VISIBILITY_PRESET hidden)
-if(EMSCRIPTEN)
-    target_compile_options(nkcanvas_nanovg_core PRIVATE $<$<CONFIG:Release>:-Oz>)
-endif()
+nk_web_options(nkcanvas_nanovg_core)

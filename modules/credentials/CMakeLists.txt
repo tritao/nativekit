@@ -3,18 +3,10 @@ add_library(nativekit_credentials ${NK_LIBRARY_TYPE}
 add_library(NativeKit::credentials ALIAS nativekit_credentials)
 target_compile_features(nativekit_credentials PRIVATE cxx_std_17)
 target_compile_definitions(nativekit_credentials PRIVATE NKC_BUILDING_LIBRARY)
-if(NK_ENABLE_NO_EXCEPTIONS)
-    target_compile_definitions(nativekit_credentials PRIVATE NK_ENABLE_NO_EXCEPTIONS=1)
-    if(MSVC)
-        target_compile_options(nativekit_credentials PRIVATE /EHs-c-)
-    else()
-        target_compile_options(nativekit_credentials PRIVATE -fno-exceptions)
-    endif()
-endif()
 target_include_directories(nativekit_credentials
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${NK_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -42,12 +34,7 @@ else()
     target_sources(nativekit_credentials PRIVATE src/unsupported.cpp)
 endif()
 
-set_target_properties(nativekit_credentials PROPERTIES
-    EXPORT_NAME credentials
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN YES
-    VERSION ${PROJECT_VERSION}
-    SOVERSION 0)
+nk_configure_library(nativekit_credentials EXPORT_NAME credentials)
 
 install(TARGETS nativekit_credentials EXPORT NativeKitCredentialsTargets
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
@@ -66,7 +53,7 @@ if(NK_BUILD_TESTS)
         # A libsecret-1.so.0 without libsecret's symbols first on the library path stands in
         # for a system without libsecret.
         add_library(nativekit_unusable_libsecret SHARED
-            "${PROJECT_SOURCE_DIR}/tests/unit/unusable_library.c")
+            "${NK_SOURCE_DIR}/tests/unit/unusable_library.c")
         set_target_properties(nativekit_unusable_libsecret PROPERTIES
             OUTPUT_NAME secret-1
             SOVERSION 0
@@ -94,3 +81,4 @@ if(NK_BUILD_TESTS)
         endif()
     endif()
 endif()
+nk_sanitize_programs()

@@ -5,6 +5,40 @@ else()
     add_compile_options(-UNDEBUG)
 endif()
 
+add_executable(nativekit_wasm_host_allocator_test
+    unit/wasm_host_allocator.cpp
+    ${PROJECT_SOURCE_DIR}/src/wasm/host_allocator.cpp
+    ${PROJECT_SOURCE_DIR}/src/wasm/host_mspace.c)
+target_compile_features(nativekit_wasm_host_allocator_test PRIVATE cxx_std_17)
+target_include_directories(nativekit_wasm_host_allocator_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME wasm_host_allocator COMMAND nativekit_wasm_host_allocator_test)
+
+if(TARGET nativekit_io AND UNIX)
+    # The same contracts with the library for programs without windows.
+    foreach(contract http_server io_net)
+        add_executable(nativekit_io_${contract}_headless_test unit/${contract}_contract.cpp)
+        target_compile_features(nativekit_io_${contract}_headless_test PRIVATE cxx_std_17)
+        target_link_libraries(nativekit_io_${contract}_headless_test PRIVATE NativeKit::nativekit_io)
+        add_test(NAME ${contract}_contract_headless COMMAND nativekit_io_${contract}_headless_test)
+        set_tests_properties(${contract}_contract_headless PROPERTIES
+            LABELS "network;headless" TIMEOUT 120)
+    endforeach()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NK_BUILD_SHARED AND NOT NK_ENABLE_SANITIZERS)
+        add_test(NAME headless_link COMMAND ${CMAKE_COMMAND}
+            -DPROGRAM=$<TARGET_FILE:nativekit_io_io_net_headless_test>
+            -DLIBRARY=$<TARGET_FILE:nativekit_io>
+            -DNM=${CMAKE_NM}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/headless_link.cmake)
+        set_tests_properties(headless_link PROPERTIES LABELS "headless;linux" TIMEOUT 30)
+    endif()
+endif()
+
+if(NOT NK_BUILD_CORE)
+    # The rest tests nativekit.
+    nk_sanitize_programs()
+    return()
+endif()
+
 add_executable(nativekit_c_abi abi/c_api.c)
 target_compile_features(nativekit_c_abi PRIVATE c_std_11)
 target_link_libraries(nativekit_c_abi PRIVATE NativeKit::nativekit)
@@ -157,26 +191,6 @@ if(UNIX AND NOT ANDROID AND NOT EMSCRIPTEN)
     set_tests_properties(io_net_contract PROPERTIES LABELS "network" TIMEOUT 120)
 endif()
 
-if(TARGET nativekit_io AND UNIX)
-    # The same contracts with the library for programs without windows.
-    foreach(contract http_server io_net)
-        add_executable(nativekit_io_${contract}_headless_test unit/${contract}_contract.cpp)
-        target_compile_features(nativekit_io_${contract}_headless_test PRIVATE cxx_std_17)
-        target_link_libraries(nativekit_io_${contract}_headless_test PRIVATE NativeKit::nativekit_io)
-        add_test(NAME ${contract}_contract_headless COMMAND nativekit_io_${contract}_headless_test)
-        set_tests_properties(${contract}_contract_headless PROPERTIES
-            LABELS "network;headless" TIMEOUT 120)
-    endforeach()
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NK_BUILD_SHARED AND NOT NK_ENABLE_SANITIZERS)
-        add_test(NAME headless_link COMMAND ${CMAKE_COMMAND}
-            -DPROGRAM=$<TARGET_FILE:nativekit_io_io_net_headless_test>
-            -DLIBRARY=$<TARGET_FILE:nativekit_io>
-            -DNM=${CMAKE_NM}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/headless_link.cmake)
-        set_tests_properties(headless_link PROPERTIES LABELS "headless;linux" TIMEOUT 30)
-    endif()
-endif()
-
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
     add_executable(nativekit_http_server_spike_bench unit/http_server_spike_bench.cpp)
     target_compile_features(nativekit_http_server_spike_bench PRIVATE cxx_std_17)
@@ -205,11 +219,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID AND NK_TEST_SYSTEM_CURL)
     target_link_libraries(nativekit_net_contract_test PRIVATE NativeKit::nativekit)
     add_test(NAME net_contract COMMAND nativekit_net_contract_test)
     set_tests_properties(net_contract PROPERTIES LABELS "network;linux" TIMEOUT 30)
-    if(NK_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-        target_compile_options(nativekit_net_contract_test PRIVATE
-            -fsanitize=address,undefined -fno-omit-frame-pointer)
-        target_link_options(nativekit_net_contract_test PRIVATE -fsanitize=address,undefined)
-    endif()
     find_package(Python3 COMPONENTS Interpreter QUIET)
     find_program(NK_TEST_OPENSSL openssl)
     if(Python3_Interpreter_FOUND AND NK_TEST_OPENSSL)
@@ -274,14 +283,6 @@ if(WIN32 OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS") OR NK_BACKEND_GTK_A
     target_link_libraries(nativekit_capability_conformance PRIVATE NativeKit::nativekit)
     set_target_properties(nativekit_capability_conformance PROPERTIES LINKER_LANGUAGE CXX)
 endif()
-
-add_executable(nativekit_wasm_host_allocator_test
-    unit/wasm_host_allocator.cpp
-    ${PROJECT_SOURCE_DIR}/src/wasm/host_allocator.cpp
-    ${PROJECT_SOURCE_DIR}/src/wasm/host_mspace.c)
-target_compile_features(nativekit_wasm_host_allocator_test PRIVATE cxx_std_17)
-target_include_directories(nativekit_wasm_host_allocator_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
-add_test(NAME wasm_host_allocator COMMAND nativekit_wasm_host_allocator_test)
 
 if(EMSCRIPTEN)
     add_executable(nativekit_web_transport_messages integration/web_transport_messages.c)
@@ -669,66 +670,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set_tests_properties(c_abi core time trace platform_parity wasm_host_allocator PROPERTIES DISABLED TRUE)
 endif()
 
-if(NK_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    set(sanitized_test_targets nativekit_c_abi nativekit_core_tests nativekit_time_tests
-        nativekit_platform_parity)
-    if(TARGET nativekit_capability_conformance)
-        list(APPEND sanitized_test_targets nativekit_capability_conformance)
-    endif()
-    if(TARGET nativekit_gtk_integration)
-        list(APPEND sanitized_test_targets nativekit_gtk_integration)
-    endif()
-    if(TARGET nativekit_gtk_webview_resize)
-        list(APPEND sanitized_test_targets nativekit_gtk_webview_resize)
-    endif()
-    if(TARGET nativekit_gtk_resource_workflow)
-        list(APPEND sanitized_test_targets nativekit_gtk_resource_workflow)
-    endif()
-    if(TARGET nativekit_gtk_event_wait)
-        list(APPEND sanitized_test_targets nativekit_gtk_event_wait)
-        set_tests_properties(gtk_event_wait PROPERTIES
-            ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;ASAN_OPTIONS=detect_leaks=0")
-    endif()
-    if(TARGET nativekit_linux_notification_failure)
-        list(APPEND sanitized_test_targets nativekit_linux_notification_failure)
-    endif()
-    if(TARGET nativekit_linux_joystick_uinput)
-        list(APPEND sanitized_test_targets nativekit_linux_joystick_uinput)
-    endif()
-    if(TARGET nativekit_file_watch)
-        list(APPEND sanitized_test_targets nativekit_file_watch)
-    endif()
-    if(TARGET nativekit_clipboard_watch)
-        list(APPEND sanitized_test_targets nativekit_clipboard_watch)
-    endif()
-    if(TARGET nativekit_http_server_contract_test)
-        list(APPEND sanitized_test_targets nativekit_http_server_contract_test)
-    endif()
-    foreach(target nativekit_io_net_contract_test nativekit_io_io_net_headless_test
-            nativekit_io_http_server_headless_test)
-        if(TARGET ${target})
-            list(APPEND sanitized_test_targets ${target})
-        endif()
+nk_sanitize_programs()
+if(NK_ENABLE_SANITIZERS AND NK_BACKEND_GTK_AVAILABLE)
+    # GTK/Pango/Fontconfig retain process-lifetime caches that LSan reports; keep address/undefined
+    # checks in the tests that open windows, and leak checks in the others.
+    get_property(_nk_tests DIRECTORY PROPERTY TESTS)
+    list(FILTER _nk_tests INCLUDE REGEX "^(gtk_.*|capability_conformance)$")
+    foreach(_nk_test IN LISTS _nk_tests)
+        set_property(TEST ${_nk_test} APPEND PROPERTY ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
     endforeach()
-    if(TARGET nativekit_http_server_spike_bench)
-        list(APPEND sanitized_test_targets nativekit_http_server_spike_bench)
-    endif()
-    foreach(target ${sanitized_test_targets})
-        target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-        target_link_options(${target} PRIVATE -fsanitize=address,undefined)
-    endforeach()
-    if(TARGET nativekit_gtk_integration)
-        # GTK/Pango/Fontconfig retain process-lifetime caches that LSan reports;
-        # keep address/undefined checks here and leak checks in the core tests.
-        set_tests_properties(gtk_create_destroy PROPERTIES
-            ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
-        if(TEST capability_conformance)
-            set_tests_properties(capability_conformance PROPERTIES
-                ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
-        endif()
-    endif()
-    if(TARGET nativekit_gtk_webview_resize)
-        set_tests_properties(gtk_webview_resize PROPERTIES
-            ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
-    endif()
 endif()

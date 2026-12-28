@@ -40,7 +40,9 @@ they ask of a platform is in `nk::backend` and `nk::core` hooks, which
   events arrive in the `nk_wait_events()` that also delivers its input.
 - `nativekit_io` (`NativeKit::nativekit_io`) has core and I/O, under the same
   names and with the same ABI. It links no GTK, GDK, GLib, X11, Wayland, Cocoa
-  or WebKit. It is built by default on desktop systems (`NK_BUILD_HEADLESS`).
+  or WebKit. It is built by default on desktop systems when NativeKit is the
+  top-level project (`NK_BUILD_HEADLESS`). `NK_BUILD_CORE=OFF` builds it alone,
+  without looking for the desktop's libraries.
 
 They are alternatives built from the same sources, **not** a library and its
 base. Loading both gives a process two event queues and two loops that know
@@ -111,7 +113,8 @@ Until then `nativekit_io` lacks `nk_transport`, `nk_pty` and `nk_file_watch`.
   But the shell uses internal C++ interfaces of core throughout; they would
   have to be exported between libraries on five platforms, and every existing
   package of `libnativekit` would gain a second file. The cost today is that
-  core and I/O are compiled twice.
+  each library contains core and I/O; a build of both compiles most of those
+  sources once (`cmake/NativeKitIoObjects.cmake`).
 - **Loading GTK at run time.** It hides the dependency from `ldd` but keeps
   the desktop code in every server.
 - **A separate project for I/O.** Two event queues are what this avoids.

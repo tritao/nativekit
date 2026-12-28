@@ -18,8 +18,14 @@ set(_nk_llhttp_sources
     "${NK_LLHTTP_DIR}/src/api.c"
 )
 
+# An Apple build is for CMAKE_OSX_ARCHITECTURES when that is set, whatever the machine is: its flags go to
+# every architecture in it, and only x86_64 has SSE4.2.
+set(_nk_llhttp_architectures "${CMAKE_SYSTEM_PROCESSOR}")
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    set(_nk_llhttp_architectures "${CMAKE_OSX_ARCHITECTURES}")
+endif()
 set(_nk_llhttp_sse42 OFF)
-if(NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+if(NOT MSVC AND "${_nk_llhttp_architectures}" MATCHES "^(x86_64|amd64|AMD64)$")
     set(_nk_llhttp_sse42 ON)
     list(APPEND _nk_llhttp_sources "${NK_LLHTTP_DIR}/src/llhttp_sse42.c")
     set_source_files_properties(
@@ -46,6 +52,4 @@ else()
     target_compile_options(nk_llhttp PRIVATE -w)
 endif()
 
-if(NK_ENABLE_SANITIZERS AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-    target_compile_options(nk_llhttp PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-endif()
+nk_enable_sanitizers(nk_llhttp)

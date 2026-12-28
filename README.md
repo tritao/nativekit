@@ -139,6 +139,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+For `nativekit_io` alone, the library for programs without windows, add
+`-DNK_BUILD_CORE=OFF -DNK_BUILD_HEADLESS=ON`; that build needs no GTK.
+
 For a Linux Release package with stripped shared libraries and separate debug
 symbols, configure and build NativeKit, then run:
 

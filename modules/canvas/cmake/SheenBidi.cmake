@@ -8,12 +8,10 @@ endif()
 add_library(nkcanvas_sheenbidi STATIC
     "${NKCANVAS_VENDOR_DIR}/sheenbidi/Source/SheenBidi.c")
 target_compile_definitions(nkcanvas_sheenbidi PRIVATE SB_CONFIG_UNITY)
-target_include_directories(nkcanvas_sheenbidi
+target_include_directories(nkcanvas_sheenbidi SYSTEM
     PUBLIC "$<BUILD_INTERFACE:${NKCANVAS_VENDOR_DIR}/sheenbidi/Headers>"
     PRIVATE "${NKCANVAS_VENDOR_DIR}/sheenbidi/Source")
 set_target_properties(nkcanvas_sheenbidi PROPERTIES
     POSITION_INDEPENDENT_CODE YES
     C_VISIBILITY_PRESET hidden)
-if(EMSCRIPTEN)
-    target_compile_options(nkcanvas_sheenbidi PRIVATE $<$<CONFIG:Release>:-Oz>)
-endif()
+nk_web_options(nkcanvas_sheenbidi)
