@@ -144,6 +144,12 @@ target_include_directories(nk_libuv
 )
 target_compile_definitions(nk_libuv PRIVATE ${_nk_uv_defines})
 
+if(ANDROID)
+    # Stands in for what Bionic lacks below API 24.
+    target_compile_options(nk_libuv PRIVATE
+        "SHELL:-include \"${PROJECT_SOURCE_DIR}/src/io/libuv_android_compat.h\"")
+endif()
+
 # Override UV_EXTERN so static libuv objects never emit default-visibility symbols.
 if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     target_compile_definitions(nk_libuv PRIVATE "UV_EXTERN=__attribute__((visibility(\"hidden\")))")
