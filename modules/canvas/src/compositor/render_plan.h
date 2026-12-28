@@ -137,8 +137,8 @@ struct RenderPass {
     bool load_existing = false;
     /** Its commands, or, for a pass of runs, empty with `items` in their place. */
     std::vector<RenderCommand> commands;
-    std::vector<RenderPassItem> items;
-    std::vector<RenderAnchor> anchors;
+    std::vector<RenderPassItem> items{};
+    std::vector<RenderAnchor> anchors{};
     /**
      * Which items these are (ADR 0010, section 7): `revision` names them, and when `continues`
      * names the items of a pass before, they are those with `edits` applied in order, so a consumer
@@ -147,7 +147,7 @@ struct RenderPass {
      */
     uint64_t revision = 0;
     uint64_t continues = 0;
-    std::vector<RenderItemEdit> edits;
+    std::vector<RenderItemEdit> edits{};
     RenderPassKind kind = RenderPassKind::Draw;
     ResourceId input_target{};
     EffectDescriptor effect{};

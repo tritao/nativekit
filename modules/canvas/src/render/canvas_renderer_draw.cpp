@@ -536,14 +536,15 @@ bool CanvasRendererImpl::drawPath(const PreparedPathData &path, uint32_t operati
             const auto &range = path.paths()[operation.path_offset + index];
             if (range.fill_count < 3)
                 continue;
+            const auto fill_count = static_cast<uint32_t>(range.fill_count);
             SolidMesh fan;
-            for (uint32_t vertex = 0; vertex < range.fill_count; ++vertex) {
+            for (uint32_t vertex = 0; vertex < fill_count; ++vertex) {
                 const auto &source = path.vertices()[range.fill_offset + vertex];
                 fan.vertices.push_back(
                     {source.x * transform[0] + source.y * transform[2] + transform[4],
                      source.x * transform[1] + source.y * transform[3] + transform[5]});
             }
-            for (uint32_t vertex = 1; vertex + 1 < range.fill_count; ++vertex)
+            for (uint32_t vertex = 1; vertex + 1 < fill_count; ++vertex)
                 fan.indices.insert(fan.indices.end(), {0, vertex, vertex + 1});
             const bool even_odd = operation.fill_rule == PathFillRule::EvenOdd;
             if (!ensure_fill_stencil_pipeline(*state_, even_odd))

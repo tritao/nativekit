@@ -20,8 +20,8 @@ typedef struct nk_sokol_external_image_slot {
 } nk_sokol_external_image_slot;
 
 static uint32_t runtime_references;
-static int runtime_color_format;
-static int runtime_depth_format;
+static sg_pixel_format runtime_color_format;
+static sg_pixel_format runtime_depth_format;
 static int runtime_sample_count;
 static uint64_t runtime_device;
 static nk_sokol_external_image_slot external_images[NK_SOKOL_EXTERNAL_IMAGE_CAPACITY];
@@ -662,30 +662,6 @@ int nk_sokol_draw_indexed_indirect(sg_buffer commands, uint32_t offset, bool bar
     return nk_sokol_multi_draw_indexed_indirect(commands, offset, 1, 20, barrier);
 }
 #endif
-
-static int image_region_valid(sg_image image, uint32_t mip_level, uint32_t layer, uint32_t x,
-                              uint32_t y, uint32_t width, uint32_t height, uint32_t *out_bytes,
-                              uint32_t *out_mip_width, uint32_t *out_mip_height) {
-    uint32_t texture = 0;
-    GLenum target = 0;
-    GLenum format = 0;
-    GLenum type = 0;
-    uint32_t mip_width = 0;
-    uint32_t mip_height = 0;
-    uint32_t bytes = 0;
-    if (!width || !height ||
-        !image_transfer_info(image, mip_level, layer, &texture, &target, &mip_width, &mip_height,
-                             &format, &type, &bytes) ||
-        x > mip_width || y > mip_height || width > mip_width - x || height > mip_height - y)
-        return 0;
-    if (out_bytes)
-        *out_bytes = bytes;
-    if (out_mip_width)
-        *out_mip_width = mip_width;
-    if (out_mip_height)
-        *out_mip_height = mip_height;
-    return 1;
-}
 
 static uint32_t nk_sokol_buffer_copy(sg_buffer source, uint32_t source_offset,
                                      sg_buffer destination, uint32_t destination_offset,
@@ -1500,8 +1476,8 @@ int nk_sokol_runtime_acquire(const sg_desc *desc, nk_graphics_device device,
         runtime_desc.logger.func = nk_sokol_capture_log;
         sg_setup(&runtime_desc);
         if (!sg_isvalid()) {
-            runtime_color_format = 0;
-            runtime_depth_format = 0;
+            runtime_color_format = _SG_PIXELFORMAT_DEFAULT;
+            runtime_depth_format = _SG_PIXELFORMAT_DEFAULT;
             runtime_sample_count = 0;
             runtime_device = 0;
             return 0;
@@ -1542,8 +1518,8 @@ void nk_sokol_runtime_release(void) {
         nk_sokol_metal_transfer_shutdown();
 #endif
         sg_shutdown();
-        runtime_color_format = 0;
-        runtime_depth_format = 0;
+        runtime_color_format = _SG_PIXELFORMAT_DEFAULT;
+        runtime_depth_format = _SG_PIXELFORMAT_DEFAULT;
         runtime_sample_count = 0;
         runtime_device = 0;
     }

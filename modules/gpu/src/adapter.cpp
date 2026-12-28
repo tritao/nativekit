@@ -460,8 +460,10 @@ extern "C" void objc_autoreleasePoolPop(void *pool);
  * and end inside that one callback: a frame that began inside that scope and
  * ended after it drained would pop a stale pool.
  */
+#if defined(__APPLE__)
 static void *frame_autorelease_pool = nullptr;
 static std::thread::id frame_autorelease_thread;
+#endif
 
 static void open_frame_autorelease_pool() {
 #if defined(__APPLE__)
@@ -2397,7 +2399,7 @@ nkgpu_result nkgpu_buffer_create_stream(nkgpu_renderer r, uint32_t capacity,
                                  NKGPU_BUFFER_UNIFORM | NKGPU_BUFFER_TRANSFER;
     if (!capacity || capacity > static_cast<uint32_t>(INT32_MAX) || !out ||
         (usage & ~known_usage) || !(usage & (NKGPU_BUFFER_VERTEX | NKGPU_BUFFER_INDEX)) ||
-        (usage & NKGPU_BUFFER_VERTEX) && (usage & NKGPU_BUFFER_INDEX))
+        ((usage & NKGPU_BUFFER_VERTEX) && (usage & NKGPU_BUFFER_INDEX)))
         return fail(NKGPU_ERROR_INVALID_ARGUMENT, "invalid stream buffer arguments");
     const nkgpu_result idle = require_streaming_resource_access(r);
     if (idle != NKGPU_OK)
@@ -3735,11 +3737,11 @@ nkgpu_result nkgpu_begin_window_pass(nkgpu_renderer h, uint32_t width, uint32_t 
         pass.action.depth = {SG_LOADACTION_CLEAR, SG_STOREACTION_STORE, 1.0f};
         pass.action.stencil = {SG_LOADACTION_CLEAR, SG_STOREACTION_STORE, 0};
     }
-    pass.swapchain = {.width = static_cast<int>(width),
-                      .height = static_cast<int>(height),
-                      .sample_count = 1,
-                      .color_format = s->value.surface_color_format,
-                      .depth_format = s->value.surface_depth_format};
+    pass.swapchain.width = static_cast<int>(width);
+    pass.swapchain.height = static_cast<int>(height);
+    pass.swapchain.sample_count = 1;
+    pass.swapchain.color_format = s->value.surface_color_format;
+    pass.swapchain.depth_format = s->value.surface_depth_format;
     if (target.api == NK_GRAPHICS_D3D11) {
         pass.swapchain.d3d11.render_view =
             reinterpret_cast<const void *>(static_cast<uintptr_t>(target.native_target));
@@ -3921,7 +3923,6 @@ nkgpu_result nkgpu_uniforms_write_f32(nkgpu_uniform_builder h, uint32_t offset, 
 }
 nkgpu_result nkgpu_apply_uniform_data(nkgpu_renderer r, uint32_t slot, const uint8_t *data,
                                       uint32_t size) {
-    auto *renderer = renderer_pool.get(r);
     const nkgpu_result pass = require_active_pass(r);
     if (pass != NKGPU_OK)
         return pass;
@@ -3992,7 +3993,7 @@ nkgpu_result nkgpu_image_create_desc(nkgpu_renderer r, const nkgpu_image_desc *i
     if (!convert_image_type(desc.type, native_type))
         return fail(NKGPU_ERROR_INVALID_ARGUMENT, "invalid image type");
     const uint32_t bytes_per_pixel = image_format_bytes(desc.format);
-    nkgpu_image_usage usage = desc.usage ? desc.usage : NKGPU_IMAGE_SAMPLED;
+    nkgpu_image_usage usage = desc.usage ? desc.usage : nkgpu_image_usage{NKGPU_IMAGE_SAMPLED};
     const uint32_t mip_count = desc.mip_count ? desc.mip_count : 1;
     const uint32_t sample_count = desc.sample_count ? desc.sample_count : 1;
     nkgpu_image_type image_type = desc.type;
@@ -4056,8 +4057,8 @@ nkgpu_result nkgpu_image_create_desc(nkgpu_renderer r, const nkgpu_image_desc *i
     }
     if (total_tight_size > SIZE_MAX || total_source_size > UINT32_MAX ||
         (desc.data_size && desc.data_size != total_source_size) ||
-        (usage & (NKGPU_IMAGE_RENDER_TARGET | NKGPU_IMAGE_DEPTH_STENCIL | NKGPU_IMAGE_STORAGE)) &&
-            desc.data_size)
+        ((usage & (NKGPU_IMAGE_RENDER_TARGET | NKGPU_IMAGE_DEPTH_STENCIL | NKGPU_IMAGE_STORAGE)) &&
+         desc.data_size))
         return fail(NKGPU_ERROR_INVALID_ARGUMENT, "image data pitch or size is invalid");
 
     const nkgpu_result access = require_streaming_resource_access(r);
@@ -5315,7 +5316,6 @@ static nkgpu_result submit_command(nkgpu_renderer r, uint32_t opcode, const uint
     case NKGPU_COMMAND_APPLY_UNIFORMS: {
         if (size < 8 || size - 8 != read_u32(payload + 4))
             return NKGPU_ERROR_INVALID_ARGUMENT;
-        auto *renderer = renderer_pool.get(r);
         const nkgpu_result pass = require_active_pass(r);
         if (pass != NKGPU_OK)
             return pass;

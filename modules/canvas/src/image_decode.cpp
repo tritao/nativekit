@@ -10,7 +10,15 @@
 #define STBI_NO_STDIO
 #endif
 #endif
+#if defined(__GNUC__) && !defined(__clang__)
+// This stb_image leaves the color masks of a 16-bit BMP with an OS/2 header unset.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 #include "stb_image.h"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 #include <limits>
 #include <memory>

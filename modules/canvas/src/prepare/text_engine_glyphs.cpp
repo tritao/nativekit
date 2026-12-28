@@ -94,7 +94,7 @@ struct RenderGlyphContext {
         float strikeout_size = 0.0f;
         int32_t faces = 0;
     };
-    std::map<std::pair<int32_t, std::size_t>, DecorationMetrics> decorations;
+    std::map<std::pair<int32_t, std::size_t>, DecorationMetrics> decorations{};
 };
 
 // The thickness the solid pattern is rasterized at. Marks and solid decorations are quads that
@@ -149,7 +149,7 @@ bool append_solid_quad(RenderGlyphContext &render, float x, float y, float width
     render.output->source_ranges.push_back({base, 4, start, end, kind});
     const float left = render.origin_x + x;
     const float top = render.origin_y + y;
-    for (const auto [vx, vy] :
+    for (const auto &[vx, vy] :
          {std::pair{left, top}, std::pair{left + width, top}, std::pair{left + width, top + height},
           std::pair{left, top + height}})
         render.output->vertices.push_back({vx, vy, u, v, 255, 255, 255, 255});

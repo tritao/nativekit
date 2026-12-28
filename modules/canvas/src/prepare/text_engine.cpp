@@ -18,6 +18,13 @@ using namespace text_engine_detail;
 
 namespace {
 
+template <class Attributes> skb_attribute_set_t attribute_set(const Attributes &attributes) {
+    skb_attribute_set_t set{};
+    set.attributes = std::data(attributes);
+    set.attributes_count = static_cast<int32_t>(std::size(attributes));
+    return set;
+}
+
 // Bitmap color glyphs (CBDT, sbix) carry PNG images; Skribidi leaves decoding to its embedder.
 uint8_t *decode_glyph_image(void *, const uint8_t *data, int32_t size, int32_t *out_width,
                             int32_t *out_height) {
@@ -379,11 +386,11 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
         skb_attribute_make_tab_stop_increment(tab_increment)};
     // Every layout keeps its shaping, so a later width, wrap mode or alignment reflows it instead
     // of shaping again.
-    const skb_layout_params_t params = {.font_collection = state_->font_collection->state_->fonts,
-                                        .layout_width = width,
-                                        .flags = SKB_LAYOUT_PARAMS_KEEP_SHAPE,
-                                        .layout_attributes =
-                                            SKB_ATTRIBUTE_SET_FROM_STATIC_ARRAY(layout_attributes)};
+    skb_layout_params_t params{};
+    params.font_collection = state_->font_collection->state_->fonts;
+    params.layout_width = width;
+    params.flags = SKB_LAYOUT_PARAMS_KEEP_SHAPE;
+    params.layout_attributes = attribute_set(layout_attributes);
     auto retained = std::make_unique<State::RetainedLayout>();
     skb_layout_t *native =
         reflow_source ? skb_layout_create_reflowed(reflow_source.get(), state_->temporary, &params)
@@ -392,9 +399,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     if (native) {
         ++state_->layout_reflows;
     } else if (runs.empty()) {
-        native = skb_layout_create_utf8(
-            state_->temporary, &params, text, -1,
-            skb_attribute_set_t{attributes.data(), static_cast<int32_t>(attributes.size())});
+        native =
+            skb_layout_create_utf8(state_->temporary, &params, text, -1, attribute_set(attributes));
     } else {
         // Each run is one content run: its own face, size and spacing over its code points.
         std::vector<RunAttributes> per_run;
@@ -406,8 +412,7 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
                 return false;
             per_run.push_back(run_attributes(run.font_size, run.family, run.font_weight,
                                              run.font_style, run.letter_spacing));
-            const skb_attribute_set_t run_attributes_set{
-                per_run.back().data(), static_cast<int32_t>(per_run.back().size())};
+            const skb_attribute_set_t run_attributes_set = attribute_set(per_run.back());
             // An object stands for its one code point: Skribidi puts the replacement character in
             // its place.
             if (run.is_object()) {

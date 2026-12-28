@@ -260,18 +260,6 @@ bool read_layer(const uint8_t *record, uint32_t size, LayerCommandValues &result
         result.backdrop_effects.push_back(operation);
         return true;
     };
-    const auto wire_operation = [](const EffectDescriptor &descriptor) {
-        EffectOpCommand command{};
-        command.kind = descriptor.kind;
-        command.color_matrix = descriptor.color_matrix;
-        return command;
-    };
-    const auto custom_operation = [](const CustomEffectDescriptor &descriptor) {
-        EffectOpCommand command{};
-        command.kind = EffectKind::Custom;
-        command.custom = descriptor;
-        return command;
-    };
     const auto set_base = [&](float opacity, CompositeMode mode, float x, float y, float width,
                               float height, uint32_t flags) {
         result.opacity = opacity;

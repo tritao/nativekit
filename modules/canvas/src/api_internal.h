@@ -47,7 +47,7 @@ struct DisplayListSlot {
 struct FontEntry {
     std::string path;
     nkcanvas::FontFamily family = nkcanvas::FontFamily::Default;
-    std::shared_ptr<std::vector<uint8_t>> data;
+    std::shared_ptr<std::vector<uint8_t>> data{};
 };
 
 struct ResourceSlot {

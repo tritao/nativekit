@@ -332,7 +332,9 @@ std::string tables(const Programs &programs, const Sources &sources, const std::
             const bool guard_targets = targets.count("glsl300es") != 0;
             std::vector<std::pair<std::string, std::string>> entries;
             bool in_target_guard = false;
-            for (const auto &[slang, target] : targets) {
+            for (const auto &entry : targets) {
+                const auto &slang = entry.first;
+                const auto &target = entry.second;
                 const auto stem = symbol + "_" + slang;
                 std::vector<std::string> blocks, members, textures;
                 for (const auto &b : target.blocks) {

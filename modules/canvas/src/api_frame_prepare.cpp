@@ -497,11 +497,11 @@ struct PlanPrepareContext {
     nkcanvas::OwnedFrameResources &owned_resources;
     const PlanResourcePrepareOptions &options;
     PlanResourceStorage &storage;
-    std::vector<OwnedTextBind> owned_text_binds;
-    std::vector<OwnedRowBind> owned_row_binds;
-    std::vector<nkcanvas::RenderPass> promoted_row_rasters;
-    std::vector<nkcanvas::RenderDependency> promoted_row_dependencies;
-    std::unordered_set<uint32_t> occupied_row_targets;
+    std::vector<OwnedTextBind> owned_text_binds{};
+    std::vector<OwnedRowBind> owned_row_binds{};
+    std::vector<nkcanvas::RenderPass> promoted_row_rasters{};
+    std::vector<nkcanvas::RenderDependency> promoted_row_dependencies{};
+    std::unordered_set<uint32_t> occupied_row_targets{};
     uint32_t next_row_target_slot = UINT16_MAX;
     uint32_t prepared_slot = 1;
 
