@@ -146,6 +146,7 @@ enum NK_FLAGS(nk_capabilities) {
 #define NK_CAP_TRANSPORT (UINT64_C(1) << 45)
 #define NK_CAP_DYNAMIC_LIBRARY (UINT64_C(1) << 46)
 #define NK_CAP_HTTP_SERVER (UINT64_C(1) << 47)
+#define NK_CAP_ASYNC_IO (UINT64_C(1) << 48)
 #endif
 
 /** Discriminator identifying the platform representation in nk_native_window. */
