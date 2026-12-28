@@ -28,12 +28,15 @@ def evaluate_no_exceptions_condition(directive: str) -> bool | None:
     """
 
     expression = directive.strip()
-    if not re.search(r"\bNK_ENABLE_NO_EXCEPTIONS\b", expression):
+    if not re.search(r"\b(?:NK_ENABLE_NO_EXCEPTIONS|NK_HAS_EXCEPTIONS|__cpp_exceptions|_CPPUNWIND)\b", expression):
         return None
     expression = re.sub(
         r"defined\s*\(\s*NK_ENABLE_NO_EXCEPTIONS\s*\)", "1", expression
     )
     expression = re.sub(r"\bNK_ENABLE_NO_EXCEPTIONS\b", "1", expression)
+    for macro in ("NK_HAS_EXCEPTIONS", "__cpp_exceptions", "_CPPUNWIND"):
+        expression = re.sub(rf"defined\s*\(\s*{macro}\s*\)", "0", expression)
+        expression = re.sub(rf"\b{macro}\b", "0", expression)
     if re.search(r"[A-Za-z_]", expression):
         return None
     expression = expression.replace("&&", " and ").replace("||", " or ")
@@ -68,6 +71,10 @@ def mask_disabled_no_exception_branches(source: str) -> str:
                 condition = True
             elif directive == "ifndef" and expression.strip() == "NK_ENABLE_NO_EXCEPTIONS":
                 condition = False
+            elif directive == "ifdef" and expression.strip() in {"NK_HAS_EXCEPTIONS", "__cpp_exceptions", "_CPPUNWIND"}:
+                condition = False
+            elif directive == "ifndef" and expression.strip() in {"NK_HAS_EXCEPTIONS", "__cpp_exceptions", "_CPPUNWIND"}:
+                condition = True
             stack.append(
                 {
                     "parent_active": current_active,
