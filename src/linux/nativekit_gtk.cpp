@@ -190,8 +190,10 @@ struct GtkWindowResource final : nk::core::Resource {
             g_object_unref(foreign_window);
         if (decoration_cursor)
             g_object_unref(decoration_cursor);
-        if (window && !wrapped)
+        if (window && !wrapped) {
             gtk_widget_destroy(window);
+            g_clear_weak_pointer(&window);
+        }
         if (im_context)
             g_object_unref(im_context);
     }
@@ -323,6 +325,7 @@ struct GtkSurfaceResource final : nk::core::Resource {
         if (widget) {
             g_object_set_data(G_OBJECT(widget), k_accessibility_resource_data, nullptr);
             gtk_widget_destroy(widget);
+            g_clear_weak_pointer(&widget);
         }
     }
 };
@@ -1571,8 +1574,10 @@ struct GtkWebViewResource final : nk::core::Resource {
     uint64_t generation = 0;
 
     ~GtkWebViewResource() override {
-        if (widget)
+        if (widget) {
             gtk_widget_destroy(widget);
+            g_clear_weak_pointer(&widget);
+        }
         if (content_manager)
             g_object_unref(content_manager);
     }
@@ -1600,8 +1605,10 @@ struct GtkViewResource final : nk::core::Resource {
     bool pending_visible = true;
 
     ~GtkViewResource() override {
-        if (widget)
+        if (widget) {
             gtk_widget_destroy(widget);
+            g_clear_weak_pointer(&widget);
+        }
     }
 };
 
@@ -4282,7 +4289,7 @@ nk_result NK_CALL nk_window_destroy(nk_handle handle) {
         defer_gtk_widget_destroy(resource->window);
     else
         gtk_widget_destroy(resource->window);
-    resource->window = nullptr;
+    g_clear_weak_pointer(&resource->window);
     resource->container = nullptr;
     if (auto owner = window(resource->owner)) {
         auto &owned = owner->owned_windows;
@@ -5618,7 +5625,9 @@ nk_result NK_CALL nk_surface_destroy(nk_handle handle) {
     g_signal_handlers_disconnect_by_data(resource->widget, resource.get());
     g_object_set_data(G_OBJECT(resource->widget), k_accessibility_resource_data, nullptr);
     GtkWidget *widget = resource->widget;
-    resource->widget = nullptr;
+    /* GTK may finalize the widget after this resource is gone, as the deferred destroy does; the
+       weak pointer would then write null into freed memory. */
+    g_clear_weak_pointer(&resource->widget);
     if (resource->in_render_signal)
         defer_gtk_widget_destroy(widget);
     else
@@ -6219,7 +6228,7 @@ nk_result NK_CALL nk_webview_destroy(nk_handle handle) {
     g_signal_handlers_disconnect_by_data(resource->widget, resource.get());
     g_signal_handlers_disconnect_by_data(resource->content_manager, resource.get());
     gtk_widget_destroy(resource->widget);
-    resource->widget = nullptr;
+    g_clear_weak_pointer(&resource->widget);
     if (auto parent = window(resource->parent)) {
         auto &children = parent->children;
         children.erase(std::remove(children.begin(), children.end(), handle), children.end());
@@ -6516,7 +6525,7 @@ nk_result NK_CALL nk_view_destroy(nk_view handle) {
         views.erase(std::remove(views.begin(), views.end(), handle), views.end());
     }
     gtk_widget_destroy(resource->widget);
-    resource->widget = nullptr;
+    g_clear_weak_pointer(&resource->widget);
     nk::core::handles().erase(handle, nk::core::ResourceType::view);
     return NK_OK;
 }
