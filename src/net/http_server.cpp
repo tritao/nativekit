@@ -288,51 +288,100 @@ bool has_ctl_or_crlf(std::string_view s) noexcept {
 
 const char *status_reason(uint32_t status) noexcept {
     switch (status) {
-    case 100: return "Continue";
-    case 101: return "Switching Protocols";
-    case 200: return "OK";
-    case 201: return "Created";
-    case 202: return "Accepted";
-    case 204: return "No Content";
-    case 206: return "Partial Content";
-    case 301: return "Moved Permanently";
-    case 302: return "Found";
-    case 304: return "Not Modified";
-    case 307: return "Temporary Redirect";
-    case 308: return "Permanent Redirect";
-    case 400: return "Bad Request";
-    case 401: return "Unauthorized";
-    case 403: return "Forbidden";
-    case 404: return "Not Found";
-    case 405: return "Method Not Allowed";
-    case 408: return "Request Timeout";
-    case 409: return "Conflict";
-    case 411: return "Length Required";
-    case 413: return "Content Too Large";
-    case 414: return "URI Too Long";
-    case 416: return "Range Not Satisfiable";
-    case 429: return "Too Many Requests";
-    case 431: return "Request Header Fields Too Large";
-    case 500: return "Internal Server Error";
-    case 501: return "Not Implemented";
-    case 502: return "Bad Gateway";
-    case 503: return "Service Unavailable";
-    default: return "OK";
+    case 100:
+        return "Continue";
+    case 101:
+        return "Switching Protocols";
+    case 200:
+        return "OK";
+    case 201:
+        return "Created";
+    case 202:
+        return "Accepted";
+    case 204:
+        return "No Content";
+    case 206:
+        return "Partial Content";
+    case 301:
+        return "Moved Permanently";
+    case 302:
+        return "Found";
+    case 304:
+        return "Not Modified";
+    case 307:
+        return "Temporary Redirect";
+    case 308:
+        return "Permanent Redirect";
+    case 400:
+        return "Bad Request";
+    case 401:
+        return "Unauthorized";
+    case 403:
+        return "Forbidden";
+    case 404:
+        return "Not Found";
+    case 405:
+        return "Method Not Allowed";
+    case 408:
+        return "Request Timeout";
+    case 409:
+        return "Conflict";
+    case 411:
+        return "Length Required";
+    case 413:
+        return "Content Too Large";
+    case 414:
+        return "URI Too Long";
+    case 416:
+        return "Range Not Satisfiable";
+    case 429:
+        return "Too Many Requests";
+    case 431:
+        return "Request Header Fields Too Large";
+    case 500:
+        return "Internal Server Error";
+    case 501:
+        return "Not Implemented";
+    case 502:
+        return "Bad Gateway";
+    case 503:
+        return "Service Unavailable";
+    default:
+        return "OK";
     }
 }
 
 bool map_llhttp_method(uint8_t method, nk_http_method &out) noexcept {
     switch (method) {
-    case HTTP_GET: out = NK_HTTP_METHOD_GET; return true;
-    case HTTP_POST: out = NK_HTTP_METHOD_POST; return true;
-    case HTTP_PUT: out = NK_HTTP_METHOD_PUT; return true;
-    case HTTP_PATCH: out = NK_HTTP_METHOD_PATCH; return true;
-    case HTTP_DELETE: out = NK_HTTP_METHOD_DELETE; return true;
-    case HTTP_HEAD: out = NK_HTTP_METHOD_HEAD; return true;
-    case HTTP_OPTIONS: out = NK_HTTP_METHOD_OPTIONS; return true;
-    case HTTP_TRACE: out = NK_HTTP_METHOD_TRACE; return true;
-    case HTTP_CONNECT: out = NK_HTTP_METHOD_CONNECT; return true;
-    default: return false;
+    case HTTP_GET:
+        out = NK_HTTP_METHOD_GET;
+        return true;
+    case HTTP_POST:
+        out = NK_HTTP_METHOD_POST;
+        return true;
+    case HTTP_PUT:
+        out = NK_HTTP_METHOD_PUT;
+        return true;
+    case HTTP_PATCH:
+        out = NK_HTTP_METHOD_PATCH;
+        return true;
+    case HTTP_DELETE:
+        out = NK_HTTP_METHOD_DELETE;
+        return true;
+    case HTTP_HEAD:
+        out = NK_HTTP_METHOD_HEAD;
+        return true;
+    case HTTP_OPTIONS:
+        out = NK_HTTP_METHOD_OPTIONS;
+        return true;
+    case HTTP_TRACE:
+        out = NK_HTTP_METHOD_TRACE;
+        return true;
+    case HTTP_CONNECT:
+        out = NK_HTTP_METHOD_CONNECT;
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -357,14 +406,16 @@ void append_u64(std::vector<char> &out, uint64_t value) {
 
 void append_hex_chunk_header(std::vector<char> &out, uint64_t size) {
     char buf[32];
-    const int n = std::snprintf(buf, sizeof(buf), "%llx\r\n", static_cast<unsigned long long>(size));
+    const int n =
+        std::snprintf(buf, sizeof(buf), "%llx\r\n", static_cast<unsigned long long>(size));
     if (n > 0)
         out.insert(out.end(), buf, buf + n);
 }
 
 void append_status_line(std::vector<char> &out, uint32_t status) {
     char buf[64];
-    const int n = std::snprintf(buf, sizeof(buf), "HTTP/1.1 %u %s\r\n", status, status_reason(status));
+    const int n =
+        std::snprintf(buf, sizeof(buf), "HTTP/1.1 %u %s\r\n", status, status_reason(status));
     if (n > 0)
         out.insert(out.end(), buf, buf + n);
 }
@@ -395,8 +446,8 @@ bool copy_user_headers(const nk_http_header *headers, uint32_t count,
 }
 
 void push_server_event(nk_event_kind kind, nk_handle source, nk_request_id request_id,
-                       nk_result result, std::vector<std::byte> data = {},
-                       uint32_t data_count = 0, uint64_t generation = 0) noexcept {
+                       nk_result result, std::vector<std::byte> data = {}, uint32_t data_count = 0,
+                       uint64_t generation = 0) noexcept {
     if (generation != 0 && !nk::core::is_runtime_generation(generation))
         return;
     nk::core::QueuedEvent ev{};
@@ -410,14 +461,15 @@ void push_server_event(nk_event_kind kind, nk_handle source, nk_request_id reque
 }
 
 std::vector<std::byte> pack_request_event(const RequestBridge &bridge,
-                                          nk_http_server_request_flags flags,
-                                          uint16_t http_major, uint16_t http_minor,
-                                          uint64_t content_length, std::string_view target,
-                                          std::string_view remote_addr, uint16_t remote_port,
+                                          nk_http_server_request_flags flags, uint16_t http_major,
+                                          uint16_t http_minor, uint64_t content_length,
+                                          std::string_view target, std::string_view remote_addr,
+                                          uint16_t remote_port,
                                           const std::vector<OwnedHeader> &headers) {
     const size_t qpos = target.find('?');
     const size_t path_size = (qpos == std::string_view::npos) ? target.size() : qpos;
-    const size_t query_offset_in_target = (qpos == std::string_view::npos) ? target.size() : qpos + 1;
+    const size_t query_offset_in_target =
+        (qpos == std::string_view::npos) ? target.size() : qpos + 1;
     const size_t query_size =
         (qpos == std::string_view::npos) ? 0 : (target.size() - query_offset_in_target);
 
@@ -583,10 +635,11 @@ void begin_close(Connection *conn, nk_result close_result) noexcept {
             }
         }
         if (bridge->request_handle != NK_INVALID_HANDLE)
-            nk::core::handles().erase(bridge->request_handle, nk::core::ResourceType::http_server_request);
+            nk::core::handles().erase(bridge->request_handle,
+                                      nk::core::ResourceType::http_server_request);
         if (send_closed) {
-            push_server_event(NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, req_handle, req_id,
-                              close_result, {}, 0, gen);
+            push_server_event(NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, req_handle, req_id, close_result,
+                              {}, 0, gen);
         }
     }
 
@@ -631,11 +684,12 @@ void arm_timer(Connection *conn, uint32_t timeout_ms) noexcept {
                     auto *op = new WriteOp();
                     op->conn = c;
                     op->close_after_write = true;
-                    const char *msg =
-                        "HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    const char *msg = "HTTP/1.1 408 Request Timeout\r\nContent-Length: "
+                                      "0\r\nConnection: close\r\n\r\n";
                     op->data.assign(msg, msg + std::strlen(msg));
                     op->req.data = op;
-                    uv_buf_t buf = uv_buf_init(op->data.data(), static_cast<unsigned int>(op->data.size()));
+                    uv_buf_t buf =
+                        uv_buf_init(op->data.data(), static_cast<unsigned int>(op->data.size()));
                     if (uv_write(&op->req, reinterpret_cast<uv_stream_t *>(&c->tcp), &buf, 1,
                                  [](uv_write_t *req, int) {
                                      auto *w = static_cast<WriteOp *>(req->data);
@@ -656,11 +710,12 @@ void arm_timer(Connection *conn, uint32_t timeout_ms) noexcept {
                 auto *op = new WriteOp();
                 op->conn = c;
                 op->close_after_write = true;
-                const char *msg =
-                    "HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                const char *msg = "HTTP/1.1 408 Request Timeout\r\nContent-Length: "
+                                  "0\r\nConnection: close\r\n\r\n";
                 op->data.assign(msg, msg + std::strlen(msg));
                 op->req.data = op;
-                uv_buf_t buf = uv_buf_init(op->data.data(), static_cast<unsigned int>(op->data.size()));
+                uv_buf_t buf =
+                    uv_buf_init(op->data.data(), static_cast<unsigned int>(op->data.size()));
                 if (uv_write(&op->req, reinterpret_cast<uv_stream_t *>(&c->tcp), &buf, 1,
                              [](uv_write_t *req, int) {
                                  auto *w = static_cast<WriteOp *>(req->data);
@@ -775,8 +830,8 @@ void queue_raw_write(Connection *conn, std::vector<char> data,
     op->req.data = op;
 
     uv_buf_t buf = uv_buf_init(op->data.data(), static_cast<unsigned int>(op->data.size()));
-    const int err = uv_write(&op->req, reinterpret_cast<uv_stream_t *>(&conn->tcp), &buf, 1,
-                             on_write_complete);
+    const int err =
+        uv_write(&op->req, reinterpret_cast<uv_stream_t *>(&conn->tcp), &buf, 1, on_write_complete);
     if (err != 0) {
         if (op->bridge && op->accounted_bytes > 0) {
             std::lock_guard lock(op->bridge->mutex);
@@ -803,8 +858,7 @@ void arm_sse_keepalive(Connection *conn) noexcept {
             // Skip keep-alive comment if backpressured.
             {
                 std::lock_guard lock(c->current_bridge->mutex);
-                if (c->current_bridge->pending_write_bytes >=
-                    c->current_bridge->high_water_bytes)
+                if (c->current_bridge->pending_write_bytes >= c->current_bridge->high_water_bytes)
                     return;
             }
             constexpr std::string_view k_comment = ": keep-alive\n\n";
@@ -850,10 +904,11 @@ void send_error_and_close(Connection *conn, uint32_t status, nk_result close_res
             }
         }
         if (bridge->request_handle != NK_INVALID_HANDLE)
-            nk::core::handles().erase(bridge->request_handle, nk::core::ResourceType::http_server_request);
+            nk::core::handles().erase(bridge->request_handle,
+                                      nk::core::ResourceType::http_server_request);
         if (send_closed) {
-            push_server_event(NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, req_handle, req_id,
-                              close_result, {}, 0, gen);
+            push_server_event(NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, req_handle, req_id, close_result,
+                              {}, 0, gen);
         }
     }
 
@@ -893,10 +948,11 @@ void finish_response(Connection *conn) noexcept {
             }
         }
         if (bridge->request_handle != NK_INVALID_HANDLE)
-            nk::core::handles().erase(bridge->request_handle, nk::core::ResourceType::http_server_request);
+            nk::core::handles().erase(bridge->request_handle,
+                                      nk::core::ResourceType::http_server_request);
         if (send_closed) {
-            push_server_event(NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, req_handle, req_id, NK_OK, {},
-                              0, gen);
+            push_server_event(NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, req_handle, req_id, NK_OK, {}, 0,
+                              gen);
         }
     }
 
@@ -954,10 +1010,14 @@ bool parse_single_byte_range(std::string_view header, uint64_t file_size, uint64
 
     std::string_view lhs = header.substr(0, dash);
     std::string_view rhs = header.substr(dash + 1);
-    while (!lhs.empty() && lhs.front() == ' ') lhs.remove_prefix(1);
-    while (!lhs.empty() && lhs.back() == ' ') lhs.remove_suffix(1);
-    while (!rhs.empty() && rhs.front() == ' ') rhs.remove_prefix(1);
-    while (!rhs.empty() && rhs.back() == ' ') rhs.remove_suffix(1);
+    while (!lhs.empty() && lhs.front() == ' ')
+        lhs.remove_prefix(1);
+    while (!lhs.empty() && lhs.back() == ' ')
+        lhs.remove_suffix(1);
+    while (!rhs.empty() && rhs.front() == ' ')
+        rhs.remove_prefix(1);
+    while (!rhs.empty() && rhs.back() == ' ')
+        rhs.remove_suffix(1);
 
     auto parse_u64 = [](std::string_view sv, uint64_t &v) -> bool {
         if (sv.empty())
@@ -1019,7 +1079,8 @@ void pump_next_file_chunk(Connection *conn) noexcept {
 
 #if !defined(_WIN32)
     uv_os_fd_t sock_fd = -1;
-    if (uv_fileno(reinterpret_cast<const uv_handle_t *>(&conn->tcp), &sock_fd) != 0 || sock_fd < 0) {
+    if (uv_fileno(reinterpret_cast<const uv_handle_t *>(&conn->tcp), &sock_fd) != 0 ||
+        sock_fd < 0) {
         begin_close(conn, NK_HTTP_ERROR_CONNECTION);
         return;
     }
@@ -1027,10 +1088,9 @@ void pump_next_file_chunk(Connection *conn) noexcept {
         static_cast<size_t>(std::min<uint64_t>(conn->file_remaining, k_sendfile_chunk_bytes));
     conn->file_op_pending = true;
     conn->file_req.data = conn;
-    const int err = uv_fs_sendfile(nk::io::IoLoop::instance().loop(), &conn->file_req,
-                                   static_cast<uv_file>(sock_fd), conn->file_fd,
-                                   static_cast<int64_t>(conn->file_offset), chunk,
-                                   on_file_send_step);
+    const int err = uv_fs_sendfile(
+        nk::io::IoLoop::instance().loop(), &conn->file_req, static_cast<uv_file>(sock_fd),
+        conn->file_fd, static_cast<int64_t>(conn->file_offset), chunk, on_file_send_step);
     if (err != 0) {
         conn->file_op_pending = false;
         begin_close(conn, NK_HTTP_ERROR_CONNECTION);
@@ -1043,31 +1103,29 @@ void pump_next_file_chunk(Connection *conn) noexcept {
     uv_buf_t buf = uv_buf_init(conn->win_file_slab.data(), static_cast<unsigned int>(chunk));
     conn->file_op_pending = true;
     conn->file_req.data = conn;
-    const int err = uv_fs_read(nk::io::IoLoop::instance().loop(), &conn->file_req, conn->file_fd,
-                               &buf, 1, static_cast<int64_t>(conn->file_offset),
-                               [](uv_fs_t *r) {
-                                   auto *c = static_cast<Connection *>(r->data);
-                                   const ssize_t nread = r->result;
-                                   uv_fs_req_cleanup(r);
-                                   c->file_op_pending = false;
-                                   if (c->closing) {
-                                       close_file_fd_sync(c);
-                                       close_tcp_handle(c);
-                                       maybe_delete_connection(c);
-                                       return;
-                                   }
-                                   if (nread <= 0) {
-                                       begin_close(c, NK_HTTP_ERROR_CONNECTION);
-                                       return;
-                                   }
-                                   c->file_offset += static_cast<uint64_t>(nread);
-                                   c->file_remaining -= static_cast<uint64_t>(nread);
-                                   std::vector<char> slice(c->win_file_slab.begin(),
-                                                           c->win_file_slab.begin() + nread);
-                                   const bool done = (c->file_remaining == 0);
-                                   queue_raw_write(c, std::move(slice), c->current_bridge, 0, done,
-                                                   false, !done);
-                               });
+    const int err = uv_fs_read(
+        nk::io::IoLoop::instance().loop(), &conn->file_req, conn->file_fd, &buf, 1,
+        static_cast<int64_t>(conn->file_offset), [](uv_fs_t *r) {
+            auto *c = static_cast<Connection *>(r->data);
+            const ssize_t nread = r->result;
+            uv_fs_req_cleanup(r);
+            c->file_op_pending = false;
+            if (c->closing) {
+                close_file_fd_sync(c);
+                close_tcp_handle(c);
+                maybe_delete_connection(c);
+                return;
+            }
+            if (nread <= 0) {
+                begin_close(c, NK_HTTP_ERROR_CONNECTION);
+                return;
+            }
+            c->file_offset += static_cast<uint64_t>(nread);
+            c->file_remaining -= static_cast<uint64_t>(nread);
+            std::vector<char> slice(c->win_file_slab.begin(), c->win_file_slab.begin() + nread);
+            const bool done = (c->file_remaining == 0);
+            queue_raw_write(c, std::move(slice), c->current_bridge, 0, done, false, !done);
+        });
     if (err != 0) {
         conn->file_op_pending = false;
         begin_close(conn, NK_HTTP_ERROR_CONNECTION);
@@ -1245,8 +1303,8 @@ void on_file_open(uv_fs_t *req) noexcept {
     conn->file_fd = static_cast<uv_file>(fd);
     conn->file_op_pending = true;
     conn->file_req.data = conn;
-    const int err =
-        uv_fs_fstat(nk::io::IoLoop::instance().loop(), &conn->file_req, conn->file_fd, on_file_stat);
+    const int err = uv_fs_fstat(nk::io::IoLoop::instance().loop(), &conn->file_req, conn->file_fd,
+                                on_file_stat);
     if (err != 0) {
         conn->file_op_pending = false;
         close_file_fd_sync(conn);
@@ -1571,7 +1629,8 @@ void stop_reading(Connection *conn) noexcept {
     conn->read_active = false;
 }
 
-// Store a heap-allocated shared_ptr<ServerState> in listener.data so callbacks always hold strong ref.
+// Store a heap-allocated shared_ptr<ServerState> in listener.data so callbacks always hold strong
+// ref.
 struct ListenerBox {
     std::shared_ptr<ServerState> server;
 };
@@ -1773,7 +1832,8 @@ nk_result NK_CALL nk_http_server_create(const nk_http_server_options *options,
             return fail(NK_ERROR_INVALID_ARGUMENT, "out_server is null");
         *out_server = NK_INVALID_HANDLE;
         if (!options || options->struct_size < sizeof(nk_http_server_options))
-            return fail(NK_ERROR_INVALID_ARGUMENT, "nk_http_server_options is missing or too small");
+            return fail(NK_ERROR_INVALID_ARGUMENT,
+                        "nk_http_server_options is missing or too small");
         const uint64_t generation = nk::core::runtime_generation();
         if (generation == 0)
             return fail(NK_ERROR_NOT_INITIALIZED, "NativeKit is not initialized");
@@ -1783,26 +1843,35 @@ nk_result NK_CALL nk_http_server_create(const nk_http_server_options *options,
         if (options->bind_host && options->bind_host[0] != '\0')
             cfg.bind_host = options->bind_host;
         cfg.port = options->port;
-        if (options->backlog != 0) cfg.backlog = options->backlog;
-        if (options->max_connections != 0) cfg.max_connections = options->max_connections;
+        if (options->backlog != 0)
+            cfg.backlog = options->backlog;
+        if (options->max_connections != 0)
+            cfg.max_connections = options->max_connections;
         if (options->max_request_line_bytes != 0)
             cfg.max_request_line_bytes = options->max_request_line_bytes;
-        if (options->max_header_bytes != 0) cfg.max_header_bytes = options->max_header_bytes;
-        if (options->max_header_count != 0) cfg.max_header_count = options->max_header_count;
-        if (options->max_body_bytes != 0) cfg.max_body_bytes = options->max_body_bytes;
-        if (options->body_buffer_bytes != 0) cfg.body_buffer_bytes = options->body_buffer_bytes;
+        if (options->max_header_bytes != 0)
+            cfg.max_header_bytes = options->max_header_bytes;
+        if (options->max_header_count != 0)
+            cfg.max_header_count = options->max_header_count;
+        if (options->max_body_bytes != 0)
+            cfg.max_body_bytes = options->max_body_bytes;
+        if (options->body_buffer_bytes != 0)
+            cfg.body_buffer_bytes = options->body_buffer_bytes;
         if (options->response_high_water_bytes != 0)
             cfg.response_high_water_bytes = options->response_high_water_bytes;
-        if (options->header_timeout_ms != 0) cfg.header_timeout_ms = options->header_timeout_ms;
-        if (options->idle_timeout_ms != 0) cfg.idle_timeout_ms = options->idle_timeout_ms;
-        if (options->body_timeout_ms != 0) cfg.body_timeout_ms = options->body_timeout_ms;
+        if (options->header_timeout_ms != 0)
+            cfg.header_timeout_ms = options->header_timeout_ms;
+        if (options->idle_timeout_ms != 0)
+            cfg.idle_timeout_ms = options->idle_timeout_ms;
+        if (options->body_timeout_ms != 0)
+            cfg.body_timeout_ms = options->body_timeout_ms;
         cfg.sse_keepalive_ms = options->sse_keepalive_ms;
 
         // Parse bind address up front to fail fast on invalid host literals.
         sockaddr_storage addr{};
         bool is_ipv6 = false;
-        if (uv_ip4_addr(cfg.bind_host.c_str(), cfg.port,
-                        reinterpret_cast<sockaddr_in *>(&addr)) == 0) {
+        if (uv_ip4_addr(cfg.bind_host.c_str(), cfg.port, reinterpret_cast<sockaddr_in *>(&addr)) ==
+            0) {
             is_ipv6 = false;
         } else if (uv_ip6_addr(cfg.bind_host.c_str(), cfg.port,
                                reinterpret_cast<sockaddr_in6 *>(&addr)) == 0) {
@@ -1854,9 +1923,11 @@ nk_result NK_CALL nk_http_server_create(const nk_http_server_options *options,
             if (uv_tcp_getsockname(&server->listener, reinterpret_cast<sockaddr *>(&bound),
                                    &bound_len) == 0) {
                 if (bound.ss_family == AF_INET)
-                    server->bound_port = ntohs(reinterpret_cast<const sockaddr_in *>(&bound)->sin_port);
+                    server->bound_port =
+                        ntohs(reinterpret_cast<const sockaddr_in *>(&bound)->sin_port);
                 else if (bound.ss_family == AF_INET6)
-                    server->bound_port = ntohs(reinterpret_cast<const sockaddr_in6 *>(&bound)->sin6_port);
+                    server->bound_port =
+                        ntohs(reinterpret_cast<const sockaddr_in6 *>(&bound)->sin6_port);
             }
         });
 
@@ -1867,9 +1938,11 @@ nk_result NK_CALL nk_http_server_create(const nk_http_server_options *options,
             }
             nk::core::handles().erase(handle, nk::core::ResourceType::http_server);
             if (uv_err == UV_EADDRINUSE)
-                return fail(NK_HTTP_SERVER_ERROR_ADDRESS_IN_USE, "HTTP server port is already in use");
+                return fail(NK_HTTP_SERVER_ERROR_ADDRESS_IN_USE,
+                            "HTTP server port is already in use");
             if (uv_err == UV_EACCES)
-                return fail(NK_ERROR_PERMISSION_DENIED, "permission denied binding HTTP server port");
+                return fail(NK_ERROR_PERMISSION_DENIED,
+                            "permission denied binding HTTP server port");
             return fail(NK_HTTP_ERROR_CONNECTION,
                         uv_err != 0 ? uv_strerror(uv_err) : "failed to start HTTP server");
         }
@@ -1934,13 +2007,13 @@ nk_result NK_CALL nk_http_server_event_request(const nk_event *event,
         WireRequest wire{};
         std::memcpy(&wire, event->data, sizeof(wire));
         if (wire.magic != k_wire_magic || wire.version != k_wire_version)
-            return fail(NK_ERROR_INVALID_DATA, "HTTP server request event payload header is invalid");
+            return fail(NK_ERROR_INVALID_DATA,
+                        "HTTP server request event payload header is invalid");
 
         const auto in_bounds = [total = event->data_size](uint64_t off, uint64_t len) {
             return off <= total && len <= total - off;
         };
-        if (!in_bounds(wire.target_offset, wire.target_size) ||
-            wire.path_size > wire.target_size ||
+        if (!in_bounds(wire.target_offset, wire.target_size) || wire.path_size > wire.target_size ||
             !in_bounds(wire.query_offset, wire.query_size) ||
             !in_bounds(wire.remote_address_offset, wire.remote_address_size) ||
             !in_bounds(wire.headers_offset, wire.headers_size)) {
@@ -2028,7 +2101,8 @@ nk_result NK_CALL nk_http_server_body_info_get(nk_http_server_request handle,
     return nk::core::result_boundary("nk_http_server", [&]() -> nk_result {
         nk::core::clear_error();
         if (!out_info || out_info->struct_size < sizeof(nk_http_server_body_info))
-            return fail(NK_ERROR_INVALID_ARGUMENT, "nk_http_server_body_info is missing or too small");
+            return fail(NK_ERROR_INVALID_ARGUMENT,
+                        "nk_http_server_body_info is missing or too small");
         auto bridge = lookup_request(handle);
         if (!bridge)
             return fail(NK_ERROR_INVALID_HANDLE, "invalid HTTP server request handle");
@@ -2124,11 +2198,13 @@ nk_result NK_CALL nk_http_server_respond(nk_http_server_request handle,
     return nk::core::result_boundary("nk_http_server", [&]() -> nk_result {
         nk::core::clear_error();
         if (!response || response->struct_size < sizeof(nk_http_server_response))
-            return fail(NK_ERROR_INVALID_ARGUMENT, "nk_http_server_response is missing or too small");
+            return fail(NK_ERROR_INVALID_ARGUMENT,
+                        "nk_http_server_response is missing or too small");
         if (response->status_code < 100 || response->status_code > 599)
             return fail(NK_ERROR_INVALID_ARGUMENT, "HTTP response status_code must be 100..599");
         if (response->body_size > 0 && !response->body)
-            return fail(NK_ERROR_INVALID_ARGUMENT, "HTTP response body is null with non-zero body_size");
+            return fail(NK_ERROR_INVALID_ARGUMENT,
+                        "HTTP response body is null with non-zero body_size");
 
         std::vector<OwnedHeader> headers;
         if (!copy_user_headers(response->headers, response->header_count, headers))
@@ -2143,7 +2219,8 @@ nk_result NK_CALL nk_http_server_respond(nk_http_server_request handle,
             if (bridge->connection_closed)
                 return fail(NK_HTTP_SERVER_ERROR_CLOSED, "HTTP client connection is closed");
             if (bridge->response_started)
-                return fail(NK_ERROR_INVALID_REQUEST, "response was already started for this request");
+                return fail(NK_ERROR_INVALID_REQUEST,
+                            "response was already started for this request");
             bridge->response_started = true;
             bridge->response_streaming = false;
         }
@@ -2233,7 +2310,8 @@ nk_result NK_CALL nk_http_server_stream_begin(nk_http_server_request handle,
             if (bridge->connection_closed)
                 return fail(NK_HTTP_SERVER_ERROR_CLOSED, "HTTP client connection is closed");
             if (bridge->response_started)
-                return fail(NK_ERROR_INVALID_REQUEST, "response was already started for this request");
+                return fail(NK_ERROR_INVALID_REQUEST,
+                            "response was already started for this request");
             bridge->response_started = true;
             bridge->response_streaming = true;
             bridge->response_chunked = use_chunked;
@@ -2281,8 +2359,9 @@ nk_result NK_CALL nk_http_server_stream_begin(nk_http_server_request handle,
                     stop_timer(conn);
                     conn->sse_active = true;
                     conn->sse_chunked = use_chunked;
-                    conn->sse_interval_ms =
-                        sse_keepalive_ms != 0 ? sse_keepalive_ms : conn->server->config.sse_keepalive_ms;
+                    conn->sse_interval_ms = sse_keepalive_ms != 0
+                                                ? sse_keepalive_ms
+                                                : conn->server->config.sse_keepalive_ms;
                     arm_sse_keepalive(conn);
                 }
 
@@ -2313,7 +2392,8 @@ nk_result NK_CALL nk_http_server_stream_write(nk_http_server_request handle, con
             if (bridge->connection_closed)
                 return fail(NK_HTTP_SERVER_ERROR_CLOSED, "HTTP client connection is closed");
             if (!bridge->response_started || !bridge->response_streaming || bridge->response_ended)
-                return fail(NK_ERROR_INVALID_REQUEST, "request does not have an active response stream");
+                return fail(NK_ERROR_INVALID_REQUEST,
+                            "request does not have an active response stream");
             if (bridge->pending_write_bytes >= bridge->high_water_bytes) {
                 bridge->write_drain_needed = true;
                 return NK_HTTP_ERROR_WOULD_BLOCK;
@@ -2335,8 +2415,8 @@ nk_result NK_CALL nk_http_server_stream_write(nk_http_server_request handle, con
             std::memcpy(wire.data(), data, static_cast<size_t>(size));
         }
 
-        const nk_result post_err =
-            nk::io::IoLoop::instance().post([bridge, wire = std::move(wire), framed_size]() mutable {
+        const nk_result post_err = nk::io::IoLoop::instance().post(
+            [bridge, wire = std::move(wire), framed_size]() mutable {
                 Connection *conn = bridge->io_conn;
                 if (!conn || conn->closing || conn->current_bridge != bridge) {
                     std::lock_guard lock(bridge->mutex);
@@ -2417,7 +2497,8 @@ nk_result NK_CALL nk_http_server_stream_end(nk_http_server_request handle) {
             if (bridge->connection_closed)
                 return fail(NK_HTTP_SERVER_ERROR_CLOSED, "HTTP client connection is closed");
             if (!bridge->response_started || !bridge->response_streaming || bridge->response_ended)
-                return fail(NK_ERROR_INVALID_REQUEST, "request does not have an active response stream");
+                return fail(NK_ERROR_INVALID_REQUEST,
+                            "request does not have an active response stream");
             bridge->response_ended = true;
             chunked = bridge->response_chunked;
         }
@@ -2467,7 +2548,8 @@ nk_result NK_CALL nk_http_server_respond_file(nk_http_server_request handle,
             if (bridge->connection_closed)
                 return fail(NK_HTTP_SERVER_ERROR_CLOSED, "HTTP client connection is closed");
             if (bridge->response_started)
-                return fail(NK_ERROR_INVALID_REQUEST, "response was already started for this request");
+                return fail(NK_ERROR_INVALID_REQUEST,
+                            "response was already started for this request");
             bridge->response_started = true;
             bridge->response_streaming = false;
         }

@@ -174,9 +174,9 @@ constexpr backend_contract platform_contract() {
 #else
     return {"fallback stub",
             cap(NK_CAP_RESOURCE_IO) | cap(NK_CAP_DYNAMIC_LIBRARY) | cap(NK_CAP_HTTP_SERVER),
-            k_known_capabilities & ~(cap(NK_CAP_RESOURCE_IO) | cap(NK_CAP_DYNAMIC_LIBRARY) |
-                                     cap(NK_CAP_HTTP_SERVER) | k_new_system_capabilities |
-                                     cap(NK_CAP_APPLICATION_MENU)),
+            k_known_capabilities &
+                ~(cap(NK_CAP_RESOURCE_IO) | cap(NK_CAP_DYNAMIC_LIBRARY) | cap(NK_CAP_HTTP_SERVER) |
+                  k_new_system_capabilities | cap(NK_CAP_APPLICATION_MENU)),
             cap(NK_CAP_APPLICATION_MENU), k_new_system_capabilities};
 #endif
 }

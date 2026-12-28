@@ -414,7 +414,8 @@ enum NK_ENUM(nk_event_kind) {
     NK_EVENT_PTY_READABLE = 960,
     /** PTY child exited; call nk_pty_exit_status for its status. */
     NK_EVENT_PTY_EXITED = 961,
-    /** An HTTP server received complete request headers; decode with nk_http_server_event_request. */
+    /** An HTTP server received complete request headers; decode with nk_http_server_event_request.
+     */
     NK_EVENT_HTTP_SERVER_REQUEST = 970,
     /** An HTTP server request body pull stream has data available or reached EOF. */
     NK_EVENT_HTTP_SERVER_BODY_DATA = 971,

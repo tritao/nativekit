@@ -99,7 +99,8 @@ std::string recv_http_response(int fd, std::string &carry, bool is_head = false)
         pos = headers.find("content-length:");
     if (pos != std::string::npos) {
         pos += 15;
-        while (pos < headers.size() && headers[pos] == ' ') ++pos;
+        while (pos < headers.size() && headers[pos] == ' ')
+            ++pos;
         cl = std::strtoull(headers.c_str() + pos, nullptr, 10);
     }
 
@@ -145,8 +146,7 @@ void pump_until_tick(std::atomic<bool> &done, Handler &&handler, TickFn &&tick) 
     }
 }
 
-template <typename Handler>
-void pump_until(std::atomic<bool> &done, Handler &&handler) {
+template <typename Handler> void pump_until(std::atomic<bool> &done, Handler &&handler) {
     pump_until_tick(done, std::forward<Handler>(handler), [] {});
 }
 
@@ -223,8 +223,7 @@ void test_basic_keepalive_and_pipelining() {
             hdr_val.assign(custom.value, custom.value_size);
 
         std::string body = "path=" + std::string(req.path, req.path_size) +
-                           ";query=" + std::string(req.query, req.query_size) +
-                           ";hdr=" + hdr_val;
+                           ";query=" + std::string(req.query, req.query_size) + ";hdr=" + hdr_val;
 
         nk_http_header resp_hdr{};
         resp_hdr.name = "Content-Type";
@@ -289,8 +288,8 @@ void test_streamed_upload_backpressure() {
         // 2) Chunked transfer-encoding upload (256 KiB in 16 KiB chunks)
         constexpr size_t k_chunked_total = 256u * 1024u;
         const uint64_t chunked_hash = fnv1a_step(k_fnv_offset, payload.data(), k_chunked_total);
-        std::string hdr2 =
-            "POST /upload-chunked HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        std::string hdr2 = "POST /upload-chunked HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: "
+                           "chunked\r\nConnection: close\r\n\r\n";
         assert(send_all(fd, hdr2.data(), hdr2.size()));
         for (size_t off = 0; off < k_chunked_total; off += 16384) {
             char chdr[32];
@@ -552,14 +551,14 @@ void test_file_response_and_range() {
         assert(std::memcmp(r2.data() + body_off, content.data() + 1000000, 1048576u) == 0);
 
         // 3) Suffix range GET (last 64 KiB)
-        std::string r3_req =
-            "GET /file HTTP/1.1\r\nHost: localhost\r\nRange: bytes=-65536\r\n\r\n";
+        std::string r3_req = "GET /file HTTP/1.1\r\nHost: localhost\r\nRange: bytes=-65536\r\n\r\n";
         assert(send_all(fd, r3_req.data(), r3_req.size()));
         std::string r3 = recv_http_response(fd, carry);
         assert(r3.find("HTTP/1.1 206 Partial Content") == 0);
         body_off = r3.find("\r\n\r\n") + 4;
         assert(r3.size() - body_off == 65536u);
-        assert(std::memcmp(r3.data() + body_off, content.data() + content.size() - 65536, 65536u) == 0);
+        assert(std::memcmp(r3.data() + body_off, content.data() + content.size() - 65536, 65536u) ==
+               0);
 
         // 4) Unsatisfiable Range -> 416
         std::string r4_req =
@@ -607,7 +606,8 @@ void test_file_response_and_range() {
     client.join();
     std::remove(file_path.c_str());
     assert(nk_http_server_destroy(server) == NK_OK);
-    std::printf("  [PASS] zero-copy uv_fs_sendfile full, Range 206, suffix Range, 416, HEAD, 404\n");
+    std::printf(
+        "  [PASS] zero-copy uv_fs_sendfile full, Range 206, suffix Range, 416, HEAD, 404\n");
 }
 
 void test_limits_and_malformed_isolation() {
@@ -727,7 +727,8 @@ void test_limits_and_malformed_isolation() {
     assert(nk_http_server_info_get(server, &info) == NK_OK);
     assert(info.rejected_requests >= 8);
     assert(nk_http_server_destroy(server) == NK_OK);
-    std::printf("  [PASS] all limit/malformed/timeout rejections (rejected=%llu) without impacting live client\n",
+    std::printf("  [PASS] all limit/malformed/timeout rejections (rejected=%llu) without impacting "
+                "live client\n",
                 static_cast<unsigned long long>(info.rejected_requests));
 }
 

@@ -95,7 +95,8 @@ enum NK_FLAGS(nk_http_server_file_flags) {
 typedef struct nk_http_server_options {
     uint32_t struct_size NK_STRUCT_SIZE;
     nk_http_server_flags flags;
-    /** Bind IPv4/IPv6 literal (e.g. "127.0.0.1", "0.0.0.0", "::1"). NULL defaults to "127.0.0.1". */
+    /** Bind IPv4/IPv6 literal (e.g. "127.0.0.1", "0.0.0.0", "::1"). NULL defaults to "127.0.0.1".
+     */
     const char *bind_host NK_NULLABLE_UTF8;
     /** TCP port to listen on; 0 selects an OS-assigned ephemeral port. */
     uint16_t port;
@@ -113,7 +114,8 @@ typedef struct nk_http_server_options {
     uint32_t reserved1;
     /** Maximum request body bytes (0 defaults to 16 MiB; UINT64_MAX disables the cap). */
     uint64_t max_body_bytes;
-    /** Per-request bounded pull-stream buffer size before read backpressure (0 defaults to 64 KiB). */
+    /** Per-request bounded pull-stream buffer size before read backpressure (0 defaults to 64 KiB).
+     */
     uint64_t body_buffer_bytes;
     /** Per-connection streamed write high-water mark before WOULD_BLOCK (0 defaults to 256 KiB). */
     uint64_t response_high_water_bytes;
@@ -246,21 +248,22 @@ NK_API nk_result NK_CALL nk_http_server_info_get(nk_http_server server,
                                                  nk_http_server_info *out_info NK_OUT);
 
 /** Decodes request metadata and borrowed views from an NK_EVENT_HTTP_SERVER_REQUEST event. */
-NK_API nk_result NK_CALL nk_http_server_event_request(
-    const nk_event *event, nk_http_server_request_info *out_info NK_OUT);
+NK_API nk_result NK_CALL nk_http_server_event_request(const nk_event *event,
+                                                      nk_http_server_request_info *out_info NK_OUT);
 
 /** Reads one header by index from a decoded request view. The view is event-owned. */
-NK_API nk_result NK_CALL nk_http_server_request_header(
-    const nk_http_server_request_info *info, uint32_t index, nk_http_header *out_header NK_OUT);
+NK_API nk_result NK_CALL nk_http_server_request_header(const nk_http_server_request_info *info,
+                                                       uint32_t index,
+                                                       nk_http_header *out_header NK_OUT);
 
 /** Finds the first header matching `name` (ASCII case-insensitive) in a decoded request view. */
-NK_API nk_result NK_CALL nk_http_server_request_find_header(
-    const nk_http_server_request_info *info, const char *name NK_UTF8,
-    nk_http_header *out_header NK_OUT);
+NK_API nk_result NK_CALL nk_http_server_request_find_header(const nk_http_server_request_info *info,
+                                                            const char *name NK_UTF8,
+                                                            nk_http_header *out_header NK_OUT);
 
 /** Queries the current pull-stream state of a request body. Thread-safe. */
-NK_API nk_result NK_CALL nk_http_server_body_info_get(
-    nk_http_server_request request, nk_http_server_body_info *out_info NK_OUT);
+NK_API nk_result NK_CALL nk_http_server_body_info_get(nk_http_server_request request,
+                                                      nk_http_server_body_info *out_info NK_OUT);
 
 /**
  * Reads currently buffered request body bytes without blocking.
@@ -268,25 +271,25 @@ NK_API nk_result NK_CALL nk_http_server_body_info_get(
  * Returns NK_OK with *out_read == 0 once the complete body has been consumed.
  * Resumes socket reads on the I/O thread when buffered bytes drop below the low-water mark.
  */
-NK_API nk_result NK_CALL nk_http_server_body_read(nk_http_server_request request,
-                                                  uint8_t *buffer, uint64_t size,
-                                                  uint64_t *out_read NK_OUT);
+NK_API nk_result NK_CALL nk_http_server_body_read(nk_http_server_request request, uint8_t *buffer,
+                                                  uint64_t size, uint64_t *out_read NK_OUT);
 
 /** Sends a complete response (headers + optional body) and finishes the request exchange. */
 NK_API nk_result NK_CALL nk_http_server_respond(nk_http_server_request request,
                                                 const nk_http_server_response *response);
 
 /** Begins a streamed HTTP response or Server-Sent Events channel. */
-NK_API nk_result NK_CALL nk_http_server_stream_begin(
-    nk_http_server_request request, const nk_http_server_stream_options *options);
+NK_API nk_result NK_CALL nk_http_server_stream_begin(nk_http_server_request request,
+                                                     const nk_http_server_stream_options *options);
 
 /**
  * Queues bytes onto a streamed response.
  * Returns NK_HTTP_ERROR_WOULD_BLOCK when pending writes reach response_high_water_bytes;
  * NK_EVENT_HTTP_SERVER_WRITE_DRAIN is posted once pending writes drain below the low-water mark.
  */
-NK_API nk_result NK_CALL nk_http_server_stream_write(
-    nk_http_server_request request, const void *data NK_IN_ARRAY(size), uint64_t size);
+NK_API nk_result NK_CALL nk_http_server_stream_write(nk_http_server_request request,
+                                                     const void *data NK_IN_ARRAY(size),
+                                                     uint64_t size);
 
 /**
  * Formats and queues one Server-Sent Event frame (`event:`, `id:`, `data:` lines + blank line).
@@ -301,8 +304,8 @@ NK_API nk_result NK_CALL nk_http_server_sse_send(nk_http_server_request request,
 NK_API nk_result NK_CALL nk_http_server_stream_end(nk_http_server_request request);
 
 /** Serves a local file (with optional HTTP Range support) entirely on the I/O thread. */
-NK_API nk_result NK_CALL nk_http_server_respond_file(
-    nk_http_server_request request, const nk_http_server_file_options *options);
+NK_API nk_result NK_CALL nk_http_server_respond_file(nk_http_server_request request,
+                                                     const nk_http_server_file_options *options);
 
 /** Aborts an active request and closes its TCP connection. */
 NK_API nk_result NK_CALL nk_http_server_request_abort(nk_http_server_request request);

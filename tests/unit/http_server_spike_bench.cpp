@@ -278,7 +278,8 @@ void run_forked_client_driver(uint16_t port, int report_fd, int k_ka_clients, in
                 if (!c.is_sse && c.woff == 0)
                     c.req_start_ns = now_ns();
                 while (c.woff < c.wbuf.size()) {
-                    ssize_t w = send(fd, c.wbuf.data() + c.woff, c.wbuf.size() - c.woff, MSG_NOSIGNAL);
+                    ssize_t w =
+                        send(fd, c.wbuf.data() + c.woff, c.wbuf.size() - c.woff, MSG_NOSIGNAL);
                     if (w > 0) {
                         c.woff += static_cast<size_t>(w);
                     } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -388,7 +389,8 @@ void run_forked_client_driver(uint16_t port, int report_fd, int k_ka_clients, in
         }
         if (got_any == k_sse_clients)
             break;
-        if (std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - sse_wait_start).count() >= 5)
+        if (std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - sse_wait_start)
+                .count() >= 5)
             break;
         int n = epoll_wait(ep, events.data(), static_cast<int>(events.size()), 50);
         for (int e = 0; e < n; ++e) {
@@ -446,7 +448,8 @@ void run_forked_client_driver(uint16_t port, int report_fd, int k_ka_clients, in
 void bench_1000_ka_and_1000_sse() {
     constexpr int k_ka_clients = 1000;
     constexpr int k_sse_clients = 1000;
-    constexpr int k_reqs_per_ka = 50; // 50,000 keep-alive requests while 1,000 SSE watchers stay live
+    constexpr int k_reqs_per_ka =
+        50; // 50,000 keep-alive requests while 1,000 SSE watchers stay live
 
     nk_http_server_options opts{};
     opts.struct_size = sizeof(opts);
@@ -549,16 +552,16 @@ void bench_1000_ka_and_1000_sse() {
     const double rps = static_cast<double>(rep.total_ka_requests) / secs;
     const double rss_delta_kb =
         (peak_rss_kb > rss_before_kb) ? static_cast<double>(peak_rss_kb - rss_before_kb) : 0.0;
-    const double kb_per_conn = peak_conns > 0 ? (rss_delta_kb / static_cast<double>(peak_conns)) : 0.0;
+    const double kb_per_conn =
+        peak_conns > 0 ? (rss_delta_kb / static_cast<double>(peak_conns)) : 0.0;
 
-    std::printf(
-        "BENCH_CONCURRENCY ka_clients=%d sse_watchers=%u/%d reqs=%llu rps=%.1f "
-        "p50_us=%.1f p95_us=%.1f p99_us=%.1f p999_us=%.1f "
-        "active_conns=%u rss_before_kb=%llu rss_peak_kb=%llu mem_per_conn_kb=%.2f\n",
-        k_ka_clients, rep.sse_watchers_ok, k_sse_clients,
-        static_cast<unsigned long long>(rep.total_ka_requests), rps, rep.p50_us, rep.p95_us,
-        rep.p99_us, rep.p999_us, peak_conns, static_cast<unsigned long long>(rss_before_kb),
-        static_cast<unsigned long long>(peak_rss_kb), kb_per_conn);
+    std::printf("BENCH_CONCURRENCY ka_clients=%d sse_watchers=%u/%d reqs=%llu rps=%.1f "
+                "p50_us=%.1f p95_us=%.1f p99_us=%.1f p999_us=%.1f "
+                "active_conns=%u rss_before_kb=%llu rss_peak_kb=%llu mem_per_conn_kb=%.2f\n",
+                k_ka_clients, rep.sse_watchers_ok, k_sse_clients,
+                static_cast<unsigned long long>(rep.total_ka_requests), rps, rep.p50_us, rep.p95_us,
+                rep.p99_us, rep.p999_us, peak_conns, static_cast<unsigned long long>(rss_before_kb),
+                static_cast<unsigned long long>(peak_rss_kb), kb_per_conn);
 
     assert(nk_http_server_destroy(server) == NK_OK);
 }
@@ -594,8 +597,9 @@ void bench_streamed_upload_hashing() {
     std::thread client([port = info.bound_port, &slab, expected_hash, &done, &upload_ns] {
         int fd = connect_blocking(port);
         uint64_t t0 = now_ns();
-        std::string hdr = "POST /hash HTTP/1.1\r\nHost: localhost\r\nContent-Length: " +
-                          std::to_string(k_total) + "\r\nConnection: close\r\n\r\n";
+        std::string hdr =
+            "POST /hash HTTP/1.1\r\nHost: localhost\r\nContent-Length: " + std::to_string(k_total) +
+            "\r\nConnection: close\r\n\r\n";
         assert(send_all_blocking(fd, hdr.data(), hdr.size()));
         for (size_t sent = 0; sent < k_total; sent += slab.size())
             assert(send_all_blocking(fd, slab.data(), slab.size()));
@@ -754,8 +758,7 @@ void bench_large_file_sendfile() {
 
         // 2) Full 64 MiB download
         t0 = now_ns();
-        std::string r2 =
-            "GET /asset.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        std::string r2 = "GET /asset.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
         assert(send_all_blocking(fd, r2.data(), r2.size()));
         hdrs.clear();
         got = 0;
