@@ -11,6 +11,7 @@
 #include "core/trace.hpp"
 #include "core/task.hpp"
 #include "io/io_loop.hpp"
+#include "io/io_net.hpp"
 #include "net/http_server.hpp"
 #include "net/net_backend.hpp"
 #if defined(NK_BACKEND_WEB)
@@ -82,8 +83,12 @@ bool valid_event_struct(const nk_event *event) {
 namespace nk::core {
 
 nk_capabilities optional_capabilities() noexcept {
-    return dynamic_library_capabilities() | nk::net::capabilities() |
-           nk::http_server::capabilities() | NK_CAP_TRANSPORT;
+    nk_capabilities capabilities = dynamic_library_capabilities() | nk::net::capabilities() |
+                                   nk::http_server::capabilities() | nk::io_net::capabilities();
+#if !defined(NK_HEADLESS)
+    capabilities |= NK_CAP_TRANSPORT;
+#endif
+    return capabilities;
 }
 
 nk_result require_ui_thread() noexcept {
@@ -274,6 +279,7 @@ void NK_CALL nk_shutdown(void) {
     nk::core::clear_frame_tickets();
     nk::net::shutdown();
     nk::http_server::shutdown();
+    nk::io_net::shutdown();
     nk::io::shutdown();
     nk::core::clear_app_tasks();
     /* Backend resources are still valid while system leases are released. */

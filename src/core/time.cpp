@@ -33,6 +33,11 @@ constexpr auto fast_pump_interval = std::chrono::milliseconds(10);
 std::chrono::milliseconds current_pump_interval() noexcept {
     return nk::backend::needs_fast_pump() ? fast_pump_interval : idle_pump_interval;
 }
+#elif defined(NK_HEADLESS)
+/* No platform queue to pump: every event and every nk_wake_events() wakes the wait itself. */
+std::chrono::milliseconds current_pump_interval() noexcept {
+    return std::chrono::milliseconds(1000);
+}
 #else
 std::chrono::milliseconds current_pump_interval() noexcept {
     return std::chrono::milliseconds(10);

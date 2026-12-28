@@ -149,6 +149,34 @@ if(UNIX AND NOT ANDROID AND NOT EMSCRIPTEN)
     set_tests_properties(http_server_contract PROPERTIES LABELS "network" TIMEOUT 60)
 endif()
 
+if(UNIX AND NOT ANDROID AND NOT EMSCRIPTEN)
+    add_executable(nativekit_io_net_contract_test unit/io_net_contract.cpp)
+    target_compile_features(nativekit_io_net_contract_test PRIVATE cxx_std_17)
+    target_link_libraries(nativekit_io_net_contract_test PRIVATE NativeKit::nativekit)
+    add_test(NAME io_net_contract COMMAND nativekit_io_net_contract_test)
+    set_tests_properties(io_net_contract PROPERTIES LABELS "network" TIMEOUT 120)
+endif()
+
+if(TARGET nativekit_io AND UNIX)
+    # The same contracts with the library for programs without windows.
+    foreach(contract http_server io_net)
+        add_executable(nativekit_io_${contract}_headless_test unit/${contract}_contract.cpp)
+        target_compile_features(nativekit_io_${contract}_headless_test PRIVATE cxx_std_17)
+        target_link_libraries(nativekit_io_${contract}_headless_test PRIVATE NativeKit::nativekit_io)
+        add_test(NAME ${contract}_contract_headless COMMAND nativekit_io_${contract}_headless_test)
+        set_tests_properties(${contract}_contract_headless PROPERTIES
+            LABELS "network;headless" TIMEOUT 120)
+    endforeach()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NK_BUILD_SHARED AND NOT NK_ENABLE_SANITIZERS)
+        add_test(NAME headless_link COMMAND ${CMAKE_COMMAND}
+            -DPROGRAM=$<TARGET_FILE:nativekit_io_io_net_headless_test>
+            -DLIBRARY=$<TARGET_FILE:nativekit_io>
+            -DNM=${CMAKE_NM}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/headless_link.cmake)
+        set_tests_properties(headless_link PROPERTIES LABELS "headless;linux" TIMEOUT 30)
+    endif()
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
     add_executable(nativekit_http_server_spike_bench unit/http_server_spike_bench.cpp)
     target_compile_features(nativekit_http_server_spike_bench PRIVATE cxx_std_17)
@@ -676,6 +704,12 @@ if(NK_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     if(TARGET nativekit_http_server_contract_test)
         list(APPEND sanitized_test_targets nativekit_http_server_contract_test)
     endif()
+    foreach(target nativekit_io_net_contract_test nativekit_io_io_net_headless_test
+            nativekit_io_http_server_headless_test)
+        if(TARGET ${target})
+            list(APPEND sanitized_test_targets ${target})
+        endif()
+    endforeach()
     if(TARGET nativekit_http_server_spike_bench)
         list(APPEND sanitized_test_targets nativekit_http_server_spike_bench)
     endif()

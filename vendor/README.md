@@ -17,7 +17,7 @@ Materia projects rather than NativeKit vendor dependencies.
 | `sokol` | Shared graphics implementation source |
 | `SDL_GameControllerDB` | Generated controller mapping database source |
 | `dlmalloc` | WebAssembly host allocator implementation |
-| `libuv` | Private native I/O event loop (ADR 0020, MIT) |
+| `libuv` | Private native I/O event loop (ADR 0020 and `0021-headless-async-io-subsystem.md`, MIT) |
 | `llhttp` | Private HTTP/1.1 parser for `nk_http_server` (ADR 0020, MIT) |
 
 Module-specific third-party submodules live under their owning module's `vendor/` directory:

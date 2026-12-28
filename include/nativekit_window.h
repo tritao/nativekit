@@ -122,7 +122,9 @@ enum NK_FLAGS(nk_capabilities) {
     /** The backend can load a local dynamic library and resolve its symbols. */
     NK_CAP_DYNAMIC_LIBRARY = UINT64_C(1) << 46,
     /** The backend can run a native HTTP/1.1 server on NativeKit's private I/O loop. */
-    NK_CAP_HTTP_SERVER = UINT64_C(1) << 47
+    NK_CAP_HTTP_SERVER = UINT64_C(1) << 47,
+    /** The backend has the TCP, UDP, pipe and host name functions of nativekit_io.h. */
+    NK_CAP_ASYNC_IO = UINT64_C(1) << 48
 #endif
 };
 

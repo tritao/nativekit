@@ -426,6 +426,20 @@ enum NK_ENUM(nk_event_kind) {
     /** An HTTP server request upgraded to a WebSocket received a whole message; decode with
      * nk_http_server_ws_event_message. */
     NK_EVENT_HTTP_SERVER_WS_MESSAGE = 974,
+    /** A TCP or pipe listener has connections to accept; source is the listener. */
+    NK_EVENT_IO_ACCEPT = 980,
+    /** A TCP or pipe connection was made; source is the connection. */
+    NK_EVENT_IO_CONNECTED = 981,
+    /** A connection or UDP socket has something to read, or a connection's peer sends no more. */
+    NK_EVENT_IO_DATA = 982,
+    /** A connection or UDP socket that would have blocked can be written to again. */
+    NK_EVENT_IO_WRITE_DRAIN = 983,
+    /** A connection is over: event.result is NK_OK when both sides finished, else why it could not
+     * be made or broke. */
+    NK_EVENT_IO_CLOSED = 984,
+    /** nk_dns_resolve() finished; request_id identifies it. Read the addresses with
+     * nk_dns_event_address. */
+    NK_EVENT_DNS_COMPLETE = 985,
     /** A native task reported copied progress data. */
     NK_EVENT_TASK_PROGRESS = 1100,
     /** A native task completed successfully with copied result data. */

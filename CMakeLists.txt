@@ -27,6 +27,14 @@ else()
     set(_nk_default_tests OFF)
 endif()
 option(NK_BUILD_SHARED "Build NativeKit as a shared library" ON)
+# Servers and command-line programs exist on desktop systems only; everywhere else the I/O functions
+# are in nativekit itself.
+if(ANDROID OR EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(_nk_default_headless OFF)
+else()
+    set(_nk_default_headless ON)
+endif()
+option(NK_BUILD_HEADLESS "Build nativekit_io, NativeKit without windows (ADR 0021)" ${_nk_default_headless})
 option(NK_BUILD_TESTS "Build NativeKit tests" ${_nk_default_tests})
 option(NK_BUILD_EXAMPLES "Build NativeKit examples" ${PROJECT_IS_TOP_LEVEL})
 if(NK_BUILD_TESTS AND NOT PROJECT_IS_TOP_LEVEL)
@@ -388,12 +396,19 @@ set_target_properties(nativekit PROPERTIES
 )
 
 if(EMSCRIPTEN)
-    target_sources(nativekit PRIVATE src/net/net_fetch.cpp src/net/http_server_unsupported.cpp)
+    target_sources(nativekit PRIVATE src/net/net_fetch.cpp src/net/http_server_unsupported.cpp
+        src/io/io_net_unsupported.cpp)
 else()
     include(cmake/Libuv.cmake)
     include(cmake/Llhttp.cmake)
     target_sources(nativekit PRIVATE
         src/io/io_loop.cpp
+        src/io/io_stream.cpp
+        src/io/io_support.cpp
+        src/io/dns.cpp
+        src/io/pipe.cpp
+        src/io/tcp.cpp
+        src/io/udp.cpp
         src/net/http_server.cpp
         $<TARGET_OBJECTS:nk_libuv>
         $<TARGET_OBJECTS:nk_llhttp>
@@ -479,6 +494,10 @@ endif()
 if(NK_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(nativekit PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(nativekit PRIVATE -fsanitize=address,undefined)
+endif()
+
+if(NK_BUILD_HEADLESS)
+    include(cmake/NativeKitIo.cmake)
 endif()
 
 if(NK_BUILD_TESTS)

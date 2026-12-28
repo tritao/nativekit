@@ -17,7 +17,8 @@ bool is_terminal_request_event(const QueuedEvent &event) {
     if (event.kind == NK_EVENT_TRANSPORT_CONNECTED || event.kind == NK_EVENT_TRANSPORT_ACCEPTED ||
         event.kind == NK_EVENT_TRANSPORT_CLOSED || event.kind == NK_EVENT_TRANSPORT_FAILED ||
         event.kind == NK_EVENT_HTTP_SERVER_REQUEST ||
-        event.kind == NK_EVENT_HTTP_SERVER_REQUEST_CLOSED ||
+        event.kind == NK_EVENT_HTTP_SERVER_REQUEST_CLOSED || event.kind == NK_EVENT_IO_CONNECTED ||
+        event.kind == NK_EVENT_IO_CLOSED || event.kind == NK_EVENT_DNS_COMPLETE ||
         /* Not terminal, but a stream may not lose a message. Each connection limits its own. */
         event.kind == NK_EVENT_HTTP_SERVER_WS_MESSAGE)
         return true;
@@ -68,7 +69,8 @@ bool is_persistent_readiness(nk_event_kind kind) {
      */
     return kind == NK_EVENT_HTTP_HEADERS || kind == NK_EVENT_HTTP_DATA_AVAILABLE ||
            kind == NK_EVENT_HTTP_SERVER_BODY_DATA || kind == NK_EVENT_HTTP_SERVER_WRITE_DRAIN ||
-           kind == NK_EVENT_FILE_WATCH_READY;
+           kind == NK_EVENT_IO_ACCEPT || kind == NK_EVENT_IO_DATA ||
+           kind == NK_EVENT_IO_WRITE_DRAIN || kind == NK_EVENT_FILE_WATCH_READY;
 }
 
 /* A watcher keeps at most one READY per directory waiting in the queue: a queued one stands for

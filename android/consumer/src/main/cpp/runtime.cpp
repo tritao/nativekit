@@ -86,7 +86,8 @@ Java_io_nativekit_consumer_MainActivity_nativeCapabilityContractProbe(JNIEnv *, 
         NK_CAP_KEEP_AWAKE | NK_CAP_DEVICE_ORIENTATION | NK_CAP_DISPLAY_ORIENTATION |
         NK_CAP_SURFACE_FRAME_CALLBACK | NK_CAP_SENSORS | NK_CAP_HAPTICS |
         NK_CAP_GAMEPAD_RUMBLE | NK_CAP_HTTP_CLIENT | NK_CAP_HTTP_STREAMING | NK_CAP_TRANSPORT |
-        NK_CAP_DYNAMIC_LIBRARY | NK_CAP_HTTP_SERVER;
+        NK_CAP_DYNAMIC_LIBRARY | NK_CAP_HTTP_SERVER |
+        NK_CAP_ASYNC_IO;
     return nk_get_capabilities() == expected ? 0 : 1;
 }
 

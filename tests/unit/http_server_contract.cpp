@@ -413,6 +413,11 @@ void test_sse_and_write_backpressure() {
         while (client_pause_reading.load(std::memory_order_acquire))
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
+        // With the small buffer Linux may send the megabytes it holds by now one window probe,
+        // 200 ms, at a time.
+        rcvbuf = 1024 * 1024;
+        setsockopt(bp_fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+
         std::string all;
         char tmp[8192];
         for (;;) {
@@ -895,7 +900,8 @@ void test_idle_deadline() {
         for (int i = 0; i < 8; ++i) {
             assert(send_all(fd, get.data(), get.size()));
             assert(recv_http_response(fd, carry).find("HTTP/1.1 200 OK") == 0);
-            std::this_thread::sleep_for(std::chrono::milliseconds(75));
+            if (i + 1 < 8)
+                std::this_thread::sleep_for(std::chrono::milliseconds(75));
         }
         const auto idle_since = std::chrono::steady_clock::now();
         char byte = 0;

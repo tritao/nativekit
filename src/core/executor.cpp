@@ -181,7 +181,7 @@ void unbind_main_thread() noexcept {
 }
 
 nk_result start_render_executor(nk_render_thread choice) noexcept {
-#if defined(NK_BACKEND_WEB)
+#if defined(NK_BACKEND_WEB) || defined(NK_HEADLESS)
     constexpr bool can_dedicate = false, can_share_ui = true;
 #elif defined(NK_BACKEND_GTK)
     constexpr bool can_dedicate = true, can_share_ui = true;

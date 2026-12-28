@@ -258,6 +258,12 @@ and consumers must not assume one exists. Current payloads are:
 | `NK_EVENT_HTTP_DATA_AVAILABLE` | HTTP stream | request ID | empty; pull bytes with `nk_http_stream_read()` |
 | `NK_EVENT_HTTP_PROGRESS` | HTTP request | request ID | `nk_http_progress` |
 | `NK_EVENT_HTTP_COMPLETE` | HTTP request | request ID | `nk_http_response`; terminal result in `event.result` |
+| `NK_EVENT_IO_ACCEPT` | TCP or pipe listener | none | empty; take connections with `nk_tcp_listener_accept()` or `nk_pipe_listener_accept()` |
+| `NK_EVENT_IO_CONNECTED` | TCP connection or pipe | none | empty |
+| `NK_EVENT_IO_DATA` | TCP connection, pipe or UDP socket | none | empty; pull bytes until `NK_IO_ERROR_WOULD_BLOCK` |
+| `NK_EVENT_IO_WRITE_DRAIN` | TCP connection, pipe or UDP socket | none | empty; a refused write can be repeated |
+| `NK_EVENT_IO_CLOSED` | TCP connection or pipe | none | empty; how it ended in `event.result` |
+| `NK_EVENT_DNS_COMPLETE` | none | request ID | addresses; read them with `nk_dns_event_address()` |
 | `NK_EVENT_KEY` | window or graphics surface | none | `nk_key_event` |
 | `NK_EVENT_TEXT_INPUT` | window or graphics surface | none | `nk_text_input_event` |
 | `NK_EVENT_TEXT_EDIT` | window or graphics surface | none | `nk_text_edit_event` followed by UTF-8 text |
@@ -1028,6 +1034,30 @@ loads libcurl when it is first needed and honors `SSL_CERT_FILE` and
 `nk_transport_query_capabilities()` omits `NK_TRANSPORT_CAP_SECURE_CLIENT` and
 `nk_transport_connect()` with `NK_TRANSPORT_SECURE` returns
 `NK_ERROR_UNSUPPORTED`.
+
+## Sockets, local pipes and host names
+
+`nativekit_io.h` has TCP, UDP, Unix domain sockets or Windows named pipes, and
+name resolution, on NativeKit's I/O thread. Query `NK_CAP_ASYNC_IO` first; Web
+does not report it. The functions can be called from any thread and do not
+wait for the network.
+
+Events announce that something can be done, and functions do it. After
+`NK_EVENT_IO_DATA`, read until `NK_IO_ERROR_WOULD_BLOCK`: the next bytes are
+announced only then. A connection buffers up to `read_high_water_bytes` and
+then leaves data in the kernel, which slows its peer down. A write is taken
+whole or, while `write_high_water_bytes` wait to be sent, refused with
+`NK_IO_ERROR_WOULD_BLOCK`; `NK_EVENT_IO_WRITE_DRAIN` then says when to repeat
+it. A handle stays valid after `NK_EVENT_IO_CLOSED` until it is closed.
+
+### Programs without windows
+
+Servers and command line tools link `NativeKit::nativekit_io` instead of
+`NativeKit::nativekit` (`find_package(NativeKit COMPONENTS io)`). It has the
+event queue, clock, tasks, executors, file resources, the HTTP client and
+server, and `nativekit_io.h`, with the same names and ABI, and loads no GTK,
+X11, Wayland or Cocoa. A process uses one of the two libraries, never both. See
+`decisions/0021-headless-async-io-subsystem.md`.
 
 ## URI resources and sharing
 

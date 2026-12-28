@@ -22,6 +22,8 @@
 #include "nativekit_transport.h"
 #include "nativekit_http_server.h"
 #include "nativekit/http_server.h"
+#include "nativekit_io.h"
+#include "nativekit/io.h"
 #include "nativekit_vulkan.h"
 #include "nativekit_webview.h"
 #include "nativekit_window.h"
@@ -118,6 +120,33 @@ _Static_assert(NK_HTTP_SERVER_REQ_WEBSOCKET == 16 && NK_HTTP_SERVER_WS_TEXT == 1
                    NK_HTTP_SERVER_WS_BINARY == 2,
                "HTTP server WebSocket values are stable");
 _Static_assert(NK_CAP_HTTP_SERVER == (UINT64_C(1) << 47), "HTTP server capability bit is stable");
+_Static_assert(NK_CAP_ASYNC_IO == (UINT64_C(1) << 48), "async I/O capability bit is stable");
+_Static_assert(sizeof(nk_tcp_listener) == sizeof(uint32_t) && sizeof(nk_tcp) == sizeof(uint32_t) &&
+                   sizeof(nk_udp) == sizeof(uint32_t) &&
+                   sizeof(nk_pipe_listener) == sizeof(uint32_t) &&
+                   sizeof(nk_pipe) == sizeof(uint32_t),
+               "I/O handles remain four-byte tokens");
+_Static_assert(NK_EVENT_IO_ACCEPT == 980 && NK_EVENT_IO_CONNECTED == 981 &&
+                   NK_EVENT_IO_DATA == 982 && NK_EVENT_IO_WRITE_DRAIN == 983 &&
+                   NK_EVENT_IO_CLOSED == 984 && NK_EVENT_DNS_COMPLETE == 985,
+               "I/O event kinds are stable");
+_Static_assert(NK_IO_ERROR_DNS == -300 && NK_IO_ERROR_CONNECTION == -301 &&
+                   NK_IO_ERROR_TIMEOUT == -302 && NK_IO_ERROR_CLOSED == -303 &&
+                   NK_IO_ERROR_ADDRESS_IN_USE == -304 && NK_IO_ERROR_WOULD_BLOCK == -305,
+               "I/O result codes are stable");
+_Static_assert(sizeof(nk_io_address) == 32 && offsetof(nk_io_address, port) == 8 &&
+                   offsetof(nk_io_address, scope_id) == 12 && offsetof(nk_io_address, bytes) == 16,
+               "I/O address ABI layout is stable");
+_Static_assert(sizeof(nk_io_stream_info) == 96 && offsetof(nk_io_stream_info, result) == 24 &&
+                   offsetof(nk_io_stream_info, local) == 32,
+               "I/O stream info ABI layout is stable");
+_Static_assert(sizeof(nk_udp_info) == 64 && offsetof(nk_udp_info, local) == 32,
+               "UDP info ABI layout is stable");
+_Static_assert(sizeof(void *) != 8 ||
+                   (sizeof(nk_tcp_listen_options) == 64 && sizeof(nk_tcp_connect_options) == 64 &&
+                    sizeof(nk_pipe_listen_options) == 56 && sizeof(nk_pipe_connect_options) == 48 &&
+                    sizeof(nk_udp_options) == 56),
+               "I/O option ABI layouts are stable");
 _Static_assert(NK_EVENT_MENU_ITEM_ACTIVATED == 510 && NK_EVENT_APPLICATION_QUIT_REQUESTED == 511,
                "menu event kinds are stable");
 _Static_assert(NK_ERROR_NOT_FOUND == -12 && NK_ERROR_PAYLOAD_TOO_LARGE == -13 &&
@@ -191,6 +220,25 @@ int main(void) {
     assert(nk_task_start(NULL, NULL, NULL, &abi_task) == NK_ERROR_INVALID_ARGUMENT);
     nk_task_state abi_task_state = NK_TASK_STATE_RUNNING;
     assert(nk_task_get_state(NK_INVALID_HANDLE, &abi_task_state) == NK_ERROR_INVALID_HANDLE);
+    nk_tcp abi_tcp = 1;
+    nk_tcp_connect_options tcp_options = {0};
+    nk_io_address io_address = {0};
+    io_address.struct_size = sizeof(io_address);
+    if (nk_get_capabilities() & NK_CAP_ASYNC_IO) {
+        assert(nk_tcp_connect(NULL, &abi_tcp) == NK_ERROR_INVALID_ARGUMENT);
+        assert(nk_tcp_connect(&tcp_options, &abi_tcp) == NK_ERROR_INVALID_ARGUMENT);
+        assert(nk_tcp_close(NK_INVALID_HANDLE) == NK_ERROR_INVALID_HANDLE);
+        assert(nk_io_address_parse("127.0.0.1", 80, &io_address) == NK_OK);
+        assert(io_address.family == NK_IO_FAMILY_IPV4 && io_address.port == 80 &&
+               io_address.bytes[0] == 127 && io_address.bytes[3] == 1);
+        char io_text[64] = {0};
+        uint32_t io_text_size = sizeof(io_text);
+        assert(nk_io_address_format(&io_address, io_text, &io_text_size) == NK_OK);
+        assert(strcmp(io_text, "127.0.0.1") == 0);
+    } else {
+        assert(nk_tcp_connect(&tcp_options, &abi_tcp) == NK_ERROR_UNSUPPORTED);
+        assert(nk_io_address_parse("127.0.0.1", 80, &io_address) == NK_ERROR_UNSUPPORTED);
+    }
     nk_system_info system_info = {0};
     system_info.struct_size = sizeof(system_info);
     assert(nk_system_get_info(&system_info) == NK_OK);

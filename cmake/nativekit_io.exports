@@ -1,0 +1,6 @@
+NATIVEKIT_IO_0 {
+    global:
+        nk_*;
+    local:
+        *;
+};
