@@ -1,9 +1,9 @@
-# ADR 0021: Headless async I/O: nativekit_io with TCP, UDP, local pipes and DNS
+# ADR 0024: Headless async I/O: nativekit_io with TCP, UDP, local pipes and DNS
 
 ## Status
 
-Accepted. Follows ADR 0020, whose I/O loop this builds on. (ADR 0021 "Shader
-toolchain" has the same number; the two are unrelated.)
+Accepted. Follows ADR 0020, whose I/O loop this builds on. (First numbered 0021,
+which ADR 0021 "Shader toolchain" has.)
 
 ## Context
 

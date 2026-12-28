@@ -1,4 +1,4 @@
-# Checks what a program and its nativekit_io load, and what the library exports (ADR 0021).
+# Checks what a program and its nativekit_io load, and what the library exports (ADR 0024).
 #   cmake -DPROGRAM=... -DLIBRARY=... -DNM=... -P headless_link.cmake
 
 foreach(file "${PROGRAM}" "${LIBRARY}")

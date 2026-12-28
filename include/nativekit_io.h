@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 /*
- * Asynchronous TCP, UDP, local pipes and host names on NativeKit's private I/O loop (ADR 0021).
+ * Asynchronous TCP, UDP, local pipes and host names on NativeKit's private I/O loop (ADR 0024).
  *
  * One model serves every resource here:
  *

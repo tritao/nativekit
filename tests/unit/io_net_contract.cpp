@@ -1,6 +1,6 @@
 /*
  * nativekit_io.h against itself on the loopback interface. The test uses public functions only, so
- * that it runs unchanged with nativekit and with nativekit_io (ADR 0021).
+ * that it runs unchanged with nativekit and with nativekit_io (ADR 0024).
  */
 #include "nativekit.h"
 #include "nativekit_io.h"

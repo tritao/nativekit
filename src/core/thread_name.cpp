@@ -23,8 +23,16 @@ void name_current_thread(const char *name) noexcept {
     char narrow[128];
     std::strncpy(narrow, name, sizeof(narrow) - 1);
     narrow[sizeof(narrow) - 1] = 0;
-    if (MultiByteToWideChar(CP_UTF8, 0, narrow, -1, wide, 128) > 0)
-        SetThreadDescription(GetCurrentThread(), wide);
+    if (MultiByteToWideChar(CP_UTF8, 0, narrow, -1, wide, 128) <= 0)
+        return;
+    /* Looked up, not linked: Windows has it since 10 version 1607, MinGW's headers only lately. */
+    using SetDescription = HRESULT(WINAPI *)(HANDLE, PCWSTR);
+    const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    const auto set_description = kernel ? reinterpret_cast<SetDescription>(reinterpret_cast<void *>(
+                                              GetProcAddress(kernel, "SetThreadDescription")))
+                                        : nullptr;
+    if (set_description)
+        set_description(GetCurrentThread(), wide);
 #elif defined(__APPLE__)
     char narrow[64];
     std::strncpy(narrow, name, sizeof(narrow) - 1);

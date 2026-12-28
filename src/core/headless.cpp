@@ -6,7 +6,7 @@
 #include "core/system_internal.hpp"
 
 /*
- * The backend of nativekit_io (ADR 0021): what the runtime asks of a platform and of the subsystems
+ * The backend of nativekit_io (ADR 0024): what the runtime asks of a platform and of the subsystems
  * that need one, for a program without windows.
  */
 

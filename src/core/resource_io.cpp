@@ -78,7 +78,7 @@ bool file_uri_path(const char *uri, std::string &path) {
 }
 
 std::shared_ptr<FileResourceStream> stream(nk_handle handle) {
-    return std::dynamic_pointer_cast<FileResourceStream>(
+    return std::static_pointer_cast<FileResourceStream>(
         nk::core::handles().get(handle, nk::core::ResourceType::resource_stream));
 }
 

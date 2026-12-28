@@ -1057,7 +1057,7 @@ Servers and command line tools link `NativeKit::nativekit_io` instead of
 event queue, clock, tasks, executors, file resources, the HTTP client and
 server, and `nativekit_io.h`, with the same names and ABI, and loads no GTK,
 X11, Wayland or Cocoa. A process uses one of the two libraries, never both. See
-`decisions/0021-headless-async-io-subsystem.md`.
+`decisions/0024-headless-async-io-subsystem.md`.
 
 ## URI resources and sharing
 
