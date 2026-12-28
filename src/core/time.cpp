@@ -68,6 +68,7 @@ nk_result wait_until(const Clock::time_point *deadline) {
     const auto sequence = nk::core::wake_sequence();
     for (;;) {
         nk::backend::pump_events();
+        nk::core::rearm_event_wake();
         /* A task queued after the caller last polled already spent its wake before `sequence` was
          * read. Waiting would strand it until the timeout: a render completion that lands there
          * holds the next frame for a full wait. */

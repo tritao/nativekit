@@ -1,6 +1,6 @@
 #include "core/handle_registry.hpp"
 
-#include <limits>
+#include <utility>
 
 namespace nk::core {
 
@@ -20,21 +20,59 @@ nk_handle HandleRegistry::insert(ResourceType type, std::shared_ptr<Resource> re
     if (type == ResourceType::none || !resource)
         return NK_INVALID_HANDLE;
     std::lock_guard lock(mutex_);
-    for (std::uint32_t index = 0; index < slots_.size(); ++index) {
-        auto &slot = slots_[index];
-        if (!slot.resource && !slot.retired) {
-            slot.type = type;
-            slot.resource = std::move(resource);
-            return encode(index, slot.generation);
-        }
-    }
-    if (slots_.size() >= index_mask)
+    std::uint32_t index = free_head_;
+    if (index != no_slot) {
+        free_head_ = slots_[index].next;
+    } else if (quarantine_count_ != 0 &&
+               (quarantine_count_ >= quarantine_slots_ || slots_.size() >= index_mask)) {
+        index = take_quarantined_slot();
+    } else if (slots_.size() < index_mask) {
+        index = static_cast<std::uint32_t>(slots_.size());
+        slots_.emplace_back();
+    } else {
         return NK_INVALID_HANDLE;
-    slots_.push_back(Slot{});
-    auto &slot = slots_.back();
+    }
+    auto &slot = slots_[index];
+    slot.next = no_slot;
     slot.type = type;
     slot.resource = std::move(resource);
-    return encode(static_cast<std::uint32_t>(slots_.size() - 1), slot.generation);
+    return encode(index, slot.generation);
+}
+
+std::uint32_t HandleRegistry::take_quarantined_slot() {
+    const std::uint32_t index = quarantine_head_;
+    quarantine_head_ = slots_[index].next;
+    if (quarantine_head_ == no_slot)
+        quarantine_tail_ = no_slot;
+    --quarantine_count_;
+    return index;
+}
+
+std::shared_ptr<Resource> HandleRegistry::release_slot(std::uint32_t index) {
+    auto &slot = slots_[index];
+    auto released = std::move(slot.resource);
+    slot.resource.reset();
+    slot.type = ResourceType::none;
+    if (slot.generation < max_generation) {
+        ++slot.generation;
+        slot.next = free_head_;
+        free_head_ = index;
+        return released;
+    }
+    slot.generation = 1;
+    slot.next = no_slot;
+    if (quarantine_tail_ == no_slot)
+        quarantine_head_ = index;
+    else
+        slots_[quarantine_tail_].next = index;
+    quarantine_tail_ = index;
+    ++quarantine_count_;
+    return released;
+}
+
+std::size_t HandleRegistry::slot_count() const {
+    std::lock_guard lock(mutex_);
+    return slots_.size();
 }
 
 std::shared_ptr<Resource> HandleRegistry::get(nk_handle handle, ResourceType type) const {
@@ -70,16 +108,10 @@ bool HandleRegistry::erase(nk_handle handle, ResourceType type) {
         const auto index = decode_index(handle);
         if (index >= slots_.size())
             return false;
-        auto &slot = slots_[index];
+        const auto &slot = slots_[index];
         if (!slot.resource || slot.generation != decode_generation(handle) || slot.type != type)
             return false;
-        released = std::move(slot.resource);
-        slot.type = ResourceType::none;
-        if (slot.generation == max_generation) {
-            slot.retired = true;
-        } else {
-            ++slot.generation;
-        }
+        released = release_slot(index);
     }
     // Resource teardown may take subsystem locks or re-enter this registry.
     // Invalidate the handle under the lock, then release ownership outside it.
@@ -91,17 +123,9 @@ void HandleRegistry::clear() {
     {
         std::lock_guard lock(mutex_);
         released.reserve(slots_.size());
-        for (auto &slot : slots_) {
-            if (slot.resource)
-                released.push_back(std::move(slot.resource));
-            slot.type = ResourceType::none;
-            if (slot.retired)
-                continue;
-            if (slot.generation == max_generation) {
-                slot.retired = true;
-            } else {
-                ++slot.generation;
-            }
+        for (std::uint32_t index = 0; index < slots_.size(); ++index) {
+            if (slots_[index].resource)
+                released.push_back(release_slot(index));
         }
     }
     // All old handles are invalid before any destructor runs. Retain slot

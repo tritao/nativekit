@@ -385,6 +385,38 @@ int main() {
     NK_CHECK(after_exhaustion != stale);
     NK_CHECK(!generation_handles.get(stale, nk::core::ResourceType::window));
 
+    /* Slots with no generations left are used again, but only once enough of them wait: the table
+     * stays bounded, and a stale handle stays invalid for quarantine * generations inserts. */
+    {
+        constexpr std::uint32_t quarantine = 4;
+        constexpr int generations = 4095;
+        nk::core::HandleRegistry recycled(quarantine);
+        const auto resource = std::make_shared<Dummy>();
+        const auto live = recycled.insert(nk::core::ResourceType::window, resource);
+        const auto old = recycled.insert(nk::core::ResourceType::window, resource);
+        NK_CHECK(recycled.erase(old, nk::core::ResourceType::window));
+        for (int cycle = 1; cycle != static_cast<int>(quarantine) * generations; ++cycle) {
+            const auto current = recycled.insert(nk::core::ResourceType::window, resource);
+            NK_CHECK(current != NK_INVALID_HANDLE && current != old && current != live);
+            NK_CHECK(!recycled.get(old, nk::core::ResourceType::window));
+            NK_CHECK(!recycled.erase(old, nk::core::ResourceType::window));
+            NK_CHECK(recycled.erase(current, nk::core::ResourceType::window));
+        }
+        NK_CHECK(recycled.slot_count() == quarantine + 1);
+        for (int cycle = 0; cycle != 200000; ++cycle) {
+            const auto current = recycled.insert(nk::core::ResourceType::window, resource);
+            NK_CHECK(current != NK_INVALID_HANDLE && current != live);
+            NK_CHECK(recycled.get(current, nk::core::ResourceType::window));
+            NK_CHECK(recycled.erase(current, nk::core::ResourceType::window));
+            NK_CHECK(!recycled.get(current, nk::core::ResourceType::window));
+        }
+        NK_CHECK(recycled.slot_count() <= quarantine + 2);
+        NK_CHECK(recycled.get(live, nk::core::ResourceType::window));
+        recycled.clear();
+        NK_CHECK(!recycled.get(live, nk::core::ResourceType::window));
+        NK_CHECK(recycled.insert(nk::core::ResourceType::window, resource) != live);
+    }
+
     nk::core::EventQueue queue(1);
     nk::core::QueuedEvent queued;
     queued.kind = NK_EVENT_WEBVIEW_MESSAGE;

@@ -470,6 +470,8 @@ nk_result dispatch_to_app(nk_task_fn fn, void *user_data) noexcept {
 }
 
 void drain_app_tasks() noexcept {
+    if (!app_tasks_pending())
+        return; // Every poll comes here: an empty deque is two allocations on libstdc++.
     std::deque<AppTask> batch;
     {
         std::lock_guard lock(task_mutex);

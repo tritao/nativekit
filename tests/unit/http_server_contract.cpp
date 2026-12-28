@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -732,6 +733,189 @@ void test_limits_and_malformed_isolation() {
                 static_cast<unsigned long long>(info.rejected_requests));
 }
 
+nk_http_server start_server(const nk_http_server_options &opts, uint16_t &port) {
+    nk_http_server server = NK_INVALID_HANDLE;
+    assert(nk_http_server_create(&opts, &server) == NK_OK);
+    nk_http_server_info info{};
+    info.struct_size = sizeof(info);
+    assert(nk_http_server_info_get(server, &info) == NK_OK);
+    port = info.bound_port;
+    return server;
+}
+
+void respond_text(nk_http_server_request request, std::string_view body) {
+    nk_http_server_response resp{};
+    resp.struct_size = sizeof(resp);
+    resp.status_code = 200;
+    resp.body = body.data();
+    resp.body_size = body.size();
+    assert(nk_http_server_respond(request, &resp) == NK_OK);
+}
+
+// Each request takes a handle. A server must neither run out of them nor slow down looking for one:
+// the handle table stays as small as the requests in flight, and a finished request's handle fails.
+void test_request_handles_are_recycled() {
+    nk_http_server_options opts{};
+    opts.struct_size = sizeof(opts);
+    uint16_t port = 0;
+    const nk_http_server server = start_server(opts, port);
+
+    constexpr uint32_t k_requests = 60000; // About 15 slots' worth of 4,095 generations.
+    constexpr uint32_t k_batch = 100;
+    constexpr uint32_t k_slot_mask = (1u << 20) - 1u;
+    std::atomic<bool> done{false};
+    std::thread client([port, &done] {
+        const int fd = connect_tcp(port);
+        std::string carry;
+        std::string batch;
+        for (uint32_t i = 0; i < k_batch; ++i)
+            batch += "GET /n HTTP/1.1\r\nHost: x\r\n\r\n";
+        for (uint32_t sent = 0; sent < k_requests; sent += k_batch) {
+            assert(send_all(fd, batch.data(), batch.size()));
+            for (uint32_t i = 0; i < k_batch; ++i) {
+                const std::string r = recv_http_response(fd, carry);
+                assert(r.find("HTTP/1.1 200 OK") == 0 && r.substr(r.size() - 2) == "ok");
+            }
+        }
+        close(fd);
+        done.store(true, std::memory_order_release);
+    });
+
+    uint32_t handled = 0;
+    uint32_t highest_slot = 0;
+    nk_http_server_request first = NK_INVALID_HANDLE;
+    pump_until(done, [&](const nk_event &ev) {
+        if (ev.kind != NK_EVENT_HTTP_SERVER_REQUEST)
+            return;
+        nk_http_server_request_info req{};
+        req.struct_size = sizeof(req);
+        assert(nk_http_server_event_request(&ev, &req) == NK_OK);
+        highest_slot = std::max(highest_slot, req.request & k_slot_mask);
+        if (first == NK_INVALID_HANDLE)
+            first = req.request;
+        else
+            assert(req.request != first);
+        respond_text(req.request, "ok");
+        ++handled;
+    });
+    client.join();
+    assert(handled == k_requests);
+    assert(highest_slot < 100);
+    nk_http_server_body_info body{};
+    body.struct_size = sizeof(body);
+    assert(nk_http_server_body_info_get(first, &body) == NK_ERROR_INVALID_HANDLE);
+    assert(nk_http_server_destroy(server) == NK_OK);
+    std::printf("  [PASS] %u requests on recycled handles (highest slot %u)\n", handled,
+                highest_slot);
+}
+
+void test_headers_partial_writes_and_early_answers() {
+    nk_http_server_options opts{};
+    opts.struct_size = sizeof(opts);
+    uint16_t port = 0;
+    const nk_http_server server = start_server(opts, port);
+    std::string big(8u * 1024u * 1024u, '\0');
+    for (size_t i = 0; i < big.size(); ++i)
+        big[i] = static_cast<char>('a' + (i * 7u + (i >> 12)) % 26u);
+
+    std::atomic<bool> done{false};
+    std::thread client([port, &big, &done] {
+        const int fd = connect_tcp(port);
+        std::string carry;
+        // 1) A header without a value, and every byte in a packet of its own.
+        const std::string split = "GET /headers?q HTTP/1.1\r\nHost: x\r\nX-Empty:\r\n"
+                                  "X-Last:  last value \r\n\r\n";
+        for (const char c : split)
+            assert(send_all(fd, &c, 1));
+        const std::string r1 = recv_http_response(fd, carry);
+        assert(r1.find("Host=x;X-Empty=;X-Last=last value") != std::string::npos);
+
+        // 2) More than the socket takes at once, read slowly; then the connection goes on.
+        const std::string get_big = "GET /big HTTP/1.1\r\nHost: x\r\n\r\n";
+        assert(send_all(fd, get_big.data(), get_big.size()));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const std::string r2 = recv_http_response(fd, carry);
+        const size_t body_at = r2.find("\r\n\r\n") + 4;
+        assert(r2.find("Connection: keep-alive\r\n") < body_at);
+        assert(r2.compare(body_at, std::string::npos, big) == 0);
+
+        // 3) An answer before the body arrived: the connection can't be used again.
+        const std::string early =
+            "POST /early HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\npart";
+        assert(send_all(fd, early.data(), early.size()));
+        const std::string r3 = recv_http_response(fd, carry);
+        assert(r3.find("Connection: close\r\n\r\nearly") != std::string::npos);
+        char byte = 0;
+        assert(recv(fd, &byte, 1, 0) <= 0);
+        close(fd);
+        done.store(true, std::memory_order_release);
+    });
+
+    pump_until(done, [&](const nk_event &ev) {
+        if (ev.kind != NK_EVENT_HTTP_SERVER_REQUEST)
+            return;
+        nk_http_server_request_info req{};
+        req.struct_size = sizeof(req);
+        assert(nk_http_server_event_request(&ev, &req) == NK_OK);
+        const std::string_view path(req.path, req.path_size);
+        if (path == "/big") {
+            respond_text(req.request, big);
+        } else if (path == "/early") {
+            respond_text(req.request, "early");
+        } else {
+            std::string text;
+            for (uint32_t i = 0; i < req.header_count; ++i) {
+                nk_http_header h{};
+                assert(nk_http_server_request_header(&req, i, &h) == NK_OK);
+                text += std::string(i ? ";" : "") + std::string(h.name, h.name_size) + "=" +
+                        std::string(h.value, h.value_size);
+            }
+            respond_text(req.request, text);
+        }
+    });
+    client.join();
+    assert(nk_http_server_destroy(server) == NK_OK);
+    std::printf("  [PASS] split and empty headers, partial writes, answers before the body\n");
+}
+
+// The idle deadline moves with each request: an active connection outlives it, an idle one ends.
+void test_idle_deadline() {
+    nk_http_server_options opts{};
+    opts.struct_size = sizeof(opts);
+    opts.idle_timeout_ms = 300;
+    uint16_t port = 0;
+    const nk_http_server server = start_server(opts, port);
+    std::atomic<bool> done{false};
+    std::thread client([port, &done] {
+        const int fd = connect_tcp(port);
+        std::string carry;
+        const std::string get = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+        for (int i = 0; i < 8; ++i) {
+            assert(send_all(fd, get.data(), get.size()));
+            assert(recv_http_response(fd, carry).find("HTTP/1.1 200 OK") == 0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(75));
+        }
+        const auto idle_since = std::chrono::steady_clock::now();
+        char byte = 0;
+        assert(recv(fd, &byte, 1, 0) == 0);
+        const auto idle = std::chrono::steady_clock::now() - idle_since;
+        assert(idle > std::chrono::milliseconds(150) && idle < std::chrono::seconds(4));
+        close(fd);
+        done.store(true, std::memory_order_release);
+    });
+    pump_until(done, [&](const nk_event &ev) {
+        if (ev.kind != NK_EVENT_HTTP_SERVER_REQUEST)
+            return;
+        nk_http_server_request_info req{};
+        req.struct_size = sizeof(req);
+        assert(nk_http_server_event_request(&ev, &req) == NK_OK);
+        respond_text(req.request, "ok");
+    });
+    client.join();
+    assert(nk_http_server_destroy(server) == NK_OK);
+    std::printf("  [PASS] idle deadline moves with activity\n");
+}
+
 } // namespace
 
 int main() {
@@ -748,6 +932,9 @@ int main() {
     test_sse_and_write_backpressure();
     test_file_response_and_range();
     test_limits_and_malformed_isolation();
+    test_request_handles_are_recycled();
+    test_headers_partial_writes_and_early_answers();
+    test_idle_deadline();
 
     nk_shutdown();
 

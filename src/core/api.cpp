@@ -40,12 +40,39 @@ std::atomic<std::uint64_t> active_generation{0};
 std::atomic<std::uint64_t> event_wake_sequence{0};
 std::mutex event_wake_mutex;
 std::condition_variable event_wake_condition;
+/* Set by the push that wakes the application thread, cleared by that thread before it looks at the
+ * queue for the last time. Pushes in between need no wake: that look finds them. */
+std::atomic<bool> event_wake_pending{false};
 constexpr std::uint32_t default_queue_capacity = 1024;
 /* Polls answered from the queue since the last pump; nk_poll_event runs on the UI thread only. */
 std::uint32_t polls_since_pump = 0;
 constexpr std::uint32_t max_polls_between_pumps = 64;
 std::mutex shutdown_hook_mutex;
 std::vector<nk::core::RuntimeShutdownHook> shutdown_hooks;
+
+nk_result queue_event(nk::core::QueuedEvent event, bool &coalesced) noexcept {
+    if (event.kind == NK_EVENT_SURFACE_LOST)
+        nk::core::mark_surface_frames_lost(event.source);
+    coalesced = false;
+    nk_result result = NK_ERROR_NOT_INITIALIZED;
+    {
+        std::lock_guard lock(state_mutex);
+        if (event_queue) {
+#if NK_ENABLE_NO_EXCEPTIONS
+            result = event_queue->push(std::move(event), &coalesced);
+#else
+            try {
+                result = event_queue->push(std::move(event), &coalesced);
+            } catch (const std::bad_alloc &) {
+                result = NK_ERROR_OUT_OF_MEMORY;
+            } catch (...) {
+                result = NK_ERROR_UNKNOWN;
+            }
+#endif
+        }
+    }
+    return result;
+}
 
 bool valid_event_struct(const nk_event *event) {
     return event && event->struct_size >= sizeof(nk_event);
@@ -75,35 +102,40 @@ nk_result push_event(QueuedEvent event) noexcept {
 }
 
 nk_result push_event(QueuedEvent event, bool &coalesced) noexcept {
-    if (event.kind == NK_EVENT_SURFACE_LOST)
-        mark_surface_frames_lost(event.source);
-    coalesced = false;
-    nk_result result = NK_ERROR_NOT_INITIALIZED;
-    {
-        std::lock_guard lock(state_mutex);
-        if (event_queue) {
-#if NK_ENABLE_NO_EXCEPTIONS
-            result = event_queue->push(std::move(event), &coalesced);
-#else
-            try {
-                result = event_queue->push(std::move(event), &coalesced);
-            } catch (const std::bad_alloc &) {
-                result = NK_ERROR_OUT_OF_MEMORY;
-            } catch (...) {
-                result = NK_ERROR_UNKNOWN;
-            }
-#endif
-        }
-    }
-    if (result == NK_OK && !coalesced) {
-        event_wake_condition.notify_all();
-#if defined(NK_BACKEND_GTK) || defined(NK_BACKEND_WINDOWS)
-        nk::backend::wake_event_wait();
-#elif defined(NK_BACKEND_WEB)
-        nk::web::wake_app();
-#endif
-    }
+    const nk_result result = queue_event(std::move(event), coalesced);
+    if (result == NK_OK && !coalesced)
+        wake_for_events();
     return result;
+}
+
+nk_result push_event_deferring_wake(QueuedEvent event) noexcept {
+    bool coalesced = false;
+    return queue_event(std::move(event), coalesced);
+}
+
+void wake_for_events() noexcept {
+#if defined(NK_BACKEND_WEB)
+    /* The browser host schedules its next tick from this call: it keeps every one. */
+    event_wake_condition.notify_all();
+    nk::web::wake_app();
+#else
+    if (event_wake_pending.exchange(true, std::memory_order_acq_rel))
+        return;
+    {
+        /* A waiter between its check and its sleep holds the mutex: the notification waits. */
+        std::lock_guard lock(event_wake_mutex);
+    }
+    event_wake_condition.notify_all();
+#if defined(NK_BACKEND_GTK) || defined(NK_BACKEND_WINDOWS)
+    nk::backend::wake_event_wait();
+#endif
+#endif
+}
+
+void rearm_event_wake() noexcept {
+    /* An exchange, not a store: it synchronizes with every push that saw the flag set, so the check
+     * that follows sees their events. */
+    event_wake_pending.exchange(false, std::memory_order_acq_rel);
 }
 
 nk_request_id next_request_id() noexcept {
@@ -293,6 +325,10 @@ nk_result NK_CALL nk_poll_event(nk_event *event) {
     {
         std::lock_guard lock(state_mutex);
         result = event_queue->poll(*event, &os_time_ns);
+        if (result == NK_OK && event->kind == NK_EVENT_NONE) {
+            nk::core::rearm_event_wake();
+            result = event_queue->poll(*event, &os_time_ns);
+        }
     }
     if (result == NK_OK) {
         switch (event->kind) {

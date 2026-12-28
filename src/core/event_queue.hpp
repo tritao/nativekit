@@ -4,11 +4,36 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <vector>
 
 namespace nk::core {
+
+/** Event payload bytes in the allocation the polled nk_event will own. */
+struct EventBuffer {
+    std::unique_ptr<std::byte[]> bytes;
+    std::size_t size = 0;
+
+    EventBuffer() = default;
+    explicit EventBuffer(std::size_t byte_count)
+        : bytes(new std::byte[byte_count]), size(byte_count) {}
+    EventBuffer(EventBuffer &&) noexcept = default;
+    EventBuffer &operator=(EventBuffer &&) noexcept = default;
+    EventBuffer(const EventBuffer &other) {
+        if (!other.bytes)
+            return;
+        *this = EventBuffer(other.size);
+        std::memcpy(bytes.get(), other.bytes.get(), size);
+    }
+    EventBuffer &operator=(const EventBuffer &other) {
+        if (this != &other)
+            *this = EventBuffer(other);
+        return *this;
+    }
+};
 
 struct QueuedEvent {
     nk_event_kind kind = NK_EVENT_NONE;
@@ -18,9 +43,14 @@ struct QueuedEvent {
     nk_result result = NK_OK;
     std::uint32_t data_count = 0;
     std::vector<std::byte> data;
+    /** The payload when it is built in place, instead of `data`: polling hands it over without a
+     * copy. Only for kinds the queue neither coalesces nor compares. */
+    EventBuffer buffer;
     /** When the OS stamped the input behind this event, on nk_time_now_ns()'s clock; 0 when unknown
      * or not an input. */
     std::uint64_t os_time_ns = 0;
+
+    std::size_t payload_size() const noexcept { return buffer.bytes ? buffer.size : data.size(); }
 };
 
 class EventQueue {

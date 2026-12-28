@@ -132,6 +132,56 @@ Linux x86_64 (Release and ASan+UBSan+LSan):
 
 Windows and macOS spike runs remain before migrating existing subsystems.
 
+### The hop between the two threads
+
+A request crosses to the application thread and its answer crosses back, so
+the hop's cost is the server's. These rules keep it small:
+
+- **One wake for a batch.** The loop queues events without waking the
+  application, then wakes it once: when 32 events wait, or before the loop
+  blocks. A push skips the wake while an earlier one is unanswered, that is,
+  until the application has found its queue empty or is about to block. This
+  holds for every producer of events, not only for HTTP. Web keeps a wake for
+  each event: its host schedules ticks from them.
+- **Commands are plain records**: a function, a reference and a word, in two
+  buffers the loop swaps. Only the first command after the loop has caught up
+  calls `uv_async_send`.
+- **Responses are formatted once**, on the application thread, in a buffer the
+  connection reuses. The I/O thread hands it to `uv_try_write`; a write request
+  is allocated only for what the socket did not take.
+- **Request events are built in place.** The buffer the loop fills is the one
+  `nk_poll_event` returns.
+- **A connection's timer moves only when it would fire too late.** Requests
+  move a deadline; a timer that fires early starts again for the rest.
+
+Handles are 32 bits: 20 of slot, 12 of generation. The registry reuses a freed
+slot at once, and a slot whose 4,095 generations are used up only when 65,536
+such slots wait. Its table is therefore bounded, insertion takes the same time
+after any number of requests, and a stale handle can only match a new one of
+the same type after at least 268 million later handles.
+
+### Several loops (Phase 2 design, not built)
+
+One loop carries every connection. More loops should pay once a program needs
+more than one core, but that is not shown yet: given a second core, the C
+server of Haxeon's `benchmarks/http-server` went from 251,000 to 272,000
+requests a second and still used about one core of CPU time, near the most its
+one-thread driver has reached (291,000). Measure first, with a driver that can
+load several cores.
+
+- `nk_http_server_options` gains `io_loops` at its end, read only when
+  `struct_size` covers it. 0 and 1 mean one loop.
+- Each loop is a thread with its own `uv_loop_t`, listener and connections,
+  which never move. A request's bridge names its loop, and answers go there.
+- On Linux every listener binds with `UV_TCP_REUSEPORT` and the kernel spreads
+  the connections. Where libuv has no such flag (macOS, Windows), one loop
+  accepts and hands sockets out in turn. The first listener settles port 0.
+- `SO_REUSEPORT` also lets a second process of the same user bind the port, so
+  the "address in use" error is lost: it is set only for more than one loop.
+- `max_connections` is the server's, checked with one atomic at accept.
+- Events still go to one application thread through one queue. Past what that
+  thread can answer, the way on is several processes behind one port.
+
 ## Consequences
 
 - libuv and llhttp become vendored native dependencies, both MIT.

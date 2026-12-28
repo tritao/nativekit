@@ -822,6 +822,84 @@ void bench_large_file_sendfile() {
     assert(nk_http_server_destroy(server) == NK_OK);
 }
 
+// ---------------------------------------------------------------------------
+// 5. The rate must not depend on how many requests a server has answered
+// ---------------------------------------------------------------------------
+void bench_aging() {
+    // NK_HTTP_AGING_REQUESTS=5000000 for a real check; the default only exercises the path.
+    const char *wanted = std::getenv("NK_HTTP_AGING_REQUESTS");
+    constexpr uint64_t k_batch = 100;
+    constexpr uint64_t k_windows = 10;
+    const uint64_t batches = std::max<uint64_t>(
+        1, (wanted ? std::strtoull(wanted, nullptr, 10) : 100000u) / (k_batch * k_windows));
+    nk_http_server_options opts{};
+    opts.struct_size = sizeof(opts);
+    nk_http_server server = NK_INVALID_HANDLE;
+    assert(nk_http_server_create(&opts, &server) == NK_OK);
+    nk_http_server_info info{};
+    info.struct_size = sizeof(info);
+    assert(nk_http_server_info_get(server, &info) == NK_OK);
+
+    double rates[k_windows] = {};
+    std::atomic<bool> done{false};
+    std::thread client([port = info.bound_port, batches, &rates, &done] {
+        const int fd = connect_blocking(port);
+        std::string requests;
+        std::string expected;
+        for (uint64_t i = 0; i < k_batch; ++i) {
+            requests += "GET /a HTTP/1.1\r\nHost: x\r\n\r\n";
+            expected += "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok";
+        }
+        std::string got(expected.size(), '\0');
+        for (double &rate : rates) {
+            const uint64_t t0 = now_ns();
+            for (uint64_t b = 0; b < batches; ++b) {
+                assert(send_all_blocking(fd, requests.data(), requests.size()));
+                assert(recv(fd, got.data(), got.size(), MSG_WAITALL) ==
+                       static_cast<ssize_t>(got.size()));
+                assert(got == expected);
+            }
+            rate =
+                static_cast<double>(batches * k_batch) * 1e9 / static_cast<double>(now_ns() - t0);
+        }
+        close(fd);
+        done.store(true, std::memory_order_release);
+    });
+
+    uint32_t highest_slot = 0;
+    nk_event ev{};
+    ev.struct_size = sizeof(ev);
+    while (!done.load(std::memory_order_acquire)) {
+        (void)nk_wait_events_timeout(0.005);
+        for (;;) {
+            assert(nk_poll_event(&ev) == NK_OK);
+            if (ev.kind == NK_EVENT_NONE)
+                break;
+            if (ev.kind == NK_EVENT_HTTP_SERVER_REQUEST) {
+                nk_http_server_request_info req{};
+                req.struct_size = sizeof(req);
+                assert(nk_http_server_event_request(&ev, &req) == NK_OK);
+                highest_slot = std::max(highest_slot, req.request & 0xfffffu);
+                nk_http_server_response resp{};
+                resp.struct_size = sizeof(resp);
+                resp.status_code = 200;
+                resp.body = "ok";
+                resp.body_size = 2;
+                assert(nk_http_server_respond(req.request, &resp) == NK_OK);
+            }
+            nk_event_release(&ev);
+        }
+    }
+    client.join();
+    std::printf("BENCH_AGING requests=%llu highest_handle_slot=%u first_tenth_rps=%.0f "
+                "last_tenth_rps=%.0f\n",
+                static_cast<unsigned long long>(batches * k_batch * k_windows), highest_slot,
+                rates[0], rates[k_windows - 1]);
+    // One slot for each 4,095 requests, beside those of the 2,000 connections before.
+    assert(highest_slot <= batches * k_batch * k_windows / 4095u + 4096u);
+    assert(nk_http_server_destroy(server) == NK_OK);
+}
+
 } // namespace
 
 int main() {
@@ -838,6 +916,7 @@ int main() {
     bench_1000_ka_and_1000_sse();
     bench_streamed_upload_hashing();
     bench_large_file_sendfile();
+    bench_aging();
 
     nk_shutdown();
     std::printf("=== Spike Benchmark Complete ===\n");

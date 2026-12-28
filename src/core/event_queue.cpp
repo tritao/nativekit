@@ -187,7 +187,7 @@ nk_result EventQueue::push(QueuedEvent event, bool *coalesced) {
             return NK_OK;
         }
     }
-    const std::size_t event_bytes = event.data.size();
+    const std::size_t event_bytes = event.payload_size();
     const bool terminal = is_terminal_request_event(event);
     const bool readiness = is_persistent_readiness(event.kind);
     const bool overflow = event.kind == NK_EVENT_FILE_WATCH_OVERFLOW;
@@ -203,7 +203,7 @@ nk_result EventQueue::push(QueuedEvent event, bool *coalesced) {
              * event ordering rules for the other coalesced event kinds. */
             for (auto item = queue_.rbegin(); item != queue_.rend(); ++item) {
                 if (same_coalescing_target(*item, event)) {
-                    queued_bytes_ -= item->data.size();
+                    queued_bytes_ -= item->payload_size();
                     keep_oldest_stamp(*item, event);
                     *item = std::move(event);
                     queued_bytes_ += event_bytes;
@@ -211,7 +211,7 @@ nk_result EventQueue::push(QueuedEvent event, bool *coalesced) {
                 }
             }
         } else if (same_coalescing_target(queue_.back(), event)) {
-            queued_bytes_ -= queue_.back().data.size();
+            queued_bytes_ -= queue_.back().payload_size();
             keep_oldest_stamp(queue_.back(), event);
             queue_.back() = std::move(event);
             queued_bytes_ += event_bytes;
@@ -232,14 +232,14 @@ nk_result EventQueue::push(QueuedEvent event, bool *coalesced) {
                 });
             }
             if (victim != queue_.end()) {
-                queued_bytes_ -= victim->data.size();
+                queued_bytes_ -= victim->payload_size();
                 queue_.erase(victim);
             } else {
                 /* Do not evict an accepted completion or readiness record.
                  * Coalesce overflow per watcher until polling makes room. */
                 for (auto &pending : pending_file_watch_overflows_) {
                     if (pending.source == event.source) {
-                        queued_bytes_ -= pending.data.size();
+                        queued_bytes_ -= pending.payload_size();
                         pending = std::move(event);
                         queued_bytes_ += event_bytes;
                         return NK_OK;
@@ -279,9 +279,12 @@ nk_result EventQueue::poll(nk_event &output, std::uint64_t *os_time_ns) {
         return NK_OK;
     }
 
-    const QueuedEvent &event = queue_.front();
+    QueuedEvent &event = queue_.front();
+    const std::size_t payload_size = event.payload_size();
     std::byte *payload = nullptr;
-    if (!event.data.empty()) {
+    if (event.buffer.bytes) {
+        payload = event.buffer.bytes.release();
+    } else if (!event.data.empty()) {
         payload = new (std::nothrow) std::byte[event.data.size()];
         if (!payload)
             return NK_ERROR_OUT_OF_MEMORY;
@@ -294,10 +297,10 @@ nk_result EventQueue::poll(nk_event &output, std::uint64_t *os_time_ns) {
     output.result = event.result;
     output.data_count = event.data_count;
     output.data = payload;
-    output.data_size = event.data.size();
+    output.data_size = payload_size;
     if (os_time_ns)
         *os_time_ns = event.os_time_ns;
-    queued_bytes_ -= event.data.size();
+    queued_bytes_ -= payload_size;
     queue_.pop_front();
     promote_deferred_readiness(queue_, deferred_readiness_, capacity_);
     promote_pending_overflow(queue_, pending_file_watch_overflows_, capacity_);

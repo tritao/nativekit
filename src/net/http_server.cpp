@@ -12,16 +12,15 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <charconv>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <deque>
 #include <fcntl.h>
 #include <limits>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -48,6 +47,8 @@ constexpr uint32_t k_default_header_timeout_ms = 10000u;
 constexpr uint32_t k_default_idle_timeout_ms = 60000u;
 constexpr uint32_t k_default_body_timeout_ms = 30000u;
 constexpr size_t k_read_alloc_cap = 32u * 1024u;
+/* The largest request and response buffers a keep-alive connection holds on to between requests. */
+constexpr size_t k_retained_buffer_bytes = 4096u;
 constexpr size_t k_sendfile_chunk_bytes = 256u * 1024u;
 #if defined(_WIN32)
 constexpr size_t k_win_file_slab_bytes = 64u * 1024u;
@@ -94,6 +95,19 @@ struct OwnedHeader {
     std::string value;
 };
 
+/* A request header in its connection's header_text. */
+struct HeaderSpan {
+    uint32_t name_offset = 0;
+    uint32_t name_size = 0;
+    uint32_t value_offset = 0;
+    uint32_t value_size = 0;
+};
+
+struct BodyChunk {
+    std::vector<uint8_t> data;
+    size_t read_offset = 0;
+};
+
 struct ServerConfig {
     std::string bind_host = "127.0.0.1";
     uint16_t port = 0;
@@ -115,23 +129,27 @@ struct ServerConfig {
 struct Connection;
 struct ServerState;
 
-struct RequestBridge {
-    std::shared_ptr<ServerState> server;
-    nk_http_server server_handle = NK_INVALID_HANDLE;
+/* A request as both threads see it. Its handle's registry entry is the bridge itself. */
+struct RequestBridge final : nk::core::Resource {
     nk_http_server_request request_handle = NK_INVALID_HANDLE;
     nk_request_id request_id = NK_INVALID_REQUEST_ID;
     uint64_t runtime_generation = 0;
     nk_http_method method = NK_HTTP_METHOD_GET;
     bool has_body = false;
     bool is_head = false;
+    bool keep_alive = true;
     std::string range_header;
+
+    // The formatted response. The application thread's once it set response_started, the I/O
+    // thread's after it posted the response.
+    std::vector<char> wire;
 
     // Only touched on the I/O thread.
     Connection *io_conn = nullptr;
 
     // Cross-thread state guarded by mutex.
     std::mutex mutex;
-    std::deque<std::vector<uint8_t>> body_chunks;
+    std::list<BodyChunk> body_chunks;
     uint64_t buffered_bytes = 0;
     uint64_t received_bytes = 0;
     uint64_t content_length = NK_HTTP_CONTENT_LENGTH_UNKNOWN;
@@ -163,7 +181,7 @@ struct ServerState {
 
     uv_tcp_t listener{};
     bool listener_initialized = false;
-    bool listener_closed = false;
+    std::atomic<bool> listener_closed{false};
     bool closing = false;
 
     std::atomic<uint32_t> active_connections{0};
@@ -181,10 +199,6 @@ struct ServerState {
 
 struct HttpServerResource final : nk::core::Resource {
     std::shared_ptr<ServerState> state;
-};
-
-struct HttpServerRequestResource final : nk::core::Resource {
-    std::shared_ptr<RequestBridge> bridge;
 };
 
 struct WriteOp {
@@ -215,6 +229,8 @@ struct Connection {
     uv_timer_t sse_timer{};
     int open_handles = 0;
     bool tcp_closing = false;
+    uint64_t deadline_ms = 0;  // When the current phase times out on uv_now()'s clock, or 0.
+    uint64_t timer_due_ms = 0; // When the running timer fires, or 0.
     bool timer_closing = false;
     bool sse_timer_closing = false;
     bool closing = false;
@@ -226,11 +242,10 @@ struct Connection {
 
     llhttp_t parser{};
     llhttp_settings_t settings{};
-    bool in_header_value = false;
+    bool in_header_name = false;
     std::string url;
-    std::string current_header_name;
-    std::string current_header_value;
-    std::vector<OwnedHeader> headers;
+    std::string header_text;
+    std::vector<HeaderSpan> headers;
     uint64_t total_header_bytes = 0;
     uint64_t body_received = 0;
     uint32_t reject_status = 0;
@@ -243,6 +258,7 @@ struct Connection {
     uint32_t sse_interval_ms = 0;
 
     std::vector<char> leftover_input;
+    std::vector<char> spare_wire; // A finished response's buffer, for the next one.
     std::shared_ptr<RequestBridge> current_bridge;
 
     // File-response state (I/O thread only).
@@ -269,10 +285,11 @@ nk_result fail(nk_result code, const char *message) noexcept {
 bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
     if (a.size() != b.size())
         return false;
+    const auto lower = [](char c) {
+        return c >= 'A' && c <= 'Z' ? static_cast<char>(c | 0x20) : c;
+    };
     for (size_t i = 0; i < a.size(); ++i) {
-        const auto ca = static_cast<unsigned char>(a[i]);
-        const auto cb = static_cast<unsigned char>(b[i]);
-        if (std::tolower(ca) != std::tolower(cb))
+        if (lower(a[i]) != lower(b[i]))
             return false;
     }
     return true;
@@ -398,26 +415,24 @@ void append_str(std::vector<char> &out, std::string_view sv) {
 }
 
 void append_u64(std::vector<char> &out, uint64_t value) {
-    char buf[32];
-    const int n = std::snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(value));
-    if (n > 0)
-        out.insert(out.end(), buf, buf + n);
+    char buf[20];
+    const auto end = std::to_chars(buf, buf + sizeof(buf), value).ptr;
+    out.insert(out.end(), buf, end);
 }
 
 void append_hex_chunk_header(std::vector<char> &out, uint64_t size) {
-    char buf[32];
-    const int n =
-        std::snprintf(buf, sizeof(buf), "%llx\r\n", static_cast<unsigned long long>(size));
-    if (n > 0)
-        out.insert(out.end(), buf, buf + n);
+    char buf[16];
+    const auto end = std::to_chars(buf, buf + sizeof(buf), size, 16).ptr;
+    out.insert(out.end(), buf, end);
+    append_str(out, "\r\n");
 }
 
 void append_status_line(std::vector<char> &out, uint32_t status) {
-    char buf[64];
-    const int n =
-        std::snprintf(buf, sizeof(buf), "HTTP/1.1 %u %s\r\n", status, status_reason(status));
-    if (n > 0)
-        out.insert(out.end(), buf, buf + n);
+    append_str(out, "HTTP/1.1 ");
+    append_u64(out, status);
+    append_str(out, " ");
+    append_str(out, status_reason(status));
+    append_str(out, "\r\n");
 }
 
 void append_header_line(std::vector<char> &out, std::string_view name, std::string_view value) {
@@ -427,27 +442,43 @@ void append_header_line(std::vector<char> &out, std::string_view name, std::stri
     append_str(out, "\r\n");
 }
 
-bool copy_user_headers(const nk_http_header *headers, uint32_t count,
-                       std::vector<OwnedHeader> &out) {
+bool valid_user_headers(const nk_http_header *headers, uint32_t count) noexcept {
     if (count > 0 && !headers)
         return false;
-    out.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
         const auto &h = headers[i];
         if (!h.name || h.name_size == 0 || (!h.value && h.value_size != 0))
             return false;
-        std::string_view name(h.name, h.name_size);
-        std::string_view value(h.value ? h.value : "", h.value_size);
-        if (has_ctl_or_crlf(name) || has_ctl_or_crlf(value))
+        if (has_ctl_or_crlf({h.name, h.name_size}) ||
+            has_ctl_or_crlf({h.value ? h.value : "", h.value_size}))
             return false;
-        out.push_back(OwnedHeader{std::string(name), std::string(value)});
     }
     return true;
 }
 
+bool copy_user_headers(const nk_http_header *headers, uint32_t count,
+                       std::vector<OwnedHeader> &out) {
+    if (!valid_user_headers(headers, count))
+        return false;
+    out.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto &h = headers[i];
+        out.push_back(OwnedHeader{std::string(h.name, h.name_size),
+                                  std::string(h.value ? h.value : "", h.value_size)});
+    }
+    return true;
+}
+
+// The headers a response's framing decides; the application's own are left out.
+bool is_framing_header(std::string_view name) noexcept {
+    return iequals_ascii(name, "Content-Length") || iequals_ascii(name, "Transfer-Encoding") ||
+           iequals_ascii(name, "Connection");
+}
+
+// Only called on the I/O thread. The loop wakes the application once for a batch of events.
 void push_server_event(nk_event_kind kind, nk_handle source, nk_request_id request_id,
-                       nk_result result, std::vector<std::byte> data = {}, uint32_t data_count = 0,
-                       uint64_t generation = 0) noexcept {
+                       nk_result result, uint64_t generation, nk::core::EventBuffer payload = {},
+                       uint32_t data_count = 0) noexcept {
     if (generation != 0 && !nk::core::is_runtime_generation(generation))
         return;
     nk::core::QueuedEvent ev{};
@@ -456,36 +487,31 @@ void push_server_event(nk_event_kind kind, nk_handle source, nk_request_id reque
     ev.request_id = request_id;
     ev.result = result;
     ev.data_count = data_count;
-    ev.data = std::move(data);
-    (void)nk::core::push_event(std::move(ev));
+    ev.buffer = std::move(payload);
+    if (nk::core::push_event_deferring_wake(std::move(ev)) == NK_OK)
+        nk::io::IoLoop::instance().note_deferred_event();
 }
 
-std::vector<std::byte> pack_request_event(const RequestBridge &bridge,
-                                          nk_http_server_request_flags flags, uint16_t http_major,
-                                          uint16_t http_minor, uint64_t content_length,
-                                          std::string_view target, std::string_view remote_addr,
-                                          uint16_t remote_port,
-                                          const std::vector<OwnedHeader> &headers) {
+nk::core::EventBuffer pack_request_event(const RequestBridge &bridge,
+                                         nk_http_server_request_flags flags, uint16_t http_major,
+                                         uint16_t http_minor, const Connection &conn) {
+    const std::string_view target = conn.url;
+    const std::string_view remote_addr = conn.remote_address;
+    const auto &headers = conn.headers;
     const size_t qpos = target.find('?');
     const size_t path_size = (qpos == std::string_view::npos) ? target.size() : qpos;
     const size_t query_offset_in_target =
         (qpos == std::string_view::npos) ? target.size() : qpos + 1;
-    const size_t query_size =
-        (qpos == std::string_view::npos) ? 0 : (target.size() - query_offset_in_target);
 
     const size_t header_table_bytes = headers.size() * sizeof(WireHeader);
-    size_t header_strings_bytes = 0;
-    for (const auto &h : headers)
-        header_strings_bytes += h.name.size() + h.value.size();
-
     const size_t target_offset = sizeof(WireRequest);
     const size_t remote_offset = target_offset + target.size();
     // Align headers table to 8 bytes.
     const size_t headers_offset = (remote_offset + remote_addr.size() + 7u) & ~size_t(7u);
-    const size_t headers_total_size = header_table_bytes + header_strings_bytes;
-    const size_t total_size = headers_offset + headers_total_size;
+    const size_t headers_total_size = header_table_bytes + conn.header_text.size();
 
-    std::vector<std::byte> buf(total_size);
+    nk::core::EventBuffer payload(headers_offset + headers_total_size);
+    std::byte *buf = payload.bytes.get();
     WireRequest wire{};
     wire.magic = k_wire_magic;
     wire.version = k_wire_version;
@@ -495,45 +521,36 @@ std::vector<std::byte> pack_request_event(const RequestBridge &bridge,
     wire.http_major = http_major;
     wire.http_minor = http_minor;
     wire.header_count = static_cast<uint32_t>(headers.size());
-    wire.content_length = content_length;
+    wire.content_length = bridge.content_length;
     wire.target_offset = target_offset;
     wire.target_size = static_cast<uint32_t>(target.size());
     wire.path_size = static_cast<uint32_t>(path_size);
     wire.query_offset = target_offset + query_offset_in_target;
-    wire.query_size = static_cast<uint32_t>(query_size);
+    wire.query_size = static_cast<uint32_t>(target.size() - query_offset_in_target);
     wire.remote_address_offset = remote_offset;
     wire.remote_address_size = static_cast<uint32_t>(remote_addr.size());
-    wire.remote_port = remote_port;
+    wire.remote_port = conn.remote_port;
     wire.headers_offset = headers_offset;
     wire.headers_size = headers_total_size;
-    std::memcpy(buf.data(), &wire, sizeof(wire));
+    std::memcpy(buf, &wire, sizeof(wire));
 
-    if (!target.empty())
-        std::memcpy(buf.data() + target_offset, target.data(), target.size());
-    if (!remote_addr.empty())
-        std::memcpy(buf.data() + remote_offset, remote_addr.data(), remote_addr.size());
+    std::memcpy(buf + target_offset, target.data(), target.size());
+    std::memcpy(buf + remote_offset, remote_addr.data(), remote_addr.size());
+    // The gap before the table is the only part nothing else writes.
+    std::memset(buf + remote_offset + remote_addr.size(), 0,
+                headers_offset - remote_offset - remote_addr.size());
 
-    uint64_t str_cursor = header_table_bytes;
     for (size_t i = 0; i < headers.size(); ++i) {
         WireHeader wh{};
-        wh.name_offset = str_cursor;
-        wh.name_size = headers[i].name.size();
-        str_cursor += wh.name_size;
-        wh.value_offset = str_cursor;
-        wh.value_size = headers[i].value.size();
-        str_cursor += wh.value_size;
-
-        std::memcpy(buf.data() + headers_offset + i * sizeof(WireHeader), &wh, sizeof(wh));
-        if (wh.name_size != 0) {
-            std::memcpy(buf.data() + headers_offset + wh.name_offset, headers[i].name.data(),
-                        headers[i].name.size());
-        }
-        if (wh.value_size != 0) {
-            std::memcpy(buf.data() + headers_offset + wh.value_offset, headers[i].value.data(),
-                        headers[i].value.size());
-        }
+        wh.name_offset = header_table_bytes + headers[i].name_offset;
+        wh.name_size = headers[i].name_size;
+        wh.value_offset = header_table_bytes + headers[i].value_offset;
+        wh.value_size = headers[i].value_size;
+        std::memcpy(buf + headers_offset + i * sizeof(WireHeader), &wh, sizeof(wh));
     }
-    return buf;
+    std::memcpy(buf + headers_offset + header_table_bytes, conn.header_text.data(),
+                conn.header_text.size());
+    return payload;
 }
 
 // ---------------------------------------------------------------------------
@@ -541,6 +558,7 @@ std::vector<std::byte> pack_request_event(const RequestBridge &bridge,
 // ---------------------------------------------------------------------------
 
 void begin_close(Connection *conn, nk_result close_result) noexcept;
+void send_error_and_close(Connection *conn, uint32_t status, nk_result close_result) noexcept;
 void finish_response(Connection *conn) noexcept;
 void start_reading(Connection *conn) noexcept;
 void stop_reading(Connection *conn) noexcept;
@@ -639,7 +657,7 @@ void begin_close(Connection *conn, nk_result close_result) noexcept {
                                       nk::core::ResourceType::http_server_request);
         if (send_closed) {
             push_server_event(NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, req_handle, req_id, close_result,
-                              {}, 0, gen);
+                              gen);
         }
     }
 
@@ -658,85 +676,61 @@ void begin_close(Connection *conn, nk_result close_result) noexcept {
     maybe_delete_connection(conn);
 }
 
+void on_deadline(Connection *conn) noexcept {
+    if (conn->current_bridge) {
+        bool resp_started = false;
+        {
+            std::lock_guard lock(conn->current_bridge->mutex);
+            resp_started = conn->current_bridge->response_started;
+        }
+        if (resp_started) {
+            begin_close(conn, NK_HTTP_ERROR_TIMEOUT);
+            return;
+        }
+    } else if (conn->url.empty() && conn->headers.empty() && conn->total_header_bytes == 0) {
+        // An idle keep-alive connection.
+        begin_close(conn, NK_HTTP_ERROR_TIMEOUT);
+        return;
+    }
+    // The headers or the body stopped arriving.
+    conn->server->rejected_requests.fetch_add(1, std::memory_order_relaxed);
+    send_error_and_close(conn, 408, NK_HTTP_ERROR_TIMEOUT);
+}
+
+void on_timer(uv_timer_t *timer) noexcept {
+    auto *conn = static_cast<Connection *>(timer->data);
+    conn->timer_due_ms = 0;
+    if (conn->closing || conn->deadline_ms == 0)
+        return;
+    const uint64_t now = uv_now(timer->loop);
+    if (now < conn->deadline_ms) {
+        conn->timer_due_ms = conn->deadline_ms;
+        uv_timer_start(timer, on_timer, conn->deadline_ms - now, 0);
+        return;
+    }
+    conn->deadline_ms = 0;
+    on_deadline(conn);
+}
+
+/* Each request moves the deadline several times, nearly always later. The timer itself is moved
+ * only when it would fire too late; one that fires early starts again for what is left. */
 void arm_timer(Connection *conn, uint32_t timeout_ms) noexcept {
     if (!conn || conn->closing || conn->timer_closing)
         return;
     if (timeout_ms == 0) {
-        uv_timer_stop(&conn->timer);
+        conn->deadline_ms = 0;
         return;
     }
-    uv_timer_start(
-        &conn->timer,
-        [](uv_timer_t *t) {
-            auto *c = static_cast<Connection *>(t->data);
-            if (!c || c->closing)
-                return;
-            if (c->current_bridge) {
-                bool resp_started = false;
-                {
-                    std::lock_guard lock(c->current_bridge->mutex);
-                    resp_started = c->current_bridge->response_started;
-                }
-                if (!resp_started) {
-                    if (c->server)
-                        c->server->rejected_requests.fetch_add(1, std::memory_order_relaxed);
-                    // Send 408 Request Timeout and close.
-                    auto *op = new WriteOp();
-                    op->conn = c;
-                    op->close_after_write = true;
-                    const char *msg = "HTTP/1.1 408 Request Timeout\r\nContent-Length: "
-                                      "0\r\nConnection: close\r\n\r\n";
-                    op->data.assign(msg, msg + std::strlen(msg));
-                    op->req.data = op;
-                    uv_buf_t buf =
-                        uv_buf_init(op->data.data(), static_cast<unsigned int>(op->data.size()));
-                    if (uv_write(&op->req, reinterpret_cast<uv_stream_t *>(&c->tcp), &buf, 1,
-                                 [](uv_write_t *req, int) {
-                                     auto *w = static_cast<WriteOp *>(req->data);
-                                     Connection *target = w->conn;
-                                     delete w;
-                                     if (target && !target->closing)
-                                         begin_close(target, NK_HTTP_ERROR_TIMEOUT);
-                                 }) != 0) {
-                        delete op;
-                        begin_close(c, NK_HTTP_ERROR_TIMEOUT);
-                    }
-                    return;
-                }
-            } else if (!c->url.empty() || !c->headers.empty() || c->total_header_bytes > 0) {
-                // Header timeout while partially receiving headers.
-                if (c->server)
-                    c->server->rejected_requests.fetch_add(1, std::memory_order_relaxed);
-                auto *op = new WriteOp();
-                op->conn = c;
-                op->close_after_write = true;
-                const char *msg = "HTTP/1.1 408 Request Timeout\r\nContent-Length: "
-                                  "0\r\nConnection: close\r\n\r\n";
-                op->data.assign(msg, msg + std::strlen(msg));
-                op->req.data = op;
-                uv_buf_t buf =
-                    uv_buf_init(op->data.data(), static_cast<unsigned int>(op->data.size()));
-                if (uv_write(&op->req, reinterpret_cast<uv_stream_t *>(&c->tcp), &buf, 1,
-                             [](uv_write_t *req, int) {
-                                 auto *w = static_cast<WriteOp *>(req->data);
-                                 Connection *target = w->conn;
-                                 delete w;
-                                 if (target && !target->closing)
-                                     begin_close(target, NK_HTTP_ERROR_TIMEOUT);
-                             }) != 0) {
-                    delete op;
-                    begin_close(c, NK_HTTP_ERROR_TIMEOUT);
-                }
-                return;
-            }
-            begin_close(c, NK_HTTP_ERROR_TIMEOUT);
-        },
-        timeout_ms, 0);
+    conn->deadline_ms = uv_now(conn->timer.loop) + timeout_ms;
+    if (conn->timer_due_ms != 0 && conn->timer_due_ms <= conn->deadline_ms)
+        return;
+    conn->timer_due_ms = conn->deadline_ms;
+    uv_timer_start(&conn->timer, on_timer, timeout_ms, 0);
 }
 
 void stop_timer(Connection *conn) noexcept {
-    if (conn && !conn->timer_closing)
-        uv_timer_stop(&conn->timer);
+    if (conn)
+        conn->deadline_ms = 0;
 }
 
 void stop_sse_timer(Connection *conn) noexcept {
@@ -746,16 +740,20 @@ void stop_sse_timer(Connection *conn) noexcept {
         conn->sse_active = false;
 }
 
-void on_write_complete(uv_write_t *req, int status) noexcept {
-    auto *op = static_cast<WriteOp *>(req->data);
-    Connection *conn = op->conn;
-    auto bridge = std::move(op->bridge);
-    const uint64_t accounted = op->accounted_bytes;
-    const bool finish = op->finish_after_write;
-    const bool close_after = op->close_after_write;
-    const bool start_file = op->start_file_after_write;
-    delete op;
+void release_pending_write(RequestBridge &bridge, uint64_t bytes) noexcept {
+    std::lock_guard lock(bridge.mutex);
+    bridge.pending_write_bytes -= std::min(bridge.pending_write_bytes, bytes);
+}
 
+void recycle_wire(Connection *conn, std::vector<char> &wire) noexcept {
+    if (wire.capacity() > k_retained_buffer_bytes || wire.capacity() <= conn->spare_wire.capacity())
+        return;
+    conn->spare_wire = std::move(wire);
+    conn->spare_wire.clear();
+}
+
+void complete_write(Connection *conn, RequestBridge *bridge, uint64_t accounted, bool finish,
+                    bool close_after, bool start_file, int status) noexcept {
     if (bridge && accounted > 0) {
         bool emit_drain = false;
         nk_http_server_request req_handle = NK_INVALID_HANDLE;
@@ -763,10 +761,7 @@ void on_write_complete(uv_write_t *req, int status) noexcept {
         uint64_t gen = 0;
         {
             std::lock_guard lock(bridge->mutex);
-            if (bridge->pending_write_bytes >= accounted)
-                bridge->pending_write_bytes -= accounted;
-            else
-                bridge->pending_write_bytes = 0;
+            bridge->pending_write_bytes -= std::min(bridge->pending_write_bytes, accounted);
             if (bridge->write_drain_needed &&
                 bridge->pending_write_bytes <= bridge->high_water_bytes / 2 &&
                 !bridge->connection_closed && !bridge->response_ended) {
@@ -777,48 +772,57 @@ void on_write_complete(uv_write_t *req, int status) noexcept {
                 gen = bridge->runtime_generation;
             }
         }
-        if (emit_drain) {
-            push_server_event(NK_EVENT_HTTP_SERVER_WRITE_DRAIN, req_handle, req_id, NK_OK, {}, 0,
-                              gen);
-        }
+        if (emit_drain)
+            push_server_event(NK_EVENT_HTTP_SERVER_WRITE_DRAIN, req_handle, req_id, NK_OK, gen);
     }
 
     if (!conn || conn->closing)
         return;
-
-    if (status != 0) {
+    if (status != 0)
         begin_close(conn, NK_HTTP_ERROR_CONNECTION);
-        return;
-    }
-
-    if (close_after) {
+    else if (close_after)
         begin_close(conn, NK_OK);
-        return;
-    }
-
-    if (start_file) {
+    else if (start_file)
         start_file_transfer(conn);
-        return;
-    }
-
-    if (finish)
+    else if (finish)
         finish_response(conn);
 }
 
+void on_write_complete(uv_write_t *req, int status) noexcept {
+    const std::unique_ptr<WriteOp> op(static_cast<WriteOp *>(req->data));
+    complete_write(op->conn, op->bridge.get(), op->accounted_bytes, op->finish_after_write,
+                   op->close_after_write, op->start_file_after_write, status);
+}
+
+/* Writes at once what the socket takes, which for most responses is all of it: then nothing is
+ * allocated and the response is finished on return. libuv queues the rest. `bridge` is only needed
+ * with accounted_bytes. */
 void queue_raw_write(Connection *conn, std::vector<char> data,
                      std::shared_ptr<RequestBridge> bridge, uint64_t accounted_bytes,
                      bool finish_after_write, bool close_after_write,
                      bool start_file_after_write = false) noexcept {
     if (!conn || conn->closing) {
-        if (bridge && accounted_bytes > 0) {
-            std::lock_guard lock(bridge->mutex);
-            if (bridge->pending_write_bytes >= accounted_bytes)
-                bridge->pending_write_bytes -= accounted_bytes;
-            else
-                bridge->pending_write_bytes = 0;
-        }
+        if (bridge && accounted_bytes > 0)
+            release_pending_write(*bridge, accounted_bytes);
         return;
     }
+    auto *stream = reinterpret_cast<uv_stream_t *>(&conn->tcp);
+    uv_buf_t buf = uv_buf_init(data.data(), static_cast<unsigned int>(data.size()));
+    // It writes nothing and answers UV_EAGAIN while earlier data is still queued.
+    const int written = uv_try_write(stream, &buf, 1);
+    if (written >= 0 && static_cast<size_t>(written) == data.size()) {
+        recycle_wire(conn, data);
+        complete_write(conn, bridge.get(), accounted_bytes, finish_after_write, close_after_write,
+                       start_file_after_write, 0);
+        return;
+    }
+    if (written < 0 && written != UV_EAGAIN) {
+        if (bridge && accounted_bytes > 0)
+            release_pending_write(*bridge, accounted_bytes);
+        begin_close(conn, NK_HTTP_ERROR_CONNECTION);
+        return;
+    }
+    const size_t offset = written > 0 ? static_cast<size_t>(written) : 0;
     auto *op = new WriteOp();
     op->conn = conn;
     op->bridge = std::move(bridge);
@@ -829,17 +833,11 @@ void queue_raw_write(Connection *conn, std::vector<char> data,
     op->start_file_after_write = start_file_after_write;
     op->req.data = op;
 
-    uv_buf_t buf = uv_buf_init(op->data.data(), static_cast<unsigned int>(op->data.size()));
-    const int err =
-        uv_write(&op->req, reinterpret_cast<uv_stream_t *>(&conn->tcp), &buf, 1, on_write_complete);
-    if (err != 0) {
-        if (op->bridge && op->accounted_bytes > 0) {
-            std::lock_guard lock(op->bridge->mutex);
-            if (op->bridge->pending_write_bytes >= op->accounted_bytes)
-                op->bridge->pending_write_bytes -= op->accounted_bytes;
-            else
-                op->bridge->pending_write_bytes = 0;
-        }
+    buf =
+        uv_buf_init(op->data.data() + offset, static_cast<unsigned int>(op->data.size() - offset));
+    if (uv_write(&op->req, stream, &buf, 1, on_write_complete) != 0) {
+        if (op->bridge && op->accounted_bytes > 0)
+            release_pending_write(*op->bridge, op->accounted_bytes);
         delete op;
         begin_close(conn, NK_HTTP_ERROR_CONNECTION);
     }
@@ -908,7 +906,7 @@ void send_error_and_close(Connection *conn, uint32_t status, nk_result close_res
                                       nk::core::ResourceType::http_server_request);
         if (send_closed) {
             push_server_event(NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, req_handle, req_id, close_result,
-                              {}, 0, gen);
+                              gen);
         }
     }
 
@@ -918,6 +916,21 @@ void send_error_and_close(Connection *conn, uint32_t status, nk_result close_res
     append_header_line(wire, "Connection", "close");
     append_str(wire, "\r\n");
     queue_raw_write(conn, std::move(wire), nullptr, 0, false, true);
+}
+
+void reset_request_state(Connection *conn) noexcept {
+    conn->in_header_name = false;
+    conn->url.clear();
+    conn->header_text.clear();
+    if (conn->url.capacity() > k_retained_buffer_bytes)
+        conn->url.shrink_to_fit();
+    if (conn->header_text.capacity() > k_retained_buffer_bytes)
+        conn->header_text.shrink_to_fit();
+    conn->headers.clear();
+    conn->total_header_bytes = 0;
+    conn->body_received = 0;
+    conn->reject_status = 0;
+    conn->request_complete = false;
 }
 
 void finish_response(Connection *conn) noexcept {
@@ -951,8 +964,7 @@ void finish_response(Connection *conn) noexcept {
             nk::core::handles().erase(bridge->request_handle,
                                       nk::core::ResourceType::http_server_request);
         if (send_closed) {
-            push_server_event(NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, req_handle, req_id, NK_OK, {}, 0,
-                              gen);
+            push_server_event(NK_EVENT_HTTP_SERVER_REQUEST_CLOSED, req_handle, req_id, NK_OK, gen);
         }
     }
 
@@ -966,16 +978,8 @@ void finish_response(Connection *conn) noexcept {
 
     // Resume parser state for next HTTP/1.1 keep-alive / pipelined request.
     llhttp_resume(&conn->parser);
-    conn->in_header_value = false;
-    conn->url.clear();
-    conn->current_header_name.clear();
-    conn->current_header_value.clear();
-    conn->headers.clear();
-    conn->total_header_bytes = 0;
-    conn->body_received = 0;
-    conn->reject_status = 0;
+    reset_request_state(conn);
     conn->force_close = false;
-    conn->request_complete = false;
     conn->awaiting_response_end = false;
     conn->read_paused = false;
 
@@ -1246,8 +1250,7 @@ void on_file_stat(uv_fs_t *req) noexcept {
     wire.reserve(512);
     append_status_line(wire, status);
     for (const auto &h : plan.headers) {
-        if (iequals_ascii(h.name, "Content-Length") || iequals_ascii(h.name, "Transfer-Encoding") ||
-            iequals_ascii(h.name, "Connection") || iequals_ascii(h.name, "Content-Range") ||
+        if (is_framing_header(h.name) || iequals_ascii(h.name, "Content-Range") ||
             iequals_ascii(h.name, "Accept-Ranges"))
             continue;
         append_header_line(wire, h.name, h.value);
@@ -1318,15 +1321,7 @@ void on_file_open(uv_fs_t *req) noexcept {
 
 int cb_on_message_begin(llhttp_t *parser) noexcept {
     auto *conn = static_cast<Connection *>(parser->data);
-    conn->in_header_value = false;
-    conn->url.clear();
-    conn->current_header_name.clear();
-    conn->current_header_value.clear();
-    conn->headers.clear();
-    conn->total_header_bytes = 0;
-    conn->body_received = 0;
-    conn->reject_status = 0;
-    conn->request_complete = false;
+    reset_request_state(conn);
     arm_timer(conn, conn->server->config.header_timeout_ms);
     return 0;
 }
@@ -1341,53 +1336,55 @@ int cb_on_url(llhttp_t *parser, const char *at, size_t length) noexcept {
     return 0;
 }
 
-int cb_on_header_field(llhttp_t *parser, const char *at, size_t length) noexcept {
-    auto *conn = static_cast<Connection *>(parser->data);
-    if (conn->in_header_value) {
-        conn->headers.push_back(OwnedHeader{std::move(conn->current_header_name),
-                                            std::move(conn->current_header_value)});
-        conn->current_header_name.clear();
-        conn->current_header_value.clear();
-        conn->in_header_value = false;
-    }
-    if (conn->current_header_name.empty()) {
-        if (conn->headers.size() + 1u > conn->server->config.max_header_count) {
-            conn->reject_status = 431;
-            return HPE_USER;
-        }
-        conn->total_header_bytes += 4u; // ": " + "\r\n"
-    }
+int append_header_text(Connection *conn, const char *at, size_t length) noexcept {
     if (conn->total_header_bytes + length > conn->server->config.max_header_bytes) {
         conn->reject_status = 431;
         return HPE_USER;
     }
     conn->total_header_bytes += length;
-    conn->current_header_name.append(at, length);
+    conn->header_text.append(at, length);
+    return 0;
+}
+
+int cb_on_header_field(llhttp_t *parser, const char *at, size_t length) noexcept {
+    auto *conn = static_cast<Connection *>(parser->data);
+    if (!conn->in_header_name) {
+        if (conn->headers.size() + 1u > conn->server->config.max_header_count) {
+            conn->reject_status = 431;
+            return HPE_USER;
+        }
+        conn->in_header_name = true;
+        conn->total_header_bytes += 4u; // ": " + "\r\n"
+        HeaderSpan span{};
+        span.name_offset = static_cast<uint32_t>(conn->header_text.size());
+        conn->headers.push_back(span);
+    }
+    if (const int err = append_header_text(conn, at, length); err != 0)
+        return err;
+    conn->headers.back().name_size += static_cast<uint32_t>(length);
+    return 0;
+}
+
+int cb_on_header_field_complete(llhttp_t *parser) noexcept {
+    auto *conn = static_cast<Connection *>(parser->data);
+    conn->in_header_name = false;
+    if (!conn->headers.empty())
+        conn->headers.back().value_offset = static_cast<uint32_t>(conn->header_text.size());
     return 0;
 }
 
 int cb_on_header_value(llhttp_t *parser, const char *at, size_t length) noexcept {
     auto *conn = static_cast<Connection *>(parser->data);
-    conn->in_header_value = true;
-    if (conn->total_header_bytes + length > conn->server->config.max_header_bytes) {
-        conn->reject_status = 431;
-        return HPE_USER;
-    }
-    conn->total_header_bytes += length;
-    conn->current_header_value.append(at, length);
+    if (conn->headers.empty())
+        return 0;
+    if (const int err = append_header_text(conn, at, length); err != 0)
+        return err;
+    conn->headers.back().value_size += static_cast<uint32_t>(length);
     return 0;
 }
 
 int cb_on_headers_complete(llhttp_t *parser) noexcept {
     auto *conn = static_cast<Connection *>(parser->data);
-    if (!conn->current_header_name.empty()) {
-        conn->headers.push_back(OwnedHeader{std::move(conn->current_header_name),
-                                            std::move(conn->current_header_value)});
-        conn->current_header_name.clear();
-        conn->current_header_value.clear();
-        conn->in_header_value = false;
-    }
-
     nk_http_method method = NK_HTTP_METHOD_GET;
     if (!map_llhttp_method(llhttp_get_method(parser), method)) {
         conn->reject_status = 501;
@@ -1409,8 +1406,6 @@ int cb_on_headers_complete(llhttp_t *parser) noexcept {
     conn->keep_alive = llhttp_should_keep_alive(parser) != 0;
 
     auto bridge = std::make_shared<RequestBridge>();
-    bridge->server = conn->server;
-    bridge->server_handle = conn->server->handle;
     bridge->request_id = nk::core::next_request_id();
     bridge->runtime_generation = conn->server->runtime_generation;
     bridge->method = method;
@@ -1420,19 +1415,20 @@ int cb_on_headers_complete(llhttp_t *parser) noexcept {
     bridge->body_buffer_limit = conn->server->config.body_buffer_bytes;
     bridge->high_water_bytes = conn->server->config.response_high_water_bytes;
     bridge->body_complete = !has_body;
+    bridge->keep_alive = conn->keep_alive;
+    bridge->wire = std::move(conn->spare_wire);
     bridge->io_conn = conn;
 
     for (const auto &h : conn->headers) {
-        if (iequals_ascii(h.name, "Range")) {
-            bridge->range_header = h.value;
+        const std::string_view text = conn->header_text;
+        if (iequals_ascii(text.substr(h.name_offset, h.name_size), "Range")) {
+            bridge->range_header = text.substr(h.value_offset, h.value_size);
             break;
         }
     }
 
-    auto resource = std::make_shared<HttpServerRequestResource>();
-    resource->bridge = bridge;
     const nk_handle handle =
-        nk::core::handles().insert(nk::core::ResourceType::http_server_request, resource);
+        nk::core::handles().insert(nk::core::ResourceType::http_server_request, bridge);
     if (handle == NK_INVALID_HANDLE) {
         conn->reject_status = 503;
         return HPE_USER;
@@ -1457,11 +1453,10 @@ int cb_on_headers_complete(llhttp_t *parser) noexcept {
         stop_timer(conn);
 
     auto payload = pack_request_event(*bridge, req_flags, llhttp_get_http_major(parser),
-                                      llhttp_get_http_minor(parser), content_length, conn->url,
-                                      conn->remote_address, conn->remote_port, conn->headers);
+                                      llhttp_get_http_minor(parser), *conn);
     push_server_event(NK_EVENT_HTTP_SERVER_REQUEST, conn->server->handle, bridge->request_id, NK_OK,
-                      std::move(payload), static_cast<uint32_t>(conn->headers.size()),
-                      bridge->runtime_generation);
+                      bridge->runtime_generation, std::move(payload),
+                      static_cast<uint32_t>(conn->headers.size()));
     return 0;
 }
 
@@ -1487,9 +1482,8 @@ int cb_on_body(llhttp_t *parser, const char *at, size_t length) noexcept {
     uint64_t gen = 0;
     {
         std::lock_guard lock(bridge->mutex);
-        std::vector<uint8_t> chunk(length);
-        std::memcpy(chunk.data(), at, length);
-        bridge->body_chunks.push_back(std::move(chunk));
+        const auto *bytes = reinterpret_cast<const uint8_t *>(at);
+        bridge->body_chunks.push_back(BodyChunk{{bytes, bytes + length}, 0});
         bridge->buffered_bytes += length;
         bridge->received_bytes += length;
         if (!bridge->body_data_event_pending) {
@@ -1515,7 +1509,7 @@ int cb_on_body(llhttp_t *parser, const char *at, size_t length) noexcept {
     }
 
     if (emit_data) {
-        push_server_event(NK_EVENT_HTTP_SERVER_BODY_DATA, req_handle, req_id, NK_OK, {}, 0, gen);
+        push_server_event(NK_EVENT_HTTP_SERVER_BODY_DATA, req_handle, req_id, NK_OK, gen);
     }
     return 0;
 }
@@ -1543,8 +1537,7 @@ int cb_on_message_complete(llhttp_t *parser) noexcept {
             }
         }
         if (emit_eof) {
-            push_server_event(NK_EVENT_HTTP_SERVER_BODY_DATA, req_handle, req_id, NK_OK, {}, 0,
-                              gen);
+            push_server_event(NK_EVENT_HTTP_SERVER_BODY_DATA, req_handle, req_id, NK_OK, gen);
         }
     }
 
@@ -1590,16 +1583,22 @@ void feed_input(Connection *conn, const char *data, size_t len) noexcept {
 
 void on_alloc(uv_handle_t *, size_t suggested_size, uv_buf_t *buf) noexcept {
     const size_t size = std::min<size_t>(suggested_size, k_read_alloc_cap);
+#if defined(_WIN32)
+    // The buffer belongs to an overlapped read that stays pending.
     buf->base = new char[size];
+#else
+    // libuv calls on_read right after the read, on the loop's one thread: no two reads overlap.
+    static char slab[k_read_alloc_cap];
+    buf->base = slab;
+#endif
     buf->len = static_cast<unsigned int>(size);
 }
 
 void on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) noexcept {
     auto *conn = static_cast<Connection *>(stream->data);
-    struct BufGuard {
-        char *ptr;
-        ~BufGuard() { delete[] ptr; }
-    } guard{buf ? buf->base : nullptr};
+#if defined(_WIN32)
+    const std::unique_ptr<char[]> guard(buf ? buf->base : nullptr);
+#endif
 
     if (!conn || conn->closing)
         return;
@@ -1738,6 +1737,7 @@ void on_accept_connection(uv_stream_t *listener, int status) noexcept {
     conn->settings.on_message_begin = cb_on_message_begin;
     conn->settings.on_url = cb_on_url;
     conn->settings.on_header_field = cb_on_header_field;
+    conn->settings.on_header_field_complete = cb_on_header_field_complete;
     conn->settings.on_header_value = cb_on_header_value;
     conn->settings.on_headers_complete = cb_on_headers_complete;
     conn->settings.on_body = cb_on_body;
@@ -1759,10 +1759,69 @@ std::shared_ptr<ServerState> lookup_server(nk_http_server handle) noexcept {
 }
 
 std::shared_ptr<RequestBridge> lookup_request(nk_http_server_request handle) noexcept {
-    auto res = nk::core::handles().get(handle, nk::core::ResourceType::http_server_request);
-    if (!res)
-        return nullptr;
-    return static_cast<HttpServerRequestResource *>(res.get())->bridge;
+    return std::static_pointer_cast<RequestBridge>(
+        nk::core::handles().get(handle, nk::core::ResourceType::http_server_request));
+}
+
+/* The connection of a posted command's request, or null when it closed or moved on since. I/O
+ * thread only. */
+Connection *live_connection(const RequestBridge &bridge) noexcept {
+    Connection *conn = bridge.io_conn;
+    return conn && !conn->closing && conn->current_bridge.get() == &bridge ? conn : nullptr;
+}
+
+void resume_body_reads(const std::shared_ptr<void> &context, uint64_t) noexcept {
+    Connection *conn = live_connection(*static_cast<RequestBridge *>(context.get()));
+    if (!conn)
+        return;
+    conn->read_paused = false;
+    arm_timer(conn, conn->server->config.body_timeout_ms);
+    start_reading(conn);
+}
+
+/* Sends bridge->wire. The argument is the offset of its Connection header's value, shifted left by
+ * one, and in the lowest bit whether that value is "keep-alive". */
+void send_response(const std::shared_ptr<void> &context, uint64_t argument) noexcept {
+    auto *bridge = static_cast<RequestBridge *>(context.get());
+    Connection *conn = live_connection(*bridge);
+    if (!conn)
+        return;
+    bool keep = (argument & 1u) != 0;
+    if (keep && bridge->has_body) {
+        bool body_complete = false;
+        {
+            std::lock_guard lock(bridge->mutex);
+            body_complete = bridge->body_complete;
+        }
+        if (!body_complete) {
+            // The rest of the body is still on its way: the connection can't be used again.
+            keep = false;
+            constexpr std::string_view k_keep = "keep-alive";
+            constexpr std::string_view k_close = "close";
+            const auto value = bridge->wire.begin() + static_cast<std::ptrdiff_t>(argument >> 1u);
+            bridge->wire.erase(std::copy(k_close.begin(), k_close.end(), value),
+                               value + static_cast<std::ptrdiff_t>(k_keep.size()));
+        }
+    }
+    if (!keep)
+        conn->force_close = true;
+    queue_raw_write(conn, std::move(bridge->wire), nullptr, 0, true, false);
+}
+
+void end_stream(const std::shared_ptr<void> &context, uint64_t chunked) noexcept {
+    Connection *conn = live_connection(*static_cast<RequestBridge *>(context.get()));
+    if (!conn)
+        return;
+    stop_sse_timer(conn);
+    if (chunked != 0)
+        queue_raw_write(conn, {'0', '\r', '\n', '\r', '\n'}, nullptr, 0, true, false);
+    else
+        finish_response(conn);
+}
+
+void abort_request(const std::shared_ptr<void> &context, uint64_t) noexcept {
+    if (Connection *conn = live_connection(*static_cast<RequestBridge *>(context.get())))
+        begin_close(conn, NK_HTTP_ERROR_CANCELED);
 }
 
 void destroy_server_state(const std::shared_ptr<ServerState> &server) noexcept {
@@ -1934,7 +1993,7 @@ nk_result NK_CALL nk_http_server_create(const nk_http_server_options *options,
         if (sync_status != NK_OK || uv_err != 0) {
             if (server->listener_initialized) {
                 std::unique_lock lock(server->close_mutex);
-                server->close_cv.wait(lock, [&server] { return server->listener_closed; });
+                server->close_cv.wait(lock, [&server] { return server->listener_closed.load(); });
             }
             nk::core::handles().erase(handle, nk::core::ResourceType::http_server);
             if (uv_err == UV_EADDRINUSE)
@@ -2158,16 +2217,18 @@ nk_result NK_CALL nk_http_server_body_read(nk_http_server_request handle, uint8_
             uint8_t *dst = buffer;
             while (size > 0 && !bridge->body_chunks.empty()) {
                 auto &chunk = bridge->body_chunks.front();
-                const uint64_t amount = std::min<uint64_t>(size, chunk.size());
-                std::memcpy(dst, chunk.data(), static_cast<size_t>(amount));
+                const uint64_t left = chunk.data.size() - chunk.read_offset;
+                const uint64_t amount = std::min(size, left);
+                std::memcpy(dst, chunk.data.data() + chunk.read_offset,
+                            static_cast<size_t>(amount));
                 dst += amount;
                 size -= amount;
                 *out_read += amount;
                 bridge->buffered_bytes -= amount;
-                if (amount == chunk.size())
+                if (amount == left)
                     bridge->body_chunks.pop_front();
                 else
-                    chunk.erase(chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(amount));
+                    chunk.read_offset += static_cast<size_t>(amount);
             }
             if (bridge->buffered_bytes == 0)
                 bridge->body_data_event_pending = false;
@@ -2179,16 +2240,8 @@ nk_result NK_CALL nk_http_server_body_read(nk_http_server_request handle, uint8_
             }
         }
 
-        if (should_resume_io) {
-            nk::io::IoLoop::instance().post([bridge] {
-                Connection *conn = bridge->io_conn;
-                if (!conn || conn->closing || conn->current_bridge != bridge)
-                    return;
-                conn->read_paused = false;
-                arm_timer(conn, conn->server->config.body_timeout_ms);
-                start_reading(conn);
-            });
-        }
+        if (should_resume_io)
+            nk::io::IoLoop::instance().post(resume_body_reads, bridge);
         return NK_OK;
     });
 }
@@ -2206,8 +2259,7 @@ nk_result NK_CALL nk_http_server_respond(nk_http_server_request handle,
             return fail(NK_ERROR_INVALID_ARGUMENT,
                         "HTTP response body is null with non-zero body_size");
 
-        std::vector<OwnedHeader> headers;
-        if (!copy_user_headers(response->headers, response->header_count, headers))
+        if (!valid_user_headers(response->headers, response->header_count))
             return fail(NK_ERROR_INVALID_ARGUMENT, "HTTP response headers are invalid");
 
         auto bridge = lookup_request(handle);
@@ -2225,53 +2277,37 @@ nk_result NK_CALL nk_http_server_respond(nk_http_server_request handle,
             bridge->response_streaming = false;
         }
 
+        // Formatted here, once, into the connection's recycled buffer. Only an unfinished request
+        // body changes the I/O thread's mind about the Connection header.
         const uint32_t status_code = response->status_code;
-        const bool close_flag = (response->flags & NK_HTTP_SERVER_RESP_CLOSE) != 0;
-        const uint64_t body_size = response->body_size;
-        std::vector<char> body_copy;
-        if (body_size > 0 && !bridge->is_head) {
-            body_copy.resize(static_cast<size_t>(body_size));
-            std::memcpy(body_copy.data(), response->body, static_cast<size_t>(body_size));
+        const bool keep = bridge->keep_alive && (response->flags & NK_HTTP_SERVER_RESP_CLOSE) == 0;
+        const bool may_have_body = status_code != 204 && status_code != 304;
+        const bool send_body = may_have_body && response->body_size > 0 && !bridge->is_head;
+        auto &wire = bridge->wire;
+        wire.clear();
+        wire.reserve(256u + (send_body ? static_cast<size_t>(response->body_size) : 0u));
+        append_status_line(wire, status_code);
+        for (uint32_t i = 0; i < response->header_count; ++i) {
+            const auto &h = response->headers[i];
+            const std::string_view name(h.name, h.name_size);
+            if (!is_framing_header(name))
+                append_header_line(wire, name, {h.value ? h.value : "", h.value_size});
+        }
+        if (may_have_body) {
+            append_str(wire, "Content-Length: ");
+            append_u64(wire, response->body_size);
+            append_str(wire, "\r\n");
+        }
+        append_str(wire, "Connection: ");
+        const uint64_t connection_value = wire.size();
+        append_str(wire, keep ? "keep-alive\r\n\r\n" : "close\r\n\r\n");
+        if (send_body) {
+            const auto *body = static_cast<const char *>(static_cast<const void *>(response->body));
+            wire.insert(wire.end(), body, body + response->body_size);
         }
 
         const nk_result post_err = nk::io::IoLoop::instance().post(
-            [bridge, status_code, close_flag, headers = std::move(headers),
-             body_copy = std::move(body_copy), body_size]() mutable {
-                Connection *conn = bridge->io_conn;
-                if (!conn || conn->closing || conn->current_bridge != bridge)
-                    return;
-
-                bool body_complete = true;
-                {
-                    std::lock_guard lock(bridge->mutex);
-                    body_complete = !bridge->has_body || bridge->body_complete;
-                }
-                const bool keep = conn->keep_alive && !close_flag && body_complete;
-                if (!keep)
-                    conn->force_close = true;
-
-                std::vector<char> wire;
-                wire.reserve(256 + body_copy.size());
-                append_status_line(wire, status_code);
-                for (const auto &h : headers) {
-                    if (iequals_ascii(h.name, "Content-Length") ||
-                        iequals_ascii(h.name, "Transfer-Encoding") ||
-                        iequals_ascii(h.name, "Connection"))
-                        continue;
-                    append_header_line(wire, h.name, h.value);
-                }
-                if (status_code != 204 && status_code != 304) {
-                    append_str(wire, "Content-Length: ");
-                    append_u64(wire, body_size);
-                    append_str(wire, "\r\n");
-                }
-                append_header_line(wire, "Connection", keep ? "keep-alive" : "close");
-                append_str(wire, "\r\n");
-                if (!body_copy.empty() && status_code != 204 && status_code != 304)
-                    wire.insert(wire.end(), body_copy.begin(), body_copy.end());
-
-                queue_raw_write(conn, std::move(wire), bridge, 0, true, false);
-            });
+            send_response, std::move(bridge), (connection_value << 1u) | (keep ? 1u : 0u));
         if (post_err != NK_OK)
             return fail(NK_HTTP_SERVER_ERROR_CLOSED, "I/O loop is not running");
         return NK_OK;
@@ -2321,8 +2357,8 @@ nk_result NK_CALL nk_http_server_stream_begin(nk_http_server_request handle,
         const nk_result post_err = nk::io::IoLoop::instance().post(
             [bridge, status_code, is_sse, use_chunked, known_len, close_flag, content_length,
              sse_keepalive_ms, headers = std::move(headers)]() mutable {
-                Connection *conn = bridge->io_conn;
-                if (!conn || conn->closing || conn->current_bridge != bridge)
+                Connection *conn = live_connection(*bridge);
+                if (!conn)
                     return;
 
                 if (close_flag)
@@ -2333,9 +2369,7 @@ nk_result NK_CALL nk_http_server_stream_begin(nk_http_server_request handle,
                 wire.reserve(512);
                 append_status_line(wire, status_code);
                 for (const auto &h : headers) {
-                    if (iequals_ascii(h.name, "Content-Length") ||
-                        iequals_ascii(h.name, "Transfer-Encoding") ||
-                        iequals_ascii(h.name, "Connection"))
+                    if (is_framing_header(h.name))
                         continue;
                     append_header_line(wire, h.name, h.value);
                 }
@@ -2417,13 +2451,9 @@ nk_result NK_CALL nk_http_server_stream_write(nk_http_server_request handle, con
 
         const nk_result post_err = nk::io::IoLoop::instance().post(
             [bridge, wire = std::move(wire), framed_size]() mutable {
-                Connection *conn = bridge->io_conn;
-                if (!conn || conn->closing || conn->current_bridge != bridge) {
-                    std::lock_guard lock(bridge->mutex);
-                    if (bridge->pending_write_bytes >= framed_size)
-                        bridge->pending_write_bytes -= framed_size;
-                    else
-                        bridge->pending_write_bytes = 0;
+                Connection *conn = live_connection(*bridge);
+                if (!conn) {
+                    release_pending_write(*bridge, framed_size);
                     return;
                 }
                 if (conn->sse_active && conn->sse_interval_ms > 0)
@@ -2431,11 +2461,7 @@ nk_result NK_CALL nk_http_server_stream_write(nk_http_server_request handle, con
                 queue_raw_write(conn, std::move(wire), bridge, framed_size, false, false);
             });
         if (post_err != NK_OK) {
-            std::lock_guard lock(bridge->mutex);
-            if (bridge->pending_write_bytes >= framed_size)
-                bridge->pending_write_bytes -= framed_size;
-            else
-                bridge->pending_write_bytes = 0;
+            release_pending_write(*bridge, framed_size);
             return fail(NK_HTTP_SERVER_ERROR_CLOSED, "I/O loop is not running");
         }
         return NK_OK;
@@ -2503,18 +2529,8 @@ nk_result NK_CALL nk_http_server_stream_end(nk_http_server_request handle) {
             chunked = bridge->response_chunked;
         }
 
-        const nk_result post_err = nk::io::IoLoop::instance().post([bridge, chunked] {
-            Connection *conn = bridge->io_conn;
-            if (!conn || conn->closing || conn->current_bridge != bridge)
-                return;
-            stop_sse_timer(conn);
-            if (chunked) {
-                std::vector<char> term{'0', '\r', '\n', '\r', '\n'};
-                queue_raw_write(conn, std::move(term), bridge, 0, true, false);
-            } else {
-                finish_response(conn);
-            }
-        });
+        const nk_result post_err =
+            nk::io::IoLoop::instance().post(end_stream, std::move(bridge), chunked ? 1u : 0u);
         if (post_err != NK_OK)
             return fail(NK_HTTP_SERVER_ERROR_CLOSED, "I/O loop is not running");
         return NK_OK;
@@ -2566,8 +2582,8 @@ nk_result NK_CALL nk_http_server_respond_file(nk_http_server_request handle,
 
         const nk_result post_err =
             nk::io::IoLoop::instance().post([bridge, plan = std::move(plan)]() mutable {
-                Connection *conn = bridge->io_conn;
-                if (!conn || conn->closing || conn->current_bridge != bridge)
+                Connection *conn = live_connection(*bridge);
+                if (!conn)
                     return;
                 conn->file_plan = std::move(plan);
                 conn->file_op_pending = true;
@@ -2593,12 +2609,7 @@ nk_result NK_CALL nk_http_server_request_abort(nk_http_server_request handle) {
         if (!bridge)
             return fail(NK_ERROR_INVALID_HANDLE, "invalid HTTP server request handle");
         nk::core::handles().erase(handle, nk::core::ResourceType::http_server_request);
-        (void)nk::io::IoLoop::instance().post([bridge] {
-            Connection *conn = bridge->io_conn;
-            if (!conn || conn->closing || conn->current_bridge != bridge)
-                return;
-            begin_close(conn, NK_HTTP_ERROR_CANCELED);
-        });
+        (void)nk::io::IoLoop::instance().post(abort_request, std::move(bridge));
         return NK_OK;
     });
 }
