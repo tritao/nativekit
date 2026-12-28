@@ -671,12 +671,3 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 endif()
 
 nk_sanitize_programs()
-if(NK_ENABLE_SANITIZERS AND NK_BACKEND_GTK_AVAILABLE)
-    # GTK/Pango/Fontconfig retain process-lifetime caches that LSan reports; keep address/undefined
-    # checks in the tests that open windows, and leak checks in the others.
-    get_property(_nk_tests DIRECTORY PROPERTY TESTS)
-    list(FILTER _nk_tests INCLUDE REGEX "^(gtk_.*|capability_conformance)$")
-    foreach(_nk_test IN LISTS _nk_tests)
-        set_property(TEST ${_nk_test} APPEND PROPERTY ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
-    endforeach()
-endif()

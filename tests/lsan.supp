@@ -1,0 +1,15 @@
+# Leaks of system libraries that NativeKit can neither cause nor free (docs/testing.md). Each entry names the library's
+# own function where it has a symbol, so an object NativeKit forgets to release is still reported.
+
+# at-spi2-atk: the options and addresses it parsed, when no accessibility bus answers. gtk_init_check() alone leaks them.
+leak:^atk_bridge_adaptor_init$
+# fontconfig: 320 bytes from parsing the system's configuration. FcInit() alone leaks them.
+leak:^FcInit$
+# Pango keeps font patterns for the life of the process, partly on a thread of its own. NativeKit does not call Pango.
+leak:libpango
+# GTK 3 drops a reference to the window implementation it creates: gdk_window_ensure_native() on a plain GdkWindow leaks.
+leak:^gdk_window_ensure_native$
+# JavaScriptCore's strings for the life of the process, made with the first page's global object.
+leak:^JSGlobalContextCreateInGroup$
+# NVIDIA's Vulkan driver. The same program on Mesa's lavapipe leaks nothing.
+leak:libnvidia-glcore.so

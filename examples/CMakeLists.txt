@@ -54,6 +54,13 @@ if(BUILD_TESTING AND UNIX AND NOT APPLE AND NOT ANDROID)
             add_test(NAME vulkan_example_smoke
                 COMMAND ${NATIVEKIT_XVFB_RUN} -a $<TARGET_FILE:nativekit_vulkan> --smoke-test)
             set_tests_properties(vulkan_example_smoke PROPERTIES LABELS "graphics" TIMEOUT 15)
+            if(NK_ENABLE_SANITIZERS)
+                # A leak report can only name, and tests/lsan.supp only match, a driver that is still loaded.
+                set_property(TEST vulkan_example_smoke APPEND PROPERTY ENVIRONMENT
+                    "VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
+            endif()
         endif()
     endif()
 endif()
+
+nk_sanitize_programs()

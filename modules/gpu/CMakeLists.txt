@@ -459,6 +459,7 @@ if(NK_BUILD_EXAMPLES)
     target_link_libraries(nativekit_gpu_frame_pacing PRIVATE NativeKit::gpu)
 endif()
 
+nk_keep_assertions()
 nk_sanitize_programs()
 
 install(TARGETS nativekit_gpu EXPORT NativeKitGpuTargets

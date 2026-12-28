@@ -53,10 +53,16 @@ The Haxeon package CI owns binding audits and managed runtime smoke tests. UIKit
 and profiling tests run in the sibling `uikit` project.
 
 `NK_ENABLE_SANITIZERS=ON` enables AddressSanitizer and UndefinedBehaviorSanitizer.
-Every library and test program of the build is instrumented. Leak detection
-remains enabled except for the GTK integration tests (`gtk_*` and
-`capability_conformance`), because GTK, Pango, and Fontconfig retain
-process-lifetime caches outside NativeKit's ownership.
+Every library and test program of the build is instrumented, and every test checks
+for leaks. `tests/lsan.supp` lists the leaks of system libraries (AT-SPI, Fontconfig,
+Pango, GTK, JavaScriptCore and NVIDIA's Vulkan driver) that NativeKit can neither
+cause nor free, with the reason for each. Add an entry only for a leak that a program
+without NativeKit shows too, and name the library's function rather than the library
+where it has a symbol.
+
+Tests make their calls inside `assert`, so test programs keep it in Release builds:
+`tests/CMakeLists.txt` undefines `NDEBUG` for its directory, and the modules call
+`nk_keep_assertions()`.
 
 ## Web task test
 

@@ -288,6 +288,7 @@ if(NK_BUILD_EXAMPLES)
     set_target_properties(nativekit_audio_example PROPERTIES LINKER_LANGUAGE CXX)
 endif()
 
+nk_keep_assertions()
 nk_sanitize_programs()
 
 install(TARGETS nativekit_audio nativekit_audio_graph nativekit_audio_dsp

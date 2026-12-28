@@ -331,6 +331,7 @@ if(NK_BUILD_EXAMPLES)
     endif()
 endif()
 
+nk_keep_assertions()
 nk_sanitize_programs()
 
 if(NOT EMSCRIPTEN)

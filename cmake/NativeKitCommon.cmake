@@ -15,7 +15,10 @@
 #                                      what every object of a web build needs, vendored sources included
 #   nk_section_options(<target>)       functions and data in sections, which a linker can leave out one by one
 #   nk_enable_sanitizers(<target>)     NK_ENABLE_SANITIZERS, for a library or a program
-#   nk_sanitize_programs()             the same for every test, example and shared library the calling directory has so far
+#   nk_sanitize_programs()             the same for every test, example and shared library the calling directory has so far;
+#                                      its tests ignore the leaks of system libraries that tests/lsan.supp lists
+#   nk_keep_assertions()               assert in every program the calling directory has so far, in Release builds too:
+#                                      the tests make their calls inside it
 #
 # They read the NK_* options where they are called. Functions rather than an interface target: a static library would have
 # to export such a target to its consumers.
@@ -42,6 +45,23 @@ function(nk_sanitize_programs)
         get_target_property(_type ${_target} TYPE)
         if(_type MATCHES "^(EXECUTABLE|(SHARED|MODULE)_LIBRARY)$")
             nk_enable_sanitizers(${_target})
+        endif()
+    endforeach()
+    if(NK_ENABLE_SANITIZERS)
+        get_property(_tests DIRECTORY PROPERTY TESTS)
+        foreach(_test IN LISTS _tests)
+            set_property(TEST ${_test} APPEND PROPERTY ENVIRONMENT
+                "LSAN_OPTIONS=suppressions=${NK_SOURCE_DIR}/tests/lsan.supp:print_suppressions=0")
+        endforeach()
+    endif()
+endfunction()
+
+function(nk_keep_assertions)
+    get_property(_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_target IN LISTS _targets)
+        get_target_property(_type ${_target} TYPE)
+        if(_type STREQUAL "EXECUTABLE")
+            target_compile_options(${_target} PRIVATE $<IF:$<BOOL:${MSVC}>,/UNDEBUG,-UNDEBUG>)
         endif()
     endforeach()
 endfunction()
