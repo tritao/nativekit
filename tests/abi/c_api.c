@@ -20,6 +20,8 @@
 #include "nativekit_time.h"
 #include "nativekit_task.h"
 #include "nativekit_transport.h"
+#include "nativekit_http_server.h"
+#include "nativekit/http_server.h"
 #include "nativekit_vulkan.h"
 #include "nativekit_webview.h"
 #include "nativekit_window.h"
@@ -104,6 +106,16 @@ _Static_assert(NK_EVENT_TRANSPORT_CONNECTED == 950 && NK_EVENT_TRANSPORT_FAILED 
                "transport event kinds are stable");
 _Static_assert(sizeof(nk_transport) == sizeof(uint32_t) && sizeof(nk_listener) == sizeof(uint32_t),
                "transport handles remain four-byte tokens");
+_Static_assert(sizeof(nk_http_server) == sizeof(uint32_t) &&
+                   sizeof(nk_http_server_request) == sizeof(uint32_t),
+               "HTTP server handles remain four-byte tokens");
+_Static_assert(NK_EVENT_HTTP_SERVER_REQUEST == 970 &&
+                   NK_EVENT_HTTP_SERVER_BODY_DATA == 971 &&
+                   NK_EVENT_HTTP_SERVER_WRITE_DRAIN == 972 &&
+                   NK_EVENT_HTTP_SERVER_REQUEST_CLOSED == 973,
+               "HTTP server event kinds are stable");
+_Static_assert(NK_CAP_HTTP_SERVER == (UINT64_C(1) << 47),
+               "HTTP server capability bit is stable");
 _Static_assert(NK_EVENT_MENU_ITEM_ACTIVATED == 510 && NK_EVENT_APPLICATION_QUIT_REQUESTED == 511,
                "menu event kinds are stable");
 _Static_assert(NK_ERROR_NOT_FOUND == -12 && NK_ERROR_PAYLOAD_TOO_LARGE == -13 &&

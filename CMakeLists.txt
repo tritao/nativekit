@@ -388,7 +388,30 @@ set_target_properties(nativekit PROPERTIES
 )
 
 if(EMSCRIPTEN)
-    target_sources(nativekit PRIVATE src/net/net_fetch.cpp)
+    target_sources(nativekit PRIVATE src/net/net_fetch.cpp src/net/http_server_unsupported.cpp)
+else()
+    include(cmake/Libuv.cmake)
+    include(cmake/Llhttp.cmake)
+    target_sources(nativekit PRIVATE
+        src/io/io_loop.cpp
+        src/net/http_server.cpp
+        $<TARGET_OBJECTS:nk_libuv>
+        $<TARGET_OBJECTS:nk_llhttp>
+    )
+    target_include_directories(nativekit SYSTEM PRIVATE
+        "${NK_LIBUV_INCLUDE_DIR}"
+        "${NK_LLHTTP_INCLUDE_DIR}"
+    )
+    if(NOT WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_definitions(nativekit PRIVATE "UV_EXTERN=__attribute__((visibility(\"hidden\")))")
+    endif()
+    if(NK_LIBUV_LIBRARIES)
+        target_link_libraries(nativekit PRIVATE ${NK_LIBUV_LIBRARIES})
+    endif()
+endif()
+
+if(EMSCRIPTEN)
+    # net_fetch.cpp added above.
 elseif(ANDROID)
     target_sources(nativekit PRIVATE src/net/net_android.cpp)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR APPLE)

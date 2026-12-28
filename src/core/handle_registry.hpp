@@ -29,6 +29,8 @@ enum class ResourceType : std::uint8_t {
     task,
     http_client,
     http_stream,
+    http_server,
+    http_server_request,
     transport,
     listener,
     pty,

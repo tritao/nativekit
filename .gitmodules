@@ -36,3 +36,9 @@
 [submodule "vendor/skribidi"]
 	path = modules/canvas/vendor/skribidi
 	url = https://github.com/tritao/Skribidi.git
+[submodule "vendor/libuv"]
+	path = vendor/libuv
+	url = https://github.com/libuv/libuv.git
+[submodule "vendor/llhttp"]
+	path = vendor/llhttp
+	url = https://github.com/nodejs/llhttp.git

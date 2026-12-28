@@ -109,6 +109,29 @@ Record throughput, latency percentiles, memory per connection and the cost of
 the hop between the I/O thread and the event queue. If any criterion fails,
 record why and revisit this decision before migrating existing subsystems.
 
+### Phase 1 Spike Results (Linux x86_64)
+
+Vendored `libuv` (`v1.51.0`, MIT) and `llhttp` (`release/v9.5.0`, MIT) as
+private hidden-visibility object targets (`nk_libuv`, `nk_llhttp`) behind
+`nk_io_loop` and `nk_http_server` (`include/nativekit_http_server.h`,
+`NK_CAP_HTTP_SERVER`). Verified with `tests/unit/http_server_contract.cpp`,
+`tests/unit/http_server_spike_bench.cpp`, and Haxeon `packages/http` tests on
+Linux x86_64 (Release and ASan+UBSan+LSan):
+
+| Metric | Linux x86_64 (Release) | Notes |
+| --- | --- | --- |
+| I/O thread → `nk_event_queue` hop (10k samples) | p50 `0.86 µs`, p95 `0.96 µs`, p99 `1.24 µs` | `push_event` + `nk_wait_events_timeout` + `nk_poll_event` |
+| 1,000 keep-alive clients + 1,000 SSE watchers (1 I/O thread) | `165,061.8 req/s` (50,000 reqs), `1,000/1,000` SSE broadcasts delivered | Forked epoll client driver; single `nk-io-loop` thread |
+| Keep-alive latency under 2,000 live connections | p50 `576.5 µs`, p95 `596.5 µs`, p99 `633.0 µs`, p99.9 `671.7 µs` | Sub-millisecond p99.9 with 1,000 concurrent SSE watchers |
+| Server-only memory per connection (`active_conns=2000`) | `2.40 KiB / conn` (`41,280 → 46,080 KiB` VmRSS) | Measured in server process while 2,000 sockets stay open |
+| 64 MiB streamed upload hashing (`body_buffer_bytes=64 KiB`) | `1,128.8 MiB/s`, peak buffered `64.0 KiB` | Credit-based `uv_read_stop` / `uv_read_start` backpressure |
+| 64 MiB file `Range` + full (`uv_fs_sendfile`) | `810.0 MiB/s` (32 MiB `206`), `1,162.6 MiB/s` (64 MiB `200`), RSS delta `0 KiB` | File bytes never enter app heap or app thread |
+| Malformed & limit rejections (400 / 408 / 413 / 414 / 431 / `max_connections`) | `8/8` rejected, `0` impact on concurrent live keep-alive client | Enforced in `llhttp` callbacks and per-connection timers |
+| ASan + UBSan + LSan (`http_server_contract` + `http_server_spike_bench`) | Pass, `0` memory errors, `0` leaks | Full 2,000-connection spike + 64 MiB upload/sendfile clean |
+| Single-`libuv` Haxeon link + HXI audit | `0` `uv_*` in `hl`/`haxeon`/`libhl*.a`; `0` leaked `uv_*`/`llhttp_*` in `libnativekit.so`; `0` external `libuv.so` in `ldd`; static `libnativekit.a` + `libhl-aot.a` links cleanly; 6-target HXI audit PASS | `packages/http` (`2/2`) & `packages/platform` (`6/6`) pass |
+
+Windows and macOS spike runs remain before migrating existing subsystems.
+
 ## Consequences
 
 - libuv and llhttp become vendored native dependencies, both MIT.

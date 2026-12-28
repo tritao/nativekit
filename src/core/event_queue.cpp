@@ -14,7 +14,9 @@ namespace nk::core {
 namespace {
 bool is_terminal_request_event(const QueuedEvent &event) {
     if (event.kind == NK_EVENT_TRANSPORT_CONNECTED || event.kind == NK_EVENT_TRANSPORT_ACCEPTED ||
-        event.kind == NK_EVENT_TRANSPORT_CLOSED || event.kind == NK_EVENT_TRANSPORT_FAILED)
+        event.kind == NK_EVENT_TRANSPORT_CLOSED || event.kind == NK_EVENT_TRANSPORT_FAILED ||
+        event.kind == NK_EVENT_HTTP_SERVER_REQUEST ||
+        event.kind == NK_EVENT_HTTP_SERVER_REQUEST_CLOSED)
         return true;
     if (event.kind == NK_EVENT_AUDIO_VOICE_COMPLETE || event.kind == NK_EVENT_AUDIO_VOICE_READY ||
         event.kind == NK_EVENT_AUDIO_VOICE_LOAD_FAILED || event.kind == NK_EVENT_AUDIO_CLIP_READY ||
@@ -62,6 +64,7 @@ bool is_persistent_readiness(nk_event_kind kind) {
     /* A file watcher's consumer relies on READY to stop polling, so it is kept like HTTP readiness.
      */
     return kind == NK_EVENT_HTTP_HEADERS || kind == NK_EVENT_HTTP_DATA_AVAILABLE ||
+           kind == NK_EVENT_HTTP_SERVER_BODY_DATA || kind == NK_EVENT_HTTP_SERVER_WRITE_DRAIN ||
            kind == NK_EVENT_FILE_WATCH_READY;
 }
 
