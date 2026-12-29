@@ -50,6 +50,7 @@ option(NK_BUILD_GPU "Build the experimental GPU graphics module" OFF)
 option(NK_BUILD_CANVAS "Build the optional retained 2D, text, and compositing canvas module" OFF)
 option(NK_BUILD_CREDENTIALS "Build the optional OS credential-store module" OFF)
 option(NK_BUILD_FILESYSTEM "Build the optional root-scoped filesystem module" OFF)
+option(NK_BUILD_IMAGE "Build the optional bounded CPU image codec and resize module" OFF)
 # STL containers remain in use while this migration is staged. With this option
 # enabled, production targets use a fail-fast C ABI: C++ allocation and thread
 # failures are not translated because exceptions are disabled. Turn it off for
@@ -174,6 +175,9 @@ if(NK_BUILD_CREDENTIALS)
 endif()
 if(NK_BUILD_FILESYSTEM)
     add_subdirectory(modules/filesystem)
+endif()
+if(NK_BUILD_IMAGE)
+    add_subdirectory(modules/image)
 endif()
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 configure_package_config_file(

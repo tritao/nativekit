@@ -10,6 +10,7 @@ dependencies and independently consumable CMake targets.
 | [`audio`](audio/) | `NK_BUILD_AUDIO` | `NativeKit::audio` | miniaudio playback, mixer graph, and DSP |
 | [`credentials`](credentials/) | `NK_BUILD_CREDENTIALS` | `NativeKit::credentials` | OS-protected storage for small binary credentials |
 | [`filesystem`](filesystem/) | `NK_BUILD_FILESYSTEM` | `NativeKit::filesystem` | Root-scoped filesystem access |
+| [`image`](image/) | `NK_BUILD_IMAGE` | `NativeKit::image` | Bounded CPU raster probe, decode, resize/thumbnail, and PNG/JPEG encode |
 
 All modules are disabled by default. UIKit and SceneKit now live as sibling
 projects in the Materia repository and consume NativeKit through its public
