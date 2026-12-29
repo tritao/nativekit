@@ -618,6 +618,31 @@ extern "C" nkcanvas_result nkcanvas_image_load_file(const char *path, nkcanvas_i
     return result;
 }
 
+extern "C" nkcanvas_result nkcanvas_image_load_memory(const uint8_t *data, uint32_t data_size,
+                                                      nkcanvas_image_filter filter,
+                                                      uint32_t *out_width, uint32_t *out_height,
+                                                      nkcanvas_resource *out_image) {
+    if (!data || !data_size || !out_width || !out_height || !out_image ||
+        (filter != NKCANVAS_IMAGE_FILTER_LINEAR && filter != NKCANVAS_IMAGE_FILTER_NEAREST))
+        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    *out_width = 0;
+    *out_height = 0;
+    out_image->id = 0;
+    nkcanvas::DecodedImage decoded;
+    if (!nkcanvas::default_image_decoder().decode_memory(data, data_size, decoded))
+        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    if (decoded.rgba8.size() > UINT32_MAX)
+        return NKCANVAS_ERROR_OUT_OF_MEMORY;
+    const nkcanvas_result result = nkcanvas_image_create_filtered(
+        decoded.width, decoded.height, NKCANVAS_IMAGE_RGBA8, decoded.rgba8.data(),
+        static_cast<uint32_t>(decoded.rgba8.size()), filter, out_image);
+    if (result == NKCANVAS_OK) {
+        *out_width = decoded.width;
+        *out_height = decoded.height;
+    }
+    return result;
+}
+
 extern "C" nkcanvas_result nkcanvas_graphics_surface_create(nk_graphics_image image,
                                                             nkcanvas_resource *out_surface) {
     if (!out_surface || !image.id)

@@ -1185,6 +1185,12 @@ NKCANVAS_API nkcanvas_result nkcanvas_image_load_file(const char *path NKCANVAS_
                                                       uint32_t *out_height NKCANVAS_OUT,
                                                       nkcanvas_resource *out_image NKCANVAS_OUT);
 
+/** Decodes encoded image bytes in memory as RGBA8. */
+NKCANVAS_API nkcanvas_result nkcanvas_image_load_memory(
+    const uint8_t *data NKCANVAS_IN_ARRAY(data_size), uint32_t data_size,
+    nkcanvas_image_filter filter, uint32_t *out_width NKCANVAS_OUT,
+    uint32_t *out_height NKCANVAS_OUT, nkcanvas_resource *out_image NKCANVAS_OUT);
+
 /** Imports a sampled NativeKit graphics image as a compositable Canvas surface. */
 NKCANVAS_API nkcanvas_result nkcanvas_graphics_surface_create(
     nk_graphics_image image, nkcanvas_resource *out_surface NKCANVAS_OUT);
