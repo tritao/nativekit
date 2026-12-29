@@ -999,6 +999,26 @@ NKGPU_API nkgpu_result nkgpu_renderer_create(nk_surface nativekit_surface,
                                              nkgpu_renderer *out_renderer NKGPU_OUT);
 
 /**
+ * Creates a windowless GPU renderer for offscreen rendering, compute, and
+ * image/buffer readback without creating an OS window or display surface.
+ *
+ * Uses the build's default graphics API (EGL surfaceless OpenGL on Linux,
+ * Metal system device on Apple platforms, D3D11 on Windows). Calling
+ * nkgpu_begin_frame() or nkgpu_begin_window_pass() on a headless renderer
+ * returns NKGPU_ERROR_UNSUPPORTED; use nkgpu_frame_begin() with offscreen
+ * render, compute, or copy passes instead.
+ *
+ * Destroy the returned handle with nkgpu_renderer_destroy().
+ */
+NKGPU_API nkgpu_result nkgpu_renderer_create_headless(nkgpu_renderer *out_renderer NKGPU_OUT);
+
+/**
+ * Creates a windowless GPU renderer for an explicit graphics API.
+ */
+NKGPU_API nkgpu_result nkgpu_renderer_create_headless_for_api(nk_graphics_api api,
+                                                              nkgpu_renderer *out_renderer NKGPU_OUT);
+
+/**
  * Destroys a renderer and all resources still owned by it.
  *
  * The renderer must not have an active frame. This also releases unfinished

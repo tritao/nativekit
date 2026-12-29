@@ -8,6 +8,7 @@
 #include "nativekit_sokol_api.h"
 #include "nativekit_sokol_runtime.h"
 #include "adapter_internal.h"
+#include "headless_context.hpp"
 #include "core/graphics_image_registry.h"
 #include "core/executor.hpp"
 #include "core/frame_backend.hpp"
@@ -249,6 +250,7 @@ struct Renderer {
     int8_t exclusive_webgl_attr = -1;
 #endif
     nk_surface surface = 0;
+    nk_gpu_headless_context *headless = nullptr;
     const nk_sokol_api *api = nullptr;
     nk_graphics_api graphics_api = 0;
     nk_graphics_device device{};
@@ -627,6 +629,10 @@ static nk_result get_surface_frame_target(nk_surface surface, nk_surface_frame_t
 }
 
 static bool make_renderer_surface_current(const Renderer &renderer) {
+    if (renderer.headless) {
+        char err[256]{};
+        return nk_gpu_headless_make_current(renderer.headless, err, sizeof(err));
+    }
     if (nk::core::render_executor_physical() && nk_executor_is_current(NK_EXECUTOR_RENDER) &&
         renderer.has_context_target)
         return nkgpu_bind_frame_target(&renderer.context_target) == NKGPU_OK;
@@ -649,6 +655,16 @@ static nkgpu_result activate_renderer(Handle handle,
         return fail(NKGPU_ERROR_WRONG_STATE, "another renderer has an active frame");
     const bool context_backend = slot->value.graphics_api == NK_GRAPHICS_OPENGL ||
                                  slot->value.graphics_api == NK_GRAPHICS_OPENGL_ES;
+    if (slot->value.headless) {
+        if (!renderer_is_active(slot->value) && context_backend) {
+            char err[256]{};
+            if (!nk_gpu_headless_make_current(slot->value.headless, err, sizeof(err)))
+                return fail(NKGPU_ERROR_UNKNOWN, "headless current: %s", err);
+        }
+        selected_renderer = handle;
+        selected_api = slot->value.api;
+        return NKGPU_OK;
+    }
     const bool render_owned_context =
         nk::core::render_executor_physical() && nk_executor_is_current(NK_EXECUTOR_RENDER);
     if (!provided_target && render_owned_context && context_backend &&
@@ -1975,6 +1991,93 @@ nkgpu_result nkgpu_renderer_create_for_frame_target(nk_surface surface,
         return bound;
     return create_renderer_from_target(surface, *frame_target, out_renderer);
 }
+
+nkgpu_result nkgpu_renderer_create_headless(nkgpu_renderer *out_renderer) {
+    return nkgpu_renderer_create_headless_for_api(nkgpu_default_graphics_api(), out_renderer);
+}
+
+nkgpu_result nkgpu_renderer_create_headless_for_api(nk_graphics_api graphics_api,
+                                                    nkgpu_renderer *out) {
+    if (!out)
+        return fail(NKGPU_ERROR_INVALID_ARGUMENT, "invalid headless renderer arguments");
+    if (active_renderer)
+        return fail(NKGPU_ERROR_WRONG_STATE, "cannot create a renderer during an active frame");
+    if (graphics_api != NK_GRAPHICS_OPENGL && graphics_api != NK_GRAPHICS_OPENGL_ES &&
+        graphics_api != NK_GRAPHICS_D3D11 && graphics_api != NK_GRAPHICS_METAL)
+        return fail(NKGPU_ERROR_INVALID_ARGUMENT, "unsupported graphics API request");
+    const nk_sokol_api *api = api_for_graphics_api(graphics_api);
+    if (!api || !api->runtime_acquire || !api->runtime_release || !api->gfx)
+        return fail(NKGPU_ERROR_UNSUPPORTED, "requested Sokol runtime backend is unavailable");
+
+    nk_gpu_headless_context *headless = nullptr;
+    uint64_t native_device = 0;
+    uint64_t native_context = 0;
+    char err[256]{};
+    if (!nk_gpu_headless_create(graphics_api, &headless, &native_device, &native_context, err,
+                                sizeof(err))) {
+        return fail(NKGPU_ERROR_UNSUPPORTED, "headless context: %s", err);
+    }
+
+    static std::atomic<uint64_t> next_headless_device_id{0x8000000000000001ULL};
+    nk_graphics_device device{};
+    device.id = next_headless_device_id.fetch_add(1, std::memory_order_relaxed);
+
+    sg_desc desc{};
+    const bool explicit_backend =
+        graphics_api == NK_GRAPHICS_D3D11 || graphics_api == NK_GRAPHICS_METAL;
+    const sg_pixel_format color_format =
+        explicit_backend ? SG_PIXELFORMAT_BGRA8 : SG_PIXELFORMAT_RGBA8;
+    const sg_pixel_format depth_format = SG_PIXELFORMAT_DEPTH_STENCIL;
+    desc.environment.defaults = {
+        .color_format = color_format, .depth_format = depth_format, .sample_count = 1};
+    desc.buffer_pool_size = static_cast<int>(kBufferPoolSize);
+    desc.image_pool_size = static_cast<int>(kImagePoolSize);
+    desc.sampler_pool_size = static_cast<int>(kSamplerPoolSize);
+    desc.view_pool_size = static_cast<int>(kViewPoolSize);
+    desc.shader_pool_size = static_cast<int>(kShaderPoolSize);
+    desc.pipeline_pool_size = static_cast<int>(kPipelinePoolSize);
+    if (graphics_api == NK_GRAPHICS_D3D11) {
+        desc.environment.d3d11.device =
+            reinterpret_cast<const void *>(static_cast<uintptr_t>(native_device));
+        desc.environment.d3d11.device_context =
+            reinterpret_cast<const void *>(static_cast<uintptr_t>(native_context));
+    } else if (graphics_api == NK_GRAPHICS_METAL) {
+        desc.environment.metal.device =
+            reinterpret_cast<const void *>(static_cast<uintptr_t>(native_device));
+    }
+
+    if (api->runtime_is_compatible &&
+        !api->runtime_is_compatible(&desc, device, native_device)) {
+        nk_gpu_headless_destroy(headless);
+        return fail(NKGPU_ERROR_WRONG_STATE,
+                    "headless graphics device is incompatible with the active Sokol runtime");
+    }
+    if (!api->runtime_acquire(&desc, device, native_device)) {
+        nk_gpu_headless_destroy(headless);
+        return fail(NKGPU_ERROR_UNKNOWN, "Sokol graphics runtime acquisition failed");
+    }
+
+    Renderer renderer_state{};
+    renderer_state.surface = NK_INVALID_HANDLE;
+    renderer_state.headless = headless;
+    renderer_state.api = api;
+    renderer_state.graphics_api = graphics_api;
+    renderer_state.device = device;
+    renderer_state.native_device = native_device;
+    renderer_state.native_context = native_context;
+    renderer_state.surface_color_format = color_format;
+    renderer_state.surface_depth_format = depth_format;
+    Handle h = renderer_pool.add(renderer_state);
+    if (!h) {
+        api->runtime_release();
+        nk_gpu_headless_destroy(headless);
+        return fail(NKGPU_ERROR_UNKNOWN, "renderer pool full");
+    }
+    selected_renderer = h;
+    selected_api = api;
+    *out = h;
+    return NKGPU_OK;
+}
 static void destroy_image_backend(Image &image) {
     if (image.storage_image.id)
         sg_destroy_view(image.storage_image);
@@ -2337,6 +2440,7 @@ nkgpu_result nkgpu_renderer_destroy(nkgpu_renderer h) {
     }
     const nk_sokol_api *api = s->value.api;
     const nk_graphics_device device = s->value.device;
+    nk_gpu_headless_context *headless = s->value.headless;
     release_frame_timing(s->value, backend_available);
     if (std::getenv("NKGPU_TRACE_BUFFERS"))
         std::fprintf(stderr,
@@ -2347,7 +2451,10 @@ nkgpu_result nkgpu_renderer_destroy(nkgpu_renderer h) {
     destroy_owned(h, backend_available);
     renderer_pool.remove(*s);
     api->runtime_release();
-    nk_graphics_device_release(device);
+    if (headless)
+        nk_gpu_headless_destroy(headless);
+    else
+        nk_graphics_device_release(device);
     if (selected_renderer == h) {
         selected_renderer = 0;
         selected_api = nullptr;
@@ -3553,6 +3660,9 @@ nkgpu_result nkgpu_pipeline_destroy(nkgpu_renderer r, nkgpu_pipeline h) {
     return NKGPU_OK;
 }
 nkgpu_result nkgpu_begin_frame(nkgpu_renderer h) {
+    if (auto *pre = renderer_pool.get(h); pre && pre->value.headless)
+        return fail(NKGPU_ERROR_UNSUPPORTED,
+                    "headless renderer has no window surface; use nkgpu_frame_begin() with offscreen passes");
     const nkgpu_result result = nkgpu_frame_begin(h);
     if (result != NKGPU_OK)
         return result;
@@ -3602,7 +3712,7 @@ nkgpu_result nkgpu_frame_begin(nkgpu_renderer h) {
        surface is the platform executor's. */
     const bool render_owned_context =
         nk::core::render_executor_physical() && nk_executor_is_current(NK_EXECUTOR_RENDER);
-    if (context_backend && !render_owned_context) {
+    if (context_backend && !render_owned_context && !s->value.headless) {
         const nk_result current = nk_surface_make_current(s->value.surface);
         if (current != NK_OK) {
             if (current == NK_ERROR_SURFACE_LOST) {
@@ -3703,6 +3813,9 @@ nkgpu_result nkgpu_begin_window_pass(nkgpu_renderer h, uint32_t width, uint32_t 
         return fail(NKGPU_ERROR_DEVICE_LOST, "renderer device is lost");
     if (s->value.state != RendererState::FrameActive || s->value.in_pass || active_renderer != h)
         return fail(NKGPU_ERROR_WRONG_STATE, "window pass requires a frame with no active pass");
+    if (s->value.headless)
+        return fail(NKGPU_ERROR_UNSUPPORTED,
+                    "headless renderer has no window surface; use offscreen render passes");
     const nkgpu_result activated = activate_renderer(h);
     if (activated != NKGPU_OK)
         return activated;
@@ -6464,7 +6577,7 @@ static nkgpu_result end_frame(nkgpu_renderer r, bool present_surface) {
         return submit_result;
     }
     nk_result present_result = NK_OK;
-    if (present_surface && had_frame_target) {
+    if (present_surface && had_frame_target && !rs->value.headless) {
 #if defined(NKGPU_TESTING)
         present_result =
             fail_next_present ? NK_ERROR_UNKNOWN : nk_surface_present(rs->value.surface);

@@ -76,6 +76,16 @@ if(NK_BUILD_GPU_BACKEND_MATRIX)
 endif()
 
 add_library(nativekit_gpu ${NK_LIBRARY_TYPE} src/adapter.cpp)
+if(APPLE)
+    target_sources(nativekit_gpu PRIVATE src/headless_context_metal.mm)
+elseif(WIN32)
+    target_sources(nativekit_gpu PRIVATE src/headless_context_d3d11.cpp)
+elseif(UNIX AND NOT ANDROID AND NOT EMSCRIPTEN)
+    target_sources(nativekit_gpu PRIVATE src/headless_context_egl.cpp)
+    target_link_libraries(nativekit_gpu PRIVATE ${CMAKE_DL_LIBS})
+else()
+    target_sources(nativekit_gpu PRIVATE src/headless_context_stub.cpp)
+endif()
 add_library(NativeKit::gpu ALIAS nativekit_gpu)
 target_compile_features(nativekit_gpu PRIVATE cxx_std_20)
 set(NKGPU_BUFFER_CAPACITY 32768 CACHE STRING "Process-wide NativeKit GPU buffer slot budget")
@@ -247,6 +257,19 @@ if(NK_BUILD_TESTS)
     add_test(NAME nativekit_gpu_shader_table_bindings
         COMMAND nativekit_gpu_shader_table_test --bindings)
     set_tests_properties(nativekit_gpu_shader_table_bindings PROPERTIES LABELS "gpu")
+
+    if(WIN32 OR APPLE OR (UNIX AND NOT ANDROID AND NOT EMSCRIPTEN))
+        add_executable(nativekit_gpu_headless_smoke_test tests/headless_smoke.cpp)
+        target_compile_features(nativekit_gpu_headless_smoke_test PRIVATE cxx_std_17)
+        target_link_libraries(nativekit_gpu_headless_smoke_test PRIVATE NativeKit::gpu
+            NativeKit::nativekit)
+        add_test(NAME nativekit_gpu_headless_smoke
+            COMMAND $<TARGET_FILE:nativekit_gpu_headless_smoke_test>)
+        set_tests_properties(nativekit_gpu_headless_smoke PROPERTIES
+            LABELS "graphics;gpu;headless"
+            TIMEOUT 60
+            ENVIRONMENT "DISPLAY=;WAYLAND_DISPLAY=")
+    endif()
 
     if(APPLE AND NOT IOS)
         add_executable(nativekit_gpu_frame_autorelease_test tests/frame_autorelease.cpp)
