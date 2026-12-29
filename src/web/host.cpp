@@ -1463,7 +1463,6 @@ EM_JS(void, nk_web_read_clipboard_text, (double request), {
     navigator.clipboard.readText().then(value => complete(0, value)).catch(() => complete(-1, ""));
 });
 
-// clang-format off
 EM_JS(int, nk_web_set_clipboard_image,
       (uint32_t width, uint32_t height, const uint8_t *pixels, uint32_t pixel_bytes), {
     if (!navigator.clipboard || !navigator.clipboard.write || typeof ClipboardItem === "undefined" ||
@@ -1545,7 +1544,6 @@ EM_JS(void, nk_web_read_clipboard_image, (double request, uint32_t max_dim, uint
         complete(0, 0, 0, 0, 0);
     }).catch(() => complete(-1, 0, 0, 0, 0));
 });
-// clang-format on
 
 EM_JS(void, nk_web_read_clipboard_resources, (double request), {
     const complete = (result, value) => {

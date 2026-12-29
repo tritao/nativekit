@@ -2046,8 +2046,7 @@ nkgpu_result nkgpu_renderer_create_headless_for_api(nk_graphics_api graphics_api
             reinterpret_cast<const void *>(static_cast<uintptr_t>(native_device));
     }
 
-    if (api->runtime_is_compatible &&
-        !api->runtime_is_compatible(&desc, device, native_device)) {
+    if (api->runtime_is_compatible && !api->runtime_is_compatible(&desc, device, native_device)) {
         nk_gpu_headless_destroy(headless);
         return fail(NKGPU_ERROR_WRONG_STATE,
                     "headless graphics device is incompatible with the active Sokol runtime");
@@ -3661,8 +3660,8 @@ nkgpu_result nkgpu_pipeline_destroy(nkgpu_renderer r, nkgpu_pipeline h) {
 }
 nkgpu_result nkgpu_begin_frame(nkgpu_renderer h) {
     if (auto *pre = renderer_pool.get(h); pre && pre->value.headless)
-        return fail(NKGPU_ERROR_UNSUPPORTED,
-                    "headless renderer has no window surface; use nkgpu_frame_begin() with offscreen passes");
+        return fail(NKGPU_ERROR_UNSUPPORTED, "headless renderer has no window surface; use "
+                                             "nkgpu_frame_begin() with offscreen passes");
     const nkgpu_result result = nkgpu_frame_begin(h);
     if (result != NKGPU_OK)
         return result;

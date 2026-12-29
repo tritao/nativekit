@@ -1015,8 +1015,8 @@ NKGPU_API nkgpu_result nkgpu_renderer_create_headless(nkgpu_renderer *out_render
 /**
  * Creates a windowless GPU renderer for an explicit graphics API.
  */
-NKGPU_API nkgpu_result nkgpu_renderer_create_headless_for_api(nk_graphics_api api,
-                                                              nkgpu_renderer *out_renderer NKGPU_OUT);
+NKGPU_API nkgpu_result
+nkgpu_renderer_create_headless_for_api(nk_graphics_api api, nkgpu_renderer *out_renderer NKGPU_OUT);
 
 /**
  * Destroys a renderer and all resources still owned by it.

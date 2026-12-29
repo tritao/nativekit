@@ -2884,8 +2884,8 @@ void configure_webview(const std::shared_ptr<WinWebViewResource> &resource) {
                 return S_OK;
             }
             if (resource->sandboxed) {
-                const bool local_doc = url.empty() || url.rfind(L"about:", 0) == 0 ||
-                                       url.rfind(L"data:", 0) == 0;
+                const bool local_doc =
+                    url.empty() || url.rfind(L"about:", 0) == 0 || url.rfind(L"data:", 0) == 0;
                 if (!local_doc) {
                     args->put_Cancel(TRUE);
                     return S_OK;
@@ -3016,25 +3016,25 @@ void configure_webview(const std::shared_ptr<WinWebViewResource> &resource) {
                 return S_OK;
             });
         resource->webview->add_NewWindowRequested(popup.Get(), &token);
-        auto permission = make_callback<ICoreWebView2PermissionRequestedEventHandler,
-                                        &IID_ICoreWebView2PermissionRequestedEventHandler,
-                                        ICoreWebView2 *,
-                                        ICoreWebView2PermissionRequestedEventArgs *>(
-            [](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *args) -> HRESULT {
-                args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                return S_OK;
-            });
+        auto permission =
+            make_callback<ICoreWebView2PermissionRequestedEventHandler,
+                          &IID_ICoreWebView2PermissionRequestedEventHandler, ICoreWebView2 *,
+                          ICoreWebView2PermissionRequestedEventArgs *>(
+                [](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *args) -> HRESULT {
+                    args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                    return S_OK;
+                });
         resource->webview->add_PermissionRequested(permission.Get(), &token);
         ComPtr<ICoreWebView2_4> web4;
         if (SUCCEEDED(resource->webview.As(&web4)) && web4) {
-            auto download = make_callback<ICoreWebView2DownloadStartingEventHandler,
-                                          &IID_ICoreWebView2DownloadStartingEventHandler,
-                                          ICoreWebView2 *,
-                                          ICoreWebView2DownloadStartingEventArgs *>(
-                [](ICoreWebView2 *, ICoreWebView2DownloadStartingEventArgs *args) -> HRESULT {
-                    args->put_Cancel(TRUE);
-                    return S_OK;
-                });
+            auto download =
+                make_callback<ICoreWebView2DownloadStartingEventHandler,
+                              &IID_ICoreWebView2DownloadStartingEventHandler, ICoreWebView2 *,
+                              ICoreWebView2DownloadStartingEventArgs *>(
+                    [](ICoreWebView2 *, ICoreWebView2DownloadStartingEventArgs *args) -> HRESULT {
+                        args->put_Cancel(TRUE);
+                        return S_OK;
+                    });
             web4->add_DownloadStarting(download.Get(), &token);
         }
         resource->webview->AddWebResourceRequestedFilter(L"*",
@@ -6334,8 +6334,7 @@ nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
                 event.result = NK_ERROR_INVALID_DATA;
             } else if (static_cast<uint32_t>(info.bmWidth) > NK_CLIPBOARD_IMAGE_MAX_DIMENSION ||
                        static_cast<uint32_t>(info.bmHeight) > NK_CLIPBOARD_IMAGE_MAX_DIMENSION ||
-                       static_cast<uint64_t>(info.bmWidth) *
-                               static_cast<uint64_t>(info.bmHeight) >
+                       static_cast<uint64_t>(info.bmWidth) * static_cast<uint64_t>(info.bmHeight) >
                            NK_CLIPBOARD_IMAGE_MAX_PIXELS) {
                 event.result = NK_ERROR_PAYLOAD_TOO_LARGE;
             } else {
@@ -6351,9 +6350,8 @@ nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
                 bi.bmiHeader.biBitCount = 32;
                 bi.bmiHeader.biCompression = BI_RGB;
                 HDC dc = GetDC(nullptr);
-                const int copied = dc ? GetDIBits(dc, bitmap, 0, height, rgba.data(), &bi,
-                                                  DIB_RGB_COLORS)
-                                      : 0;
+                const int copied =
+                    dc ? GetDIBits(dc, bitmap, 0, height, rgba.data(), &bi, DIB_RGB_COLORS) : 0;
                 if (dc)
                     ReleaseDC(nullptr, dc);
                 if (copied <= 0) {
@@ -6372,7 +6370,8 @@ nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
                         if (a != 0)
                             any_alpha = true;
                     }
-                    // Many Win32 bitmap producers leave the 32-bit alpha byte zeroed for opaque images.
+                    // Many Win32 bitmap producers leave the 32-bit alpha byte zeroed for opaque
+                    // images.
                     if (!any_alpha) {
                         for (uint32_t offset = 3u; offset < pixel_bytes; offset += 4u)
                             rgba[offset] = 255u;

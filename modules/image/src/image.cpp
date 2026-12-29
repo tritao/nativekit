@@ -24,7 +24,9 @@ namespace {
 
 thread_local std::string last_error;
 
-void clear_error() noexcept { last_error.clear(); }
+void clear_error() noexcept {
+    last_error.clear();
+}
 
 void set_error(const char *message) noexcept {
     last_error = message ? message : "image operation failed";
@@ -812,6 +814,8 @@ nk_result NK_CALL nk_image_encode_jpeg(const uint8_t *pixels, uint32_t pixel_byt
     return finish_encode(sink, out_bytes, capacity, inout_bytes);
 }
 
-const char *NK_CALL nk_image_last_error(void) { return last_error.c_str(); }
+const char *NK_CALL nk_image_last_error(void) {
+    return last_error.c_str();
+}
 
 } // extern "C"

@@ -23,8 +23,7 @@ inline nk_result validate_clipboard_image_input(uint32_t width, uint32_t height,
         nk::core::set_error("clipboard image exceeds maximum allowed dimensions");
         return NK_ERROR_PAYLOAD_TOO_LARGE;
     }
-    const uint64_t expected =
-        static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 4u;
+    const uint64_t expected = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 4u;
     if (pixel_bytes != expected) {
         nk::core::set_error("clipboard image pixel_bytes must equal width * height * 4");
         return NK_ERROR_INVALID_ARGUMENT;

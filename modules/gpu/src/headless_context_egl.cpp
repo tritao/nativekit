@@ -108,8 +108,7 @@ bool has_extension(const char *exts, const char *needle) {
     return false;
 }
 
-template <typename Fn>
-bool load_sym(void *lib, const char *name, Fn *out) {
+template <typename Fn> bool load_sym(void *lib, const char *name, Fn *out) {
     void *sym = dlsym(lib, name);
     if (!sym)
         return false;
@@ -127,9 +126,11 @@ void load_ext_sym(void *lib, EglGetProcAddressFn get_proc, const char *name, Fn 
 }
 
 EGLDisplay open_headless_display(const EglFns &egl) {
-    // 1. Prefer EGL_PLATFORM_SURFACELESS_MESA (works with GPU render nodes and llvmpipe, zero X11/Wayland).
+    // 1. Prefer EGL_PLATFORM_SURFACELESS_MESA (works with GPU render nodes and llvmpipe, zero
+    // X11/Wayland).
     if (egl.get_platform_display) {
-        EGLDisplay d = egl.get_platform_display(kEglPlatformSurfacelessMesa, kEglNoDisplay, nullptr);
+        EGLDisplay d =
+            egl.get_platform_display(kEglPlatformSurfacelessMesa, kEglNoDisplay, nullptr);
         if (d != kEglNoDisplay) {
             EGLint maj = 0, min = 0;
             if (egl.initialize(d, &maj, &min) != kEglFalse)
@@ -137,7 +138,8 @@ EGLDisplay open_headless_display(const EglFns &egl) {
         }
     }
     if (egl.get_platform_display_ext) {
-        EGLDisplay d = egl.get_platform_display_ext(kEglPlatformSurfacelessMesa, kEglNoDisplay, nullptr);
+        EGLDisplay d =
+            egl.get_platform_display_ext(kEglPlatformSurfacelessMesa, kEglNoDisplay, nullptr);
         if (d != kEglNoDisplay) {
             EGLint maj = 0, min = 0;
             if (egl.initialize(d, &maj, &min) != kEglFalse)
@@ -150,9 +152,10 @@ EGLDisplay open_headless_display(const EglFns &egl) {
         EGLint count = 0;
         if (egl.query_devices_ext(16, devices, &count) != kEglFalse && count > 0) {
             for (EGLint i = 0; i < count; ++i) {
-                EGLDisplay d = egl.get_platform_display_ext
-                                   ? egl.get_platform_display_ext(kEglPlatformDeviceExt, devices[i], nullptr)
-                                   : egl.get_platform_display(kEglPlatformDeviceExt, devices[i], nullptr);
+                EGLDisplay d =
+                    egl.get_platform_display_ext
+                        ? egl.get_platform_display_ext(kEglPlatformDeviceExt, devices[i], nullptr)
+                        : egl.get_platform_display(kEglPlatformDeviceExt, devices[i], nullptr);
                 if (d != kEglNoDisplay) {
                     EGLint maj = 0, min = 0;
                     if (egl.initialize(d, &maj, &min) != kEglFalse)
@@ -203,28 +206,28 @@ bool nk_gpu_headless_create(nk_graphics_api api, nk_gpu_headless_context **out_c
     }
 
     EglFns egl{};
-    const bool loaded =
-        load_sym(lib, "eglGetError", &egl.get_error) &&
-        load_sym(lib, "eglGetDisplay", &egl.get_display) &&
-        load_sym(lib, "eglInitialize", &egl.initialize) &&
-        load_sym(lib, "eglTerminate", &egl.terminate) &&
-        load_sym(lib, "eglBindAPI", &egl.bind_api) &&
-        load_sym(lib, "eglChooseConfig", &egl.choose_config) &&
-        load_sym(lib, "eglCreateContext", &egl.create_context) &&
-        load_sym(lib, "eglDestroyContext", &egl.destroy_context) &&
-        load_sym(lib, "eglCreatePbufferSurface", &egl.create_pbuffer_surface) &&
-        load_sym(lib, "eglDestroySurface", &egl.destroy_surface) &&
-        load_sym(lib, "eglMakeCurrent", &egl.make_current) &&
-        load_sym(lib, "eglGetCurrentContext", &egl.get_current_context) &&
-        load_sym(lib, "eglQueryString", &egl.query_string) &&
-        load_sym(lib, "eglGetProcAddress", &egl.get_proc_address);
+    const bool loaded = load_sym(lib, "eglGetError", &egl.get_error) &&
+                        load_sym(lib, "eglGetDisplay", &egl.get_display) &&
+                        load_sym(lib, "eglInitialize", &egl.initialize) &&
+                        load_sym(lib, "eglTerminate", &egl.terminate) &&
+                        load_sym(lib, "eglBindAPI", &egl.bind_api) &&
+                        load_sym(lib, "eglChooseConfig", &egl.choose_config) &&
+                        load_sym(lib, "eglCreateContext", &egl.create_context) &&
+                        load_sym(lib, "eglDestroyContext", &egl.destroy_context) &&
+                        load_sym(lib, "eglCreatePbufferSurface", &egl.create_pbuffer_surface) &&
+                        load_sym(lib, "eglDestroySurface", &egl.destroy_surface) &&
+                        load_sym(lib, "eglMakeCurrent", &egl.make_current) &&
+                        load_sym(lib, "eglGetCurrentContext", &egl.get_current_context) &&
+                        load_sym(lib, "eglQueryString", &egl.query_string) &&
+                        load_sym(lib, "eglGetProcAddress", &egl.get_proc_address);
     if (!loaded) {
         dlclose(lib);
         set_err(err_buf, err_size, "libEGL is missing required core entry points");
         return false;
     }
     load_ext_sym(lib, egl.get_proc_address, "eglGetPlatformDisplay", &egl.get_platform_display);
-    load_ext_sym(lib, egl.get_proc_address, "eglGetPlatformDisplayEXT", &egl.get_platform_display_ext);
+    load_ext_sym(lib, egl.get_proc_address, "eglGetPlatformDisplayEXT",
+                 &egl.get_platform_display_ext);
     load_ext_sym(lib, egl.get_proc_address, "eglQueryDevicesEXT", &egl.query_devices_ext);
 
     EGLDisplay display = open_headless_display(egl);
@@ -238,7 +241,8 @@ bool nk_gpu_headless_create(nk_graphics_api api, nk_gpu_headless_context **out_c
     if (egl.bind_api(is_gles ? kEglOpenglEsApi : kEglOpenglApi) == kEglFalse) {
         egl.terminate(display);
         dlclose(lib);
-        set_err(err_buf, err_size, is_gles ? "eglBindAPI(OPENGL_ES) failed" : "eglBindAPI(OPENGL) failed");
+        set_err(err_buf, err_size,
+                is_gles ? "eglBindAPI(OPENGL_ES) failed" : "eglBindAPI(OPENGL) failed");
         return false;
     }
 
@@ -248,29 +252,41 @@ bool nk_gpu_headless_create(nk_graphics_api api, nk_gpu_headless_context **out_c
 
     EGLConfig config = nullptr;
     EGLint num_configs = 0;
-    const EGLint config_attrs[] = {
-        kEglSurfaceType, surfaceless ? 0 : kEglPbufferBit,
-        kEglRenderableType, renderable,
-        kEglColorBufferType, kEglRgbBuffer,
-        kEglRedSize, 8,
-        kEglGreenSize, 8,
-        kEglBlueSize, 8,
-        kEglAlphaSize, 8,
-        kEglNone
-    };
-    if (egl.choose_config(display, config_attrs, &config, 1, &num_configs) == kEglFalse || num_configs < 1) {
+    const EGLint config_attrs[] = {kEglSurfaceType,
+                                   surfaceless ? 0 : kEglPbufferBit,
+                                   kEglRenderableType,
+                                   renderable,
+                                   kEglColorBufferType,
+                                   kEglRgbBuffer,
+                                   kEglRedSize,
+                                   8,
+                                   kEglGreenSize,
+                                   8,
+                                   kEglBlueSize,
+                                   8,
+                                   kEglAlphaSize,
+                                   8,
+                                   kEglNone};
+    if (egl.choose_config(display, config_attrs, &config, 1, &num_configs) == kEglFalse ||
+        num_configs < 1) {
         // Retry with pbuffer bit if surfaceless config match returned 0.
-        const EGLint pbuf_attrs[] = {
-            kEglSurfaceType, kEglPbufferBit,
-            kEglRenderableType, renderable,
-            kEglColorBufferType, kEglRgbBuffer,
-            kEglRedSize, 8,
-            kEglGreenSize, 8,
-            kEglBlueSize, 8,
-            kEglAlphaSize, 8,
-            kEglNone
-        };
-        if (egl.choose_config(display, pbuf_attrs, &config, 1, &num_configs) == kEglFalse || num_configs < 1) {
+        const EGLint pbuf_attrs[] = {kEglSurfaceType,
+                                     kEglPbufferBit,
+                                     kEglRenderableType,
+                                     renderable,
+                                     kEglColorBufferType,
+                                     kEglRgbBuffer,
+                                     kEglRedSize,
+                                     8,
+                                     kEglGreenSize,
+                                     8,
+                                     kEglBlueSize,
+                                     8,
+                                     kEglAlphaSize,
+                                     8,
+                                     kEglNone};
+        if (egl.choose_config(display, pbuf_attrs, &config, 1, &num_configs) == kEglFalse ||
+            num_configs < 1) {
             egl.terminate(display);
             dlclose(lib);
             set_err(err_buf, err_size, "eglChooseConfig found no matching OpenGL 3.3/ES3 config");
@@ -280,19 +296,17 @@ bool nk_gpu_headless_create(nk_graphics_api api, nk_gpu_headless_context **out_c
 
     EGLContext context = kEglNoContext;
     if (is_gles) {
-        const EGLint ctx_attrs[] = {
-            kEglContextMajorVersion, 3,
-            kEglContextMinorVersion, 0,
-            kEglNone
-        };
+        const EGLint ctx_attrs[] = {kEglContextMajorVersion, 3, kEglContextMinorVersion, 0,
+                                    kEglNone};
         context = egl.create_context(display, config, kEglNoContext, ctx_attrs);
     } else {
-        const EGLint ctx_attrs[] = {
-            kEglContextMajorVersion, 3,
-            kEglContextMinorVersion, 3,
-            kEglContextOpenGlProfileMask, kEglContextOpenGlCoreProfileBit,
-            kEglNone
-        };
+        const EGLint ctx_attrs[] = {kEglContextMajorVersion,
+                                    3,
+                                    kEglContextMinorVersion,
+                                    3,
+                                    kEglContextOpenGlProfileMask,
+                                    kEglContextOpenGlCoreProfileBit,
+                                    kEglNone};
         context = egl.create_context(display, config, kEglNoContext, ctx_attrs);
     }
     if (context == kEglNoContext) {
@@ -305,14 +319,11 @@ bool nk_gpu_headless_create(nk_graphics_api api, nk_gpu_headless_context **out_c
     EGLSurface surface = kEglNoSurface;
     bool made_current = false;
     if (surfaceless) {
-        made_current = (egl.make_current(display, kEglNoSurface, kEglNoSurface, context) != kEglFalse);
+        made_current =
+            (egl.make_current(display, kEglNoSurface, kEglNoSurface, context) != kEglFalse);
     }
     if (!made_current) {
-        const EGLint pbuf_surface_attrs[] = {
-            kEglWidth, 1,
-            kEglHeight, 1,
-            kEglNone
-        };
+        const EGLint pbuf_surface_attrs[] = {kEglWidth, 1, kEglHeight, 1, kEglNone};
         surface = egl.create_pbuffer_surface(display, config, pbuf_surface_attrs);
         if (surface != kEglNoSurface) {
             made_current = (egl.make_current(display, surface, surface, context) != kEglFalse);
@@ -359,7 +370,8 @@ bool nk_gpu_headless_make_current(nk_gpu_headless_context *ctx, char *err_buf, s
     }
     if (ctx->egl.get_current_context() == ctx->context)
         return true;
-    if (ctx->egl.make_current(ctx->display, ctx->surface, ctx->surface, ctx->context) == kEglFalse) {
+    if (ctx->egl.make_current(ctx->display, ctx->surface, ctx->surface, ctx->context) ==
+        kEglFalse) {
         set_err(err_buf, err_size, "eglMakeCurrent failed for headless context");
         return false;
     }

@@ -2419,8 +2419,7 @@ void cancel_dialogs_for_parent(nk_handle parent);
             return;
         }
     }
-    if (!resource->navigation_policy ||
-        (action.targetFrame && !action.targetFrame.mainFrame)) {
+    if (!resource->navigation_policy || (action.targetFrame && !action.targetFrame.mainFrame)) {
         decisionHandler(WKNavigationActionPolicyAllow);
         return;
     }
@@ -4830,9 +4829,9 @@ nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height, const 
                 premul[offset + 3u] = static_cast<uint8_t>(a);
             }
             CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-            CGContextRef ctx = CGBitmapContextCreate(
-                premul.data(), width, height, 8, width * 4u, space,
-                kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+            CGContextRef ctx =
+                CGBitmapContextCreate(premul.data(), width, height, 8, width * 4u, space,
+                                      kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
             CGColorSpaceRelease(space);
             if (!ctx)
                 return ios_fail(NK_ERROR_OUT_OF_MEMORY, "could not create iOS clipboard bitmap");

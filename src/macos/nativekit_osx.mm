@@ -3827,8 +3827,7 @@ void emit_window_state(MacWindowResource &resource) noexcept {
             return;
         }
     }
-    if (!resource->navigation_policy ||
-        (action.targetFrame && !action.targetFrame.mainFrame)) {
+    if (!resource->navigation_policy || (action.targetFrame && !action.targetFrame.mainFrame)) {
         decisionHandler(WKNavigationActionPolicyAllow);
         return;
     }
@@ -6628,9 +6627,8 @@ nk_result NK_CALL nk_clipboard_formats(nk_clipboard_format_flags *out_formats) {
                 formats |= NK_CLIPBOARD_FORMAT_FILES;
             if ([pasteboard availableTypeFromArray:@[ NSPasteboardTypeHTML ]] != nil)
                 formats |= NK_CLIPBOARD_FORMAT_HTML;
-            if ([pasteboard availableTypeFromArray:@[
-                    NSPasteboardTypePNG, NSPasteboardTypeTIFF
-                ]] != nil)
+            if ([pasteboard
+                    availableTypeFromArray:@[ NSPasteboardTypePNG, NSPasteboardTypeTIFF ]] != nil)
                 formats |= NK_CLIPBOARD_FORMAT_IMAGE;
             *out_formats = formats;
             return NK_OK;
@@ -6653,8 +6651,8 @@ nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
                 image_data = [pasteboard dataForType:NSPasteboardTypeTIFF];
             if (image_data) {
                 NSImage *image = [[NSImage alloc] initWithData:image_data];
-                CGImageRef cg = image ? [image CGImageForProposedRect:nullptr context:nil hints:nil]
-                                      : nullptr;
+                CGImageRef cg =
+                    image ? [image CGImageForProposedRect:nullptr context:nil hints:nil] : nullptr;
                 if (!cg) {
                     event.result = NK_ERROR_INVALID_DATA;
                 } else {

@@ -136,9 +136,10 @@ typedef struct nk_image_info {
  * Rejects inputs exceeding `limits` with NK_ERROR_PAYLOAD_TOO_LARGE and
  * unrecognized or malformed headers with NK_ERROR_INVALID_DATA.
  */
-NKI_API nk_result NK_CALL nk_image_probe_memory(
-    const uint8_t *data NK_IN_ARRAY(data_size), uint32_t data_size,
-    const nk_image_limits *NK_NULLABLE limits, nk_image_info *out_info NK_OUT);
+NKI_API nk_result NK_CALL nk_image_probe_memory(const uint8_t *data NK_IN_ARRAY(data_size),
+                                                uint32_t data_size,
+                                                const nk_image_limits *NK_NULLABLE limits,
+                                                nk_image_info *out_info NK_OUT);
 
 /**
  * Inspect an encoded image file without decoding pixels.

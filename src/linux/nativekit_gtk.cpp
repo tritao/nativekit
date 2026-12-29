@@ -2809,7 +2809,9 @@ GtkWidget *on_webview_block_popup(WebKitWebView *, WebKitNavigationAction *, gpo
     return nullptr;
 }
 
-gboolean on_webview_deny_permission(WebKitWebView *, gpointer, gpointer) { return TRUE; }
+gboolean on_webview_deny_permission(WebKitWebView *, gpointer, gpointer) {
+    return TRUE;
+}
 
 bool is_sandbox_local_uri(const char *uri) {
     if (!uri || !*uri)
@@ -3413,7 +3415,9 @@ void on_clipboard_uris(GtkClipboard *, gchar **uris, gpointer data) {
     });
 }
 
-void destroy_pixbuf_pixels(guchar *pixels, gpointer) { g_free(pixels); }
+void destroy_pixbuf_pixels(guchar *pixels, gpointer) {
+    g_free(pixels);
+}
 
 void on_clipboard_image(GtkClipboard *, GdkPixbuf *pixbuf, gpointer data) {
     std::unique_ptr<ClipboardRequest> request(static_cast<ClipboardRequest *>(data));
@@ -3465,7 +3469,8 @@ void on_clipboard_image(GtkClipboard *, GdkPixbuf *pixbuf, gpointer data) {
                 }
             }
         }
-        event.data = nk::platform::clipboard_image_payload(uwidth, uheight, rgba.data(), pixel_bytes);
+        event.data =
+            nk::platform::clipboard_image_payload(uwidth, uheight, rgba.data(), pixel_bytes);
         nk::core::push_event(std::move(event));
     });
 }
@@ -6927,10 +6932,10 @@ nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height, const 
             if (!copy)
                 return fail(NK_ERROR_OUT_OF_MEMORY, "could not allocate clipboard image");
             std::memcpy(copy, pixels, pixel_bytes);
-            GdkPixbuf *pixbuf = gdk_pixbuf_new_from_data(
-                copy, GDK_COLORSPACE_RGB, TRUE, 8, static_cast<int>(width),
-                static_cast<int>(height), static_cast<int>(width * 4u), destroy_pixbuf_pixels,
-                nullptr);
+            GdkPixbuf *pixbuf =
+                gdk_pixbuf_new_from_data(copy, GDK_COLORSPACE_RGB, TRUE, 8, static_cast<int>(width),
+                                         static_cast<int>(height), static_cast<int>(width * 4u),
+                                         destroy_pixbuf_pixels, nullptr);
             if (!pixbuf) {
                 g_free(copy);
                 return fail(NK_ERROR_OUT_OF_MEMORY, "could not create clipboard pixbuf");
@@ -6961,8 +6966,8 @@ nk_result NK_CALL nk_clipboard_formats(nk_clipboard_format_flags *out_formats) {
             if (gtk_clipboard_wait_is_target_available(
                     clipboard, gdk_atom_intern_static_string("text/uri-list")))
                 formats |= NK_CLIPBOARD_FORMAT_FILES;
-            if (gtk_clipboard_wait_is_target_available(
-                    clipboard, gdk_atom_intern_static_string("text/html")))
+            if (gtk_clipboard_wait_is_target_available(clipboard,
+                                                       gdk_atom_intern_static_string("text/html")))
                 formats |= NK_CLIPBOARD_FORMAT_HTML;
             if (gtk_clipboard_wait_is_image_available(clipboard))
                 formats |= NK_CLIPBOARD_FORMAT_IMAGE;

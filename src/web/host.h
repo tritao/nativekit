@@ -7,6 +7,7 @@
 #include "nativekit_notification.h"
 #include "nativekit_sensor.h"
 #include "nativekit_haptics.h"
+#include "nativekit_webview.h"
 
 #include <array>
 #include <cstdint>
