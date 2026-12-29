@@ -13,7 +13,12 @@
 #include <vector>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <sys/stat.h>
 #include <windows.h>
 #else
@@ -144,7 +149,7 @@ bool checked_pixel_bytes(uint32_t width, uint32_t height, uint32_t bpp, uint32_t
         return false;
     const uint64_t pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
     const uint64_t total = pixels * static_cast<uint64_t>(bpp);
-    if (total > std::numeric_limits<uint32_t>::max())
+    if (total > (std::numeric_limits<uint32_t>::max)())
         return false;
     out_bytes = static_cast<uint32_t>(total);
     return true;
@@ -174,7 +179,7 @@ nk_result probe_memory_impl(const uint8_t *data, uint32_t data_size, const Effec
         set_error("encoded image exceeds max_input_bytes");
         return NK_ERROR_PAYLOAD_TOO_LARGE;
     }
-    if (data_size > static_cast<uint32_t>(std::numeric_limits<int>::max())) {
+    if (data_size > static_cast<uint32_t>((std::numeric_limits<int>::max)())) {
         set_error("encoded image exceeds decoder input size limit");
         return NK_ERROR_PAYLOAD_TOO_LARGE;
     }
@@ -410,7 +415,7 @@ void write_to_sink(void *context, void *data, int size) {
     if (!sink || sink->overflow || !data || size <= 0)
         return;
     const size_t add = static_cast<size_t>(size);
-    if (sink->bytes.size() > std::numeric_limits<uint32_t>::max() - add) {
+    if (sink->bytes.size() > (std::numeric_limits<uint32_t>::max)() - add) {
         sink->overflow = true;
         return;
     }
