@@ -267,8 +267,11 @@ void clear_accessibility_tree(nk_handle surface) noexcept;
 void set_accessibility_visible(nk_handle surface, bool visible) noexcept;
 bool set_clipboard_text(const char *text) noexcept;
 bool set_clipboard_resources(const char *uris) noexcept;
+bool set_clipboard_image(uint32_t width, uint32_t height, const uint8_t *pixels,
+                         uint32_t pixel_bytes) noexcept;
 bool read_clipboard_text(nk_request_id request) noexcept;
 bool read_clipboard_resources(nk_request_id request) noexcept;
+bool read_clipboard_image(nk_request_id request) noexcept;
 bool share(const char *title, const char *text, const char *uris) noexcept;
 bool pick_resources(const char *selector, uint32_t route, nk_request_id request, uint32_t kind,
                     bool multiple, const char *title, const char *accept,
@@ -333,7 +336,8 @@ void stop_frame_loop(FrameCallback callback, void *user_data) noexcept;
 void stop_frame_loop() noexcept;
 
 bool webview_create(uint32_t id, const char *selector, int32_t x, int32_t y, int32_t width,
-                    int32_t height, bool visible, const char *initial_url) noexcept;
+                    int32_t height, bool visible, nk_webview_flags flags,
+                    const char *initial_url) noexcept;
 void webview_destroy(uint32_t id) noexcept;
 bool webview_show(uint32_t id, bool visible) noexcept;
 bool webview_set_bounds(uint32_t id, int32_t x, int32_t y, int32_t width, int32_t height) noexcept;

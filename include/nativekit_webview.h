@@ -26,7 +26,16 @@ enum NK_FLAGS(nk_webview_flags) {
     /** Create the WebView hidden until nk_webview_show() enables it. */
     NK_WEBVIEW_HIDDEN = 1u << 1,
     /** Pause navigations for decisions delivered through NK_EVENT_WEBVIEW_NAVIGATION_REQUEST. */
-    NK_WEBVIEW_NAVIGATION_POLICY = 1u << 2
+    NK_WEBVIEW_NAVIGATION_POLICY = 1u << 2,
+    /** Disable page JavaScript execution and the nativekit JavaScript message bridge. */
+    NK_WEBVIEW_DISABLE_SCRIPT = 1u << 3,
+    /** Disable the platform's default WebView context menu. */
+    NK_WEBVIEW_DISABLE_CONTEXT_MENU = 1u << 4,
+    /**
+     * Block external network requests, popups, downloads, and permission prompts.
+     * Intended for inert local HTML/SVG previews when combined with NK_WEBVIEW_DISABLE_SCRIPT.
+     */
+    NK_WEBVIEW_SANDBOXED = 1u << 5
 };
 
 /** Failure category stored in nk_event.flags for navigation-failed events. */

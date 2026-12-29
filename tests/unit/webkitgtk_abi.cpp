@@ -11,6 +11,9 @@ namespace webkit = nk::webkitgtk;
 static_assert(webkit::load_finished == WEBKIT_LOAD_FINISHED);
 static_assert(webkit::policy_decision_type_navigation_action ==
               WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION);
+static_assert(webkit::policy_decision_type_new_window_action ==
+              WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION);
+static_assert(webkit::policy_decision_type_response == WEBKIT_POLICY_DECISION_TYPE_RESPONSE);
 static_assert(webkit::network_error_transport == WEBKIT_NETWORK_ERROR_TRANSPORT);
 static_assert(webkit::network_error_unknown_protocol == WEBKIT_NETWORK_ERROR_UNKNOWN_PROTOCOL);
 static_assert(webkit::network_error_cancelled == WEBKIT_NETWORK_ERROR_CANCELLED);
@@ -34,6 +37,7 @@ NK_CHECK_ENTRY(webkit_user_content_manager_register_script_message_handler)
 NK_CHECK_ENTRY(webkit_web_view_new_with_user_content_manager)
 NK_CHECK_ENTRY(webkit_web_view_get_settings)
 NK_CHECK_ENTRY(webkit_settings_set_enable_developer_extras)
+NK_CHECK_ENTRY(webkit_settings_set_enable_javascript)
 NK_CHECK_ENTRY(webkit_web_view_load_uri)
 NK_CHECK_ENTRY(webkit_web_view_load_html)
 NK_CHECK_ENTRY(webkit_web_view_get_uri)

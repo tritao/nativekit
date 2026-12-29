@@ -254,6 +254,14 @@ nk_result NK_CALL nk_clipboard_read_files(nk_request_id *) {
     return unsupported();
 }
 #endif
+#if !defined(NK_BACKEND_IOS) && !defined(NK_BACKEND_WEB)
+nk_result NK_CALL nk_clipboard_set_image(uint32_t, uint32_t, const uint8_t *, uint32_t) {
+    return unsupported();
+}
+nk_result NK_CALL nk_clipboard_read_image(nk_request_id *) {
+    return unsupported();
+}
+#endif
 #if !defined(NK_BACKEND_WEB)
 nk_result NK_CALL nk_window_set_drop_enabled(nk_handle, uint32_t) {
     return unsupported();

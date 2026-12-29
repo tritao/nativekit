@@ -1,6 +1,7 @@
 #include "nativekit_graphics.h"
 #include "nativekit_accessibility.h"
 #include "nativekit_clipboard.h"
+#include "core/clipboard_image.hpp"
 #include "nativekit_dialog.h"
 #include "nativekit_gamepad.h"
 #include "nativekit_haptics.h"
@@ -2261,6 +2262,32 @@ nk_result NK_CALL nk_clipboard_read_resources(nk_request_id *out_request) {
     return NK_OK;
 }
 
+nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height, const uint8_t *pixels,
+                                         uint32_t pixel_bytes) {
+    if (const auto result = nk::core::require_ui_thread(); result != NK_OK)
+        return result;
+    if (const auto valid =
+            nk::platform::validate_clipboard_image_input(width, height, pixels, pixel_bytes);
+        valid != NK_OK)
+        return valid;
+    if (!nk::web::set_clipboard_image(width, height, pixels, pixel_bytes))
+        return unsupported("browser clipboard image write is unavailable");
+    return NK_OK;
+}
+
+nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
+    if (const auto result = nk::core::require_ui_thread(); result != NK_OK)
+        return result;
+    if (!out_request)
+        return invalid_argument("web clipboard image request output is null");
+    *out_request = NK_INVALID_REQUEST_ID;
+    const auto request = nk::core::next_request_id();
+    if (!nk::web::read_clipboard_image(request))
+        return unsupported("browser clipboard image read is unavailable");
+    *out_request = request;
+    return NK_OK;
+}
+
 nk_result NK_CALL nk_share(const nk_share_options *options) {
     if (const auto result = nk::core::require_ui_thread(); result != NK_OK)
         return result;
@@ -3909,7 +3936,7 @@ nk_result NK_CALL nk_webview_create(nk_handle parent, const nk_webview_options *
             resource->handle = handle;
             if (!nk::web::webview_create(static_cast<uint32_t>(handle), selector, resource->x,
                                          resource->y, resource->width, resource->height,
-                                         resource->visible, options->initial_url)) {
+                                         resource->visible, options->flags, options->initial_url)) {
                 nk::core::handles().erase(handle, nk::core::ResourceType::webview);
                 return unsupported("browser DOM is unavailable for WebView");
             }

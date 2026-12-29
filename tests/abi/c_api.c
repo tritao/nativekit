@@ -623,6 +623,28 @@ int main(void) {
     assert(nk_clipboard_event_file(&clipboard_event, 0, &clipboard_path, &clipboard_path_length) ==
            NK_OK);
     assert(clipboard_path_length == 9);
+    struct {
+        nk_clipboard_image header;
+        uint8_t pixels[4];
+    } clipboard_image_data = {{1, 1, sizeof(nk_clipboard_image), 4}, {10, 20, 30, 255}};
+    nk_event clipboard_image_event = {0};
+    clipboard_image_event.struct_size = sizeof(clipboard_image_event);
+    clipboard_image_event.kind = NK_EVENT_CLIPBOARD_IMAGE_COMPLETE;
+    clipboard_image_event.data = &clipboard_image_data;
+    clipboard_image_event.data_size = sizeof(clipboard_image_data);
+    uint32_t img_w = 0, img_h = 0, img_bytes = 0;
+    const uint8_t *img_pixels = NULL;
+    assert(nk_clipboard_event_image(&clipboard_image_event, &img_w, &img_h, &img_pixels,
+                                    &img_bytes) == NK_OK);
+    assert(img_w == 1 && img_h == 1 && img_bytes == 4 && img_pixels[0] == 10 &&
+           img_pixels[3] == 255);
+    clipboard_image_event.data = NULL;
+    clipboard_image_event.data_size = 0;
+    assert(nk_clipboard_event_image(&clipboard_image_event, &img_w, &img_h, &img_pixels,
+                                    &img_bytes) == NK_ERROR_NOT_FOUND);
+    const nk_webview_flags sandbox_flags =
+        NK_WEBVIEW_DISABLE_SCRIPT | NK_WEBVIEW_DISABLE_CONTEXT_MENU | NK_WEBVIEW_SANDBOXED;
+    assert(sandbox_flags != 0);
     assert(nk_init(&options) == NK_ERROR_ALREADY_INITIALIZED);
     assert(strlen(nk_last_error()) > 0);
 

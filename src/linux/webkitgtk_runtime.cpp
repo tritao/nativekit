@@ -33,6 +33,7 @@ bool load(Api &api) noexcept {
         NK_WEBKIT_RESOLVE(webkit_web_view_new_with_user_content_manager) &&
         NK_WEBKIT_RESOLVE(webkit_web_view_get_settings) &&
         NK_WEBKIT_RESOLVE(webkit_settings_set_enable_developer_extras) &&
+        NK_WEBKIT_RESOLVE(webkit_settings_set_enable_javascript) &&
         NK_WEBKIT_RESOLVE(webkit_web_view_load_uri) &&
         NK_WEBKIT_RESOLVE(webkit_web_view_load_html) &&
         NK_WEBKIT_RESOLVE(webkit_web_view_get_uri) &&

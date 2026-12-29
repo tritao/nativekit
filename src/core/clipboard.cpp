@@ -54,6 +54,46 @@ nk_result NK_CALL nk_clipboard_event_file(const nk_event *event, uint32_t index,
     return string_at(event, header.path_count, header.strings_offset, index, out_path, out_length);
 }
 
+nk_result NK_CALL nk_clipboard_event_image(const nk_event *event, uint32_t *out_width,
+                                           uint32_t *out_height, const uint8_t **out_pixels,
+                                           uint32_t *out_pixel_bytes) {
+    nk::core::clear_error();
+    if (!event || event->kind != NK_EVENT_CLIPBOARD_IMAGE_COMPLETE || !out_width || !out_height ||
+        !out_pixels || !out_pixel_bytes) {
+        nk::core::set_error("invalid clipboard image event arguments");
+        return NK_ERROR_INVALID_ARGUMENT;
+    }
+    *out_width = 0;
+    *out_height = 0;
+    *out_pixels = nullptr;
+    *out_pixel_bytes = 0;
+    if (!event->data || event->data_size == 0)
+        return NK_ERROR_NOT_FOUND;
+    if (event->data_size < sizeof(nk_clipboard_image) ||
+        event->data_size > std::numeric_limits<std::size_t>::max()) {
+        nk::core::set_error("malformed clipboard image event payload");
+        return NK_ERROR_INVALID_ARGUMENT;
+    }
+    nk_clipboard_image header{};
+    std::memcpy(&header, event->data, sizeof(header));
+    const uint64_t expected =
+        static_cast<uint64_t>(header.width) * static_cast<uint64_t>(header.height) * 4u;
+    if (header.width == 0 || header.height == 0 ||
+        header.width > NK_CLIPBOARD_IMAGE_MAX_DIMENSION ||
+        header.height > NK_CLIPBOARD_IMAGE_MAX_DIMENSION ||
+        static_cast<uint64_t>(header.width) * header.height > NK_CLIPBOARD_IMAGE_MAX_PIXELS ||
+        header.pixels_size != expected || header.pixels_offset < sizeof(nk_clipboard_image) ||
+        static_cast<uint64_t>(header.pixels_offset) + header.pixels_size > event->data_size) {
+        nk::core::set_error("malformed clipboard image header");
+        return NK_ERROR_INVALID_ARGUMENT;
+    }
+    *out_width = header.width;
+    *out_height = header.height;
+    *out_pixels = static_cast<const uint8_t *>(event->data) + header.pixels_offset;
+    *out_pixel_bytes = header.pixels_size;
+    return NK_OK;
+}
+
 nk_result NK_CALL nk_drop_event_item(const nk_event *event, uint32_t index, const char **out_item,
                                      uint32_t *out_length) {
     nk::core::clear_error();

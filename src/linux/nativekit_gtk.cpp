@@ -1,4 +1,5 @@
 #include "nativekit_clipboard.h"
+#include "core/clipboard_image.hpp"
 #include "nativekit_accessibility.h"
 #include "nativekit_dialog.h"
 #include "nativekit_graphics.h"
@@ -1571,6 +1572,9 @@ struct GtkWebViewResource final : nk::core::Resource {
     nk_handle handle = NK_INVALID_HANDLE;
     nk_handle parent = NK_INVALID_HANDLE;
     bool navigation_policy = false;
+    bool disable_script = false;
+    bool disable_context_menu = false;
+    bool sandboxed = false;
     uint64_t generation = 0;
 
     ~GtkWebViewResource() override {
@@ -2796,11 +2800,46 @@ void on_webview_message(WebKitUserContentManager *, WebKitJavascriptResult *resu
     g_free(string);
 }
 
+gboolean on_webview_suppress_context_menu(WebKitWebView *, gpointer, GdkEvent *, gpointer,
+                                          gpointer) {
+    return TRUE;
+}
+
+GtkWidget *on_webview_block_popup(WebKitWebView *, WebKitNavigationAction *, gpointer) {
+    return nullptr;
+}
+
+gboolean on_webview_deny_permission(WebKitWebView *, gpointer, gpointer) { return TRUE; }
+
+bool is_sandbox_local_uri(const char *uri) {
+    if (!uri || !*uri)
+        return true;
+    return std::strncmp(uri, "about:", 6) == 0 || std::strncmp(uri, "data:", 5) == 0;
+}
+
 gboolean on_webview_policy(WebKitWebView *, WebKitPolicyDecision *decision, int type,
                            gpointer data) {
     auto *resource = static_cast<GtkWebViewResource *>(data);
     if (!nk::core::is_runtime_generation(resource->generation))
         return FALSE;
+    if (resource->sandboxed) {
+        if (type == nk::webkitgtk::policy_decision_type_new_window_action ||
+            type == nk::webkitgtk::policy_decision_type_response) {
+            webkit().webkit_policy_decision_ignore(decision);
+            return TRUE;
+        }
+        if (type == nk::webkitgtk::policy_decision_type_navigation_action) {
+            auto *navigation = nk::webkitgtk::navigation_policy_decision(decision);
+            auto *action =
+                webkit().webkit_navigation_policy_decision_get_navigation_action(navigation);
+            auto *request = webkit().webkit_navigation_action_get_request(action);
+            const char *uri = webkit().webkit_uri_request_get_uri(request);
+            if (!is_sandbox_local_uri(uri)) {
+                webkit().webkit_policy_decision_ignore(decision);
+                return TRUE;
+            }
+        }
+    }
     if (!resource->navigation_policy ||
         type != nk::webkitgtk::policy_decision_type_navigation_action)
         return FALSE;
@@ -3370,6 +3409,63 @@ void on_clipboard_uris(GtkClipboard *, gchar **uris, gpointer data) {
         event.data_count = static_cast<uint32_t>(paths.size());
         nk_clipboard_files header{static_cast<uint32_t>(paths.size()), 0};
         event.data = string_list_payload(header, paths, &nk_clipboard_files::strings_offset);
+        nk::core::push_event(std::move(event));
+    });
+}
+
+void destroy_pixbuf_pixels(guchar *pixels, gpointer) { g_free(pixels); }
+
+void on_clipboard_image(GtkClipboard *, GdkPixbuf *pixbuf, gpointer data) {
+    std::unique_ptr<ClipboardRequest> request(static_cast<ClipboardRequest *>(data));
+    if (!nk::core::is_runtime_generation(request->generation))
+        return;
+    nk::core::callback_boundary([&] {
+        nk::core::QueuedEvent event;
+        event.kind = request->event_kind;
+        event.request_id = request->request;
+        if (!pixbuf) {
+            nk::core::push_event(std::move(event));
+            return;
+        }
+        const int width = gdk_pixbuf_get_width(pixbuf);
+        const int height = gdk_pixbuf_get_height(pixbuf);
+        const int channels = gdk_pixbuf_get_n_channels(pixbuf);
+        const int bits_per_sample = gdk_pixbuf_get_bits_per_sample(pixbuf);
+        const int rowstride = gdk_pixbuf_get_rowstride(pixbuf);
+        const guchar *src = gdk_pixbuf_get_pixels(pixbuf);
+        if (!src || width <= 0 || height <= 0 || bits_per_sample != 8 ||
+            (channels != 3 && channels != 4)) {
+            event.result = NK_ERROR_INVALID_DATA;
+            nk::core::push_event(std::move(event));
+            return;
+        }
+        if (static_cast<uint32_t>(width) > NK_CLIPBOARD_IMAGE_MAX_DIMENSION ||
+            static_cast<uint32_t>(height) > NK_CLIPBOARD_IMAGE_MAX_DIMENSION ||
+            static_cast<uint64_t>(width) * static_cast<uint64_t>(height) >
+                NK_CLIPBOARD_IMAGE_MAX_PIXELS) {
+            event.result = NK_ERROR_PAYLOAD_TOO_LARGE;
+            nk::core::push_event(std::move(event));
+            return;
+        }
+        const uint32_t uwidth = static_cast<uint32_t>(width);
+        const uint32_t uheight = static_cast<uint32_t>(height);
+        const uint32_t pixel_bytes = uwidth * uheight * 4u;
+        std::vector<uint8_t> rgba(pixel_bytes);
+        for (uint32_t y = 0; y < uheight; ++y) {
+            const guchar *row = src + static_cast<size_t>(y) * static_cast<size_t>(rowstride);
+            uint8_t *dst = rgba.data() + static_cast<size_t>(y) * uwidth * 4u;
+            if (channels == 4) {
+                std::memcpy(dst, row, static_cast<size_t>(uwidth) * 4u);
+            } else {
+                for (uint32_t x = 0; x < uwidth; ++x) {
+                    dst[x * 4u + 0u] = row[x * 3u + 0u];
+                    dst[x * 4u + 1u] = row[x * 3u + 1u];
+                    dst[x * 4u + 2u] = row[x * 3u + 2u];
+                    dst[x * 4u + 3u] = 255u;
+                }
+            }
+        }
+        event.data = nk::platform::clipboard_image_payload(uwidth, uheight, rgba.data(), pixel_bytes);
         nk::core::push_event(std::move(event));
     });
 }
@@ -6158,8 +6254,12 @@ nk_result NK_CALL nk_webview_create(nk_handle parent_handle, const nk_webview_op
             return fail(NK_ERROR_UNSUPPORTED, "GTK WebViews cannot attach to wrapped windows");
         auto resource = std::make_shared<GtkWebViewResource>();
         resource->generation = nk::core::runtime_generation();
+        resource->disable_script = (options->flags & NK_WEBVIEW_DISABLE_SCRIPT) != 0;
+        resource->disable_context_menu = (options->flags & NK_WEBVIEW_DISABLE_CONTEXT_MENU) != 0;
+        resource->sandboxed = (options->flags & NK_WEBVIEW_SANDBOXED) != 0;
         resource->content_manager = webkit().webkit_user_content_manager_new();
-        if (!webkit().webkit_user_content_manager_register_script_message_handler(
+        if (!resource->disable_script &&
+            !webkit().webkit_user_content_manager_register_script_message_handler(
                 resource->content_manager, "nativekit")) {
             return fail(NK_ERROR_UNKNOWN, "could not register the NativeKit JavaScript bridge");
         }
@@ -6193,14 +6293,29 @@ nk_result NK_CALL nk_webview_create(nk_handle parent_handle, const nk_webview_op
                          resource.get());
         g_signal_connect(resource->widget, "web-process-terminated",
                          G_CALLBACK(on_webview_process_terminated), resource.get());
-        g_signal_connect(resource->content_manager, "script-message-received::nativekit",
-                         G_CALLBACK(on_webview_message), resource.get());
+        if (!resource->disable_script) {
+            g_signal_connect(resource->content_manager, "script-message-received::nativekit",
+                             G_CALLBACK(on_webview_message), resource.get());
+        }
         g_signal_connect(resource->widget, "decide-policy", G_CALLBACK(on_webview_policy),
                          resource.get());
+        if (resource->disable_context_menu) {
+            g_signal_connect(resource->widget, "context-menu",
+                             G_CALLBACK(on_webview_suppress_context_menu), resource.get());
+        }
+        if (resource->sandboxed) {
+            g_signal_connect(resource->widget, "create", G_CALLBACK(on_webview_block_popup),
+                             resource.get());
+            g_signal_connect(resource->widget, "permission-request",
+                             G_CALLBACK(on_webview_deny_permission), resource.get());
+        }
         auto *settings =
             webkit().webkit_web_view_get_settings(nk::webkitgtk::web_view(resource->widget));
         webkit().webkit_settings_set_enable_developer_extras(
             settings, (options->flags & NK_WEBVIEW_DEVTOOLS) != 0);
+        if (resource->disable_script) {
+            webkit().webkit_settings_set_enable_javascript(settings, FALSE);
+        }
         nk::core::QueuedEvent ready;
         ready.kind = NK_EVENT_WEBVIEW_READY;
         ready.source = resource->handle;
@@ -6792,6 +6907,57 @@ nk_result NK_CALL nk_clipboard_read_files(nk_request_id *out_request) {
             *out_request = request->request;
             gtk_clipboard_request_uris(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
                                        on_clipboard_uris, request.release());
+            return NK_OK;
+        });
+}
+
+nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height, const uint8_t *pixels,
+                                         uint32_t pixel_bytes) {
+    return nk::core::result_boundary(
+        "unexpected error while writing clipboard image", [&]() -> nk_result {
+            if (const auto result = enter_ui(); result != NK_OK)
+                return result;
+            if (const auto valid = nk::platform::validate_clipboard_image_input(
+                    width, height, pixels, pixel_bytes);
+                valid != NK_OK)
+                return valid;
+            if (!ensure_gtk())
+                return NK_ERROR_UNSUPPORTED;
+            auto *copy = static_cast<guchar *>(g_try_malloc(pixel_bytes));
+            if (!copy)
+                return fail(NK_ERROR_OUT_OF_MEMORY, "could not allocate clipboard image");
+            std::memcpy(copy, pixels, pixel_bytes);
+            GdkPixbuf *pixbuf = gdk_pixbuf_new_from_data(
+                copy, GDK_COLORSPACE_RGB, TRUE, 8, static_cast<int>(width),
+                static_cast<int>(height), static_cast<int>(width * 4u), destroy_pixbuf_pixels,
+                nullptr);
+            if (!pixbuf) {
+                g_free(copy);
+                return fail(NK_ERROR_OUT_OF_MEMORY, "could not create clipboard pixbuf");
+            }
+            gtk_clipboard_set_image(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), pixbuf);
+            g_object_unref(pixbuf);
+            clipboard_owned = true;
+            return NK_OK;
+        });
+}
+
+nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
+    return nk::core::result_boundary(
+        "unexpected error while reading clipboard image", [&]() -> nk_result {
+            if (const auto result = enter_ui(); result != NK_OK)
+                return result;
+            if (!out_request)
+                return fail(NK_ERROR_INVALID_ARGUMENT, "clipboard request output is null");
+            if (!ensure_gtk())
+                return NK_ERROR_UNSUPPORTED;
+            auto request = std::make_unique<ClipboardRequest>();
+            request->request = nk::core::next_request_id();
+            request->event_kind = NK_EVENT_CLIPBOARD_IMAGE_COMPLETE;
+            request->generation = nk::core::runtime_generation();
+            *out_request = request->request;
+            gtk_clipboard_request_image(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
+                                        on_clipboard_image, request.release());
             return NK_OK;
         });
 }

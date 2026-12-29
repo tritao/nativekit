@@ -27,6 +27,25 @@ typedef struct nk_clipboard_files {
     uint32_t strings_offset;
 } nk_clipboard_files;
 
+enum {
+    /** Maximum image width or height accepted by clipboard image transfers. */
+    NK_CLIPBOARD_IMAGE_MAX_DIMENSION = 8192,
+    /** Maximum pixel count (width * height) accepted by clipboard image transfers. */
+    NK_CLIPBOARD_IMAGE_MAX_PIXELS = 16777216
+};
+
+/** Header at the start of NK_EVENT_CLIPBOARD_IMAGE_COMPLETE data. */
+typedef struct nk_clipboard_image {
+    /** Image width in pixels. */
+    uint32_t width;
+    /** Image height in pixels. */
+    uint32_t height;
+    /** Byte offset from this header to the tightly packed RGBA8 pixel payload. */
+    uint32_t pixels_offset;
+    /** Byte length of the tightly packed RGBA8 pixel payload (width * height * 4). */
+    uint32_t pixels_size;
+} nk_clipboard_image;
+
 /** Header at the start of NK_EVENT_DROP_FILES and NK_EVENT_DROP_TEXT data. */
 typedef struct nk_drop_data {
     /** Drop position in the receiving window's logical coordinates. */
@@ -98,6 +117,15 @@ NK_API nk_result NK_CALL
 nk_clipboard_set_files(const char *const *paths NK_IN_UTF8_ARRAY(path_count), uint32_t path_count);
 
 /**
+ * Copies tightly packed RGBA8 pixels into the system clipboard. UI thread only.
+ * `pixel_bytes` must equal `width * height * 4`, bounded by
+ * NK_CLIPBOARD_IMAGE_MAX_DIMENSION and NK_CLIPBOARD_IMAGE_MAX_PIXELS.
+ */
+NK_API nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height,
+                                                const uint8_t *pixels NK_IN_ARRAY(pixel_bytes),
+                                                uint32_t pixel_bytes);
+
+/**
  * Starts an asynchronous clipboard read. Completion is delivered through the
  * corresponding NK_EVENT_CLIPBOARD_* event with the returned request ID.
  * Missing clipboard content completes successfully with empty event data.
@@ -105,6 +133,8 @@ nk_clipboard_set_files(const char *const *paths NK_IN_UTF8_ARRAY(path_count), ui
 NK_API nk_result NK_CALL nk_clipboard_read_text(nk_request_id *out_request NK_OUT);
 /** Starts an asynchronous read of local clipboard files. */
 NK_API nk_result NK_CALL nk_clipboard_read_files(nk_request_id *out_request NK_OUT);
+/** Starts an asynchronous read of clipboard image pixels as tightly packed RGBA8. */
+NK_API nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request NK_OUT);
 
 /* ------------------------------------------------------------------------- */
 /* Drag-and-drop operations                                                  */
@@ -120,6 +150,14 @@ NK_API nk_result NK_CALL nk_window_set_drop_enabled(nk_window window, nk_bool en
 /** Returned UTF-8 views remain owned by the event until nk_event_release(). */
 NK_API nk_result NK_CALL nk_clipboard_event_file(const nk_event *event, uint32_t index,
                                                  const char **out_path, uint32_t *out_length);
+/**
+ * Extracts dimensions and a borrowed RGBA8 pixel view from an
+ * NK_EVENT_CLIPBOARD_IMAGE_COMPLETE event. Returns NK_ERROR_NOT_FOUND when the
+ * event carries no image. The returned pointer stays valid until nk_event_release().
+ */
+NK_API nk_result NK_CALL nk_clipboard_event_image(const nk_event *event, uint32_t *out_width,
+                                                  uint32_t *out_height, const uint8_t **out_pixels,
+                                                  uint32_t *out_pixel_bytes);
 /** Returns one borrowed UTF-8 item from a drop event by zero-based index. */
 NK_API nk_result NK_CALL nk_drop_event_item(const nk_event *event, uint32_t index,
                                             const char **out_item, uint32_t *out_length);

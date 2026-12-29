@@ -1,5 +1,6 @@
 #include "web/host.h"
 
+#include "core/clipboard_image.hpp"
 #include "core/event_queue.hpp"
 #include "core/runtime.hpp"
 #include "core/resource_events.hpp"
@@ -1462,6 +1463,90 @@ EM_JS(void, nk_web_read_clipboard_text, (double request), {
     navigator.clipboard.readText().then(value => complete(0, value)).catch(() => complete(-1, ""));
 });
 
+// clang-format off
+EM_JS(int, nk_web_set_clipboard_image,
+      (uint32_t width, uint32_t height, const uint8_t *pixels, uint32_t pixel_bytes), {
+    if (!navigator.clipboard || !navigator.clipboard.write || typeof ClipboardItem === "undefined" ||
+        typeof document === "undefined")
+        return 0;
+    try {
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx)
+            return 0;
+        const copy = new Uint8ClampedArray(HEAPU8.subarray(pixels, pixels + pixel_bytes));
+        ctx.putImageData(new ImageData(copy, width, height), 0, 0);
+        const blobPromise = new Promise((resolve, reject) => {
+            canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error("toBlob failed"))),
+                          "image/png");
+        });
+        navigator.clipboard.write([new ClipboardItem({"image/png": blobPromise})]).catch(() => {});
+        return 1;
+    } catch (error) {
+        return 0;
+    }
+});
+
+EM_JS(void, nk_web_read_clipboard_image, (double request, uint32_t max_dim, uint32_t max_pixels), {
+    const complete = (result, width, height, ptr, size) => {
+        ccall("nk_web_host_clipboard_image_complete", null,
+              ["number", "number", "number", "number", "number", "number"],
+              [request, result, width, height, ptr, size]);
+    };
+    if (!navigator.clipboard || !navigator.clipboard.read || typeof createImageBitmap === "undefined" ||
+        typeof document === "undefined") {
+        complete(-4, 0, 0, 0, 0);
+        return;
+    }
+    navigator.clipboard.read().then(async items => {
+        for (const item of items) {
+            const imageType = item.types.find(t => t === "image/png" || t.startsWith("image/"));
+            if (!imageType)
+                continue;
+            const blob = await item.getType(imageType);
+            const bitmap = await createImageBitmap(blob);
+            const width = bitmap.width;
+            const height = bitmap.height;
+            if (width <= 0 || height <= 0) {
+                bitmap.close();
+                complete(-17, 0, 0, 0, 0);
+                return;
+            }
+            if (width > max_dim || height > max_dim || width * height > max_pixels) {
+                bitmap.close();
+                complete(-13, 0, 0, 0, 0);
+                return;
+            }
+            const canvas = document.createElement("canvas");
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) {
+                bitmap.close();
+                complete(-1, 0, 0, 0, 0);
+                return;
+            }
+            ctx.drawImage(bitmap, 0, 0);
+            bitmap.close();
+            const imageData = ctx.getImageData(0, 0, width, height);
+            const size = imageData.data.byteLength;
+            const ptr = _malloc(size);
+            if (!ptr) {
+                complete(-8, 0, 0, 0, 0);
+                return;
+            }
+            HEAPU8.set(imageData.data, ptr);
+            complete(0, width, height, ptr, size);
+            _free(ptr);
+            return;
+        }
+        complete(0, 0, 0, 0, 0);
+    }).catch(() => complete(-1, 0, 0, 0, 0));
+});
+// clang-format on
+
 EM_JS(void, nk_web_read_clipboard_resources, (double request), {
     const complete = (result, value) => {
         ccall("nk_web_host_clipboard_resources_complete", null,
@@ -2708,6 +2793,24 @@ nk_web_host_clipboard_text_complete(uint32_t request, nk_result result, const ch
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void
+nk_web_host_clipboard_image_complete(uint32_t request, nk_result result, uint32_t width,
+                                     uint32_t height, const uint8_t *pixels, uint32_t pixel_bytes) {
+    nk::core::QueuedEvent event;
+    event.kind = NK_EVENT_CLIPBOARD_IMAGE_COMPLETE;
+    event.request_id = static_cast<nk_request_id>(request);
+    event.result = result;
+    if (result == NK_OK && pixels && width > 0 && height > 0 && pixel_bytes > 0) {
+        if (nk::platform::validate_clipboard_image_input(width, height, pixels, pixel_bytes) ==
+            NK_OK) {
+            event.data = nk::platform::clipboard_image_payload(width, height, pixels, pixel_bytes);
+        } else {
+            event.result = NK_ERROR_INVALID_DATA;
+        }
+    }
+    nk::core::push_event(std::move(event));
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void
 nk_web_host_clipboard_resources_complete(uint32_t request, nk_result result, const char *uris) {
     nk::core::QueuedEvent event;
     event.kind = NK_EVENT_CLIPBOARD_RESOURCES_COMPLETE;
@@ -2749,7 +2852,7 @@ EM_JS(void, nk_web_wake_app, (), {
 // clang-format off
 EM_JS(int, nk_web_webview_create,
       (uint32_t id, const char *selector_ptr, int32_t x, int32_t y, int32_t width, int32_t height,
-       int visible, const char *initial_url_ptr), {
+       int visible, uint32_t flags, const char *initial_url_ptr), {
           if (typeof document === "undefined")
               return 0;
           const selector = selector_ptr ? UTF8ToString(selector_ptr) : "";
@@ -2793,6 +2896,10 @@ EM_JS(int, nk_web_webview_create,
           }
           const iframe = document.createElement("iframe");
           iframe.dataset.nkWebviewId = String(id);
+          const disableScript = (flags & 8) !== 0;
+          const sandboxed = (flags & 32) !== 0;
+          if (sandboxed || disableScript)
+              iframe.setAttribute("sandbox", disableScript ? "" : "allow-scripts");
           iframe.style.position = "fixed";
           iframe.style.border = "0";
           iframe.style.margin = "0";
@@ -3194,6 +3301,11 @@ bool set_clipboard_resources(const char *uris) noexcept {
     return uris && nk_web_set_clipboard_resources(uris) != 0;
 }
 
+bool set_clipboard_image(uint32_t width, uint32_t height, const uint8_t *pixels,
+                         uint32_t pixel_bytes) noexcept {
+    return pixels && nk_web_set_clipboard_image(width, height, pixels, pixel_bytes) != 0;
+}
+
 bool read_clipboard_text(nk_request_id request) noexcept {
     nk_web_read_clipboard_text(static_cast<double>(request));
     return true;
@@ -3201,6 +3313,12 @@ bool read_clipboard_text(nk_request_id request) noexcept {
 
 bool read_clipboard_resources(nk_request_id request) noexcept {
     nk_web_read_clipboard_resources(static_cast<double>(request));
+    return true;
+}
+
+bool read_clipboard_image(nk_request_id request) noexcept {
+    nk_web_read_clipboard_image(static_cast<double>(request), NK_CLIPBOARD_IMAGE_MAX_DIMENSION,
+                                NK_CLIPBOARD_IMAGE_MAX_PIXELS);
     return true;
 }
 
@@ -3632,9 +3750,10 @@ void stop_frame_loop() noexcept {
 }
 
 bool webview_create(uint32_t id, const char *selector, int32_t x, int32_t y, int32_t width,
-                    int32_t height, bool visible, const char *initial_url) noexcept {
+                    int32_t height, bool visible, nk_webview_flags flags,
+                    const char *initial_url) noexcept {
     return nk_web_webview_create(id, selector ? selector : "", x, y, width, height, visible ? 1 : 0,
-                                 initial_url ? initial_url : "") != 0;
+                                 flags, initial_url ? initial_url : "") != 0;
 }
 
 void webview_destroy(uint32_t id) noexcept {

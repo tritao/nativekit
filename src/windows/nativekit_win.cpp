@@ -1,4 +1,5 @@
 #include "nativekit_clipboard.h"
+#include "core/clipboard_image.hpp"
 #include "nativekit_dialog.h"
 #include "nativekit_graphics.h"
 #include "nativekit_input.h"
@@ -349,6 +350,9 @@ struct WinWebViewResource final : nk::core::Resource {
     RECT bounds{};
     bool visible = true;
     bool devtools = false;
+    bool disable_script = false;
+    bool disable_context_menu = false;
+    bool sandboxed = false;
     bool failed = false;
     bool ready = false;
     bool navigation_policy = false;
@@ -2867,7 +2871,8 @@ void configure_webview(const std::shared_ptr<WinWebViewResource> &resource) {
                                   ICoreWebView2NavigationStartingEventArgs *>(
         [resource](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
             if (!nk::core::is_runtime_generation(resource->generation) ||
-                !resource->navigation_policy || !get_webview(resource->handle))
+                (!resource->navigation_policy && !resource->sandboxed) ||
+                !get_webview(resource->handle))
                 return S_OK;
             LPWSTR raw_url = nullptr;
             if (FAILED(args->get_Uri(&raw_url)))
@@ -2877,6 +2882,16 @@ void configure_webview(const std::shared_ptr<WinWebViewResource> &resource) {
             if (!resource->policy_bypass_url.empty() && resource->policy_bypass_url == url) {
                 resource->policy_bypass_url.clear();
                 return S_OK;
+            }
+            if (resource->sandboxed) {
+                const bool local_doc = url.empty() || url.rfind(L"about:", 0) == 0 ||
+                                       url.rfind(L"data:", 0) == 0;
+                if (!local_doc) {
+                    args->put_Cancel(TRUE);
+                    return S_OK;
+                }
+                if (!resource->navigation_policy)
+                    return S_OK;
             }
             nk_request_id pending_request = NK_INVALID_REQUEST_ID;
             UINT64 pending_navigation = 0;
@@ -2983,11 +2998,69 @@ void configure_webview(const std::shared_ptr<WinWebViewResource> &resource) {
     resource->webview->add_ProcessFailed(process.Get(), &token);
 
     ComPtr<ICoreWebView2Settings> settings;
-    if (SUCCEEDED(resource->webview->get_Settings(&settings)))
+    if (SUCCEEDED(resource->webview->get_Settings(&settings))) {
         settings->put_AreDevToolsEnabled(resource->devtools ? TRUE : FALSE);
-    resource->webview->AddScriptToExecuteOnDocumentCreated(
-        LR"JS((()=>{if(!window.webkit)window.webkit={};if(!window.webkit.messageHandlers)window.webkit.messageHandlers={};window.webkit.messageHandlers.nativekit={postMessage:v=>window.chrome.webview.postMessage(v)};})();)JS",
-        nullptr);
+        if (resource->disable_script) {
+            settings->put_IsScriptEnabled(FALSE);
+            settings->put_IsWebMessageEnabled(FALSE);
+        }
+        if (resource->disable_context_menu)
+            settings->put_AreDefaultContextMenusEnabled(FALSE);
+    }
+    if (resource->sandboxed) {
+        auto popup = make_callback<ICoreWebView2NewWindowRequestedEventHandler,
+                                   &IID_ICoreWebView2NewWindowRequestedEventHandler,
+                                   ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *>(
+            [](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
+                args->put_Handled(TRUE);
+                return S_OK;
+            });
+        resource->webview->add_NewWindowRequested(popup.Get(), &token);
+        auto permission = make_callback<ICoreWebView2PermissionRequestedEventHandler,
+                                        &IID_ICoreWebView2PermissionRequestedEventHandler,
+                                        ICoreWebView2 *,
+                                        ICoreWebView2PermissionRequestedEventArgs *>(
+            [](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *args) -> HRESULT {
+                args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                return S_OK;
+            });
+        resource->webview->add_PermissionRequested(permission.Get(), &token);
+        ComPtr<ICoreWebView2_4> web4;
+        if (SUCCEEDED(resource->webview.As(&web4)) && web4) {
+            auto download = make_callback<ICoreWebView2DownloadStartingEventHandler,
+                                          &IID_ICoreWebView2DownloadStartingEventHandler,
+                                          ICoreWebView2 *,
+                                          ICoreWebView2DownloadStartingEventArgs *>(
+                [](ICoreWebView2 *, ICoreWebView2DownloadStartingEventArgs *args) -> HRESULT {
+                    args->put_Cancel(TRUE);
+                    return S_OK;
+                });
+            web4->add_DownloadStarting(download.Get(), &token);
+        }
+        resource->webview->AddWebResourceRequestedFilter(L"*",
+                                                         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        auto blocked = make_callback<ICoreWebView2WebResourceRequestedEventHandler,
+                                     &IID_ICoreWebView2WebResourceRequestedEventHandler,
+                                     ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *>(
+            [resource](ICoreWebView2 *,
+                       ICoreWebView2WebResourceRequestedEventArgs *args) -> HRESULT {
+                if (!resource->environment)
+                    return S_OK;
+                ComPtr<ICoreWebView2WebResourceResponse> response;
+                if (SUCCEEDED(resource->environment->CreateWebResourceResponse(
+                        nullptr, 403, L"Forbidden", L"", &response)) &&
+                    response) {
+                    args->put_Response(response.Get());
+                }
+                return S_OK;
+            });
+        resource->webview->add_WebResourceRequested(blocked.Get(), &token);
+    }
+    if (!resource->disable_script) {
+        resource->webview->AddScriptToExecuteOnDocumentCreated(
+            LR"JS((()=>{if(!window.webkit)window.webkit={};if(!window.webkit.messageHandlers)window.webkit.messageHandlers={};window.webkit.messageHandlers.nativekit={postMessage:v=>window.chrome.webview.postMessage(v)};})();)JS",
+            nullptr);
+    }
     apply_webview_bounds(resource);
     resource->controller->put_IsVisible(resource->visible ? TRUE : FALSE);
     resource->ready = true;
@@ -5661,6 +5734,9 @@ nk_result NK_CALL nk_webview_create(nk_handle parent_handle, const nk_webview_op
                             coordinate_end(options->y, options->height)};
         resource->visible = (options->flags & NK_WEBVIEW_HIDDEN) == 0;
         resource->devtools = (options->flags & NK_WEBVIEW_DEVTOOLS) != 0;
+        resource->disable_script = (options->flags & NK_WEBVIEW_DISABLE_SCRIPT) != 0;
+        resource->disable_context_menu = (options->flags & NK_WEBVIEW_DISABLE_CONTEXT_MENU) != 0;
+        resource->sandboxed = (options->flags & NK_WEBVIEW_SANDBOXED) != 0;
         resource->navigation_policy = (options->flags & NK_WEBVIEW_NAVIGATION_POLICY) != 0;
         if (!copy_wide(options->initial_url, resource->initial_url))
             return fail(NK_ERROR_INVALID_ARGUMENT, "initial URL is not valid UTF-8");
@@ -6163,6 +6239,137 @@ nk_result NK_CALL nk_clipboard_read_files(nk_request_id *out_request) {
         *out_request = request;
         return NK_OK;
     }
+}
+
+nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height, const uint8_t *pixels,
+                                         uint32_t pixel_bytes) {
+    if (const auto result = enter_ui(); result != NK_OK)
+        return result;
+    if (const auto valid =
+            nk::platform::validate_clipboard_image_input(width, height, pixels, pixel_bytes);
+        valid != NK_OK)
+        return valid;
+    const std::size_t total_size = sizeof(BITMAPV5HEADER) + pixel_bytes;
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, total_size);
+    if (!memory)
+        return fail(NK_ERROR_OUT_OF_MEMORY, "could not allocate clipboard image");
+    auto *header = static_cast<BITMAPV5HEADER *>(GlobalLock(memory));
+    if (!header) {
+        GlobalFree(memory);
+        return fail(NK_ERROR_UNKNOWN, "could not lock clipboard image");
+    }
+    std::memset(header, 0, sizeof(*header));
+    header->bV5Size = sizeof(BITMAPV5HEADER);
+    header->bV5Width = static_cast<LONG>(width);
+    header->bV5Height = -static_cast<LONG>(height);
+    header->bV5Planes = 1;
+    header->bV5BitCount = 32;
+    header->bV5Compression = BI_BITFIELDS;
+    header->bV5SizeImage = pixel_bytes;
+    header->bV5RedMask = 0x00FF0000u;
+    header->bV5GreenMask = 0x0000FF00u;
+    header->bV5BlueMask = 0x000000FFu;
+    header->bV5AlphaMask = 0xFF000000u;
+    header->bV5CSType = LCS_sRGB;
+    auto *dst = reinterpret_cast<uint8_t *>(header + 1);
+    for (uint32_t offset = 0; offset < pixel_bytes; offset += 4u) {
+        dst[offset + 0u] = pixels[offset + 2u];
+        dst[offset + 1u] = pixels[offset + 1u];
+        dst[offset + 2u] = pixels[offset + 0u];
+        dst[offset + 3u] = pixels[offset + 3u];
+    }
+    GlobalUnlock(memory);
+    if (!open_clipboard()) {
+        GlobalFree(memory);
+        return fail(NK_ERROR_UNKNOWN, "clipboard is busy");
+    }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_DIBV5, memory)) {
+        CloseClipboard();
+        GlobalFree(memory);
+        return fail(NK_ERROR_UNKNOWN, "Windows rejected clipboard image");
+    }
+    CloseClipboard();
+    return NK_OK;
+}
+
+nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
+    if (const auto result = enter_ui(); result != NK_OK)
+        return result;
+    if (!out_request)
+        return fail(NK_ERROR_INVALID_ARGUMENT, "clipboard request output is null");
+    *out_request = NK_INVALID_REQUEST_ID;
+    nk::core::QueuedEvent event;
+    event.kind = NK_EVENT_CLIPBOARD_IMAGE_COMPLETE;
+    if (IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(CF_DIB) ||
+        IsClipboardFormatAvailable(CF_DIBV5)) {
+        if (!open_clipboard())
+            return fail(NK_ERROR_UNKNOWN, "clipboard is busy");
+        ClipboardCloseGuard close;
+        HBITMAP bitmap = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
+        if (bitmap) {
+            BITMAP info{};
+            if (!GetObjectW(bitmap, sizeof(info), &info) || info.bmWidth <= 0 ||
+                info.bmHeight <= 0) {
+                event.result = NK_ERROR_INVALID_DATA;
+            } else if (static_cast<uint32_t>(info.bmWidth) > NK_CLIPBOARD_IMAGE_MAX_DIMENSION ||
+                       static_cast<uint32_t>(info.bmHeight) > NK_CLIPBOARD_IMAGE_MAX_DIMENSION ||
+                       static_cast<uint64_t>(info.bmWidth) *
+                               static_cast<uint64_t>(info.bmHeight) >
+                           NK_CLIPBOARD_IMAGE_MAX_PIXELS) {
+                event.result = NK_ERROR_PAYLOAD_TOO_LARGE;
+            } else {
+                const uint32_t width = static_cast<uint32_t>(info.bmWidth);
+                const uint32_t height = static_cast<uint32_t>(info.bmHeight);
+                const uint32_t pixel_bytes = width * height * 4u;
+                std::vector<uint8_t> rgba(pixel_bytes);
+                BITMAPINFO bi{};
+                bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bi.bmiHeader.biWidth = static_cast<LONG>(width);
+                bi.bmiHeader.biHeight = -static_cast<LONG>(height);
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+                HDC dc = GetDC(nullptr);
+                const int copied = dc ? GetDIBits(dc, bitmap, 0, height, rgba.data(), &bi,
+                                                  DIB_RGB_COLORS)
+                                      : 0;
+                if (dc)
+                    ReleaseDC(nullptr, dc);
+                if (copied <= 0) {
+                    event.result = NK_ERROR_UNKNOWN;
+                } else {
+                    bool any_alpha = false;
+                    for (uint32_t offset = 0; offset < pixel_bytes; offset += 4u) {
+                        const uint8_t b = rgba[offset + 0u];
+                        const uint8_t g = rgba[offset + 1u];
+                        const uint8_t r = rgba[offset + 2u];
+                        const uint8_t a = info.bmBitsPixel < 32 ? 255u : rgba[offset + 3u];
+                        rgba[offset + 0u] = r;
+                        rgba[offset + 1u] = g;
+                        rgba[offset + 2u] = b;
+                        rgba[offset + 3u] = a;
+                        if (a != 0)
+                            any_alpha = true;
+                    }
+                    // Many Win32 bitmap producers leave the 32-bit alpha byte zeroed for opaque images.
+                    if (!any_alpha) {
+                        for (uint32_t offset = 3u; offset < pixel_bytes; offset += 4u)
+                            rgba[offset] = 255u;
+                    }
+                    event.data = nk::platform::clipboard_image_payload(width, height, rgba.data(),
+                                                                       pixel_bytes);
+                }
+            }
+        }
+    }
+    const auto request = nk::core::next_request_id();
+    event.request_id = request;
+    const auto result = nk::core::push_event(std::move(event));
+    if (result != NK_OK)
+        return fail(result, "could not queue clipboard image result");
+    *out_request = request;
+    return NK_OK;
 }
 
 nk_result NK_CALL nk_clipboard_set_resources(const nk_resource *resources,

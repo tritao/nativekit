@@ -27,6 +27,8 @@ namespace nk::webkitgtk {
 constexpr int load_finished = 3;
 /* WebKitPolicyDecisionType */
 constexpr int policy_decision_type_navigation_action = 0;
+constexpr int policy_decision_type_new_window_action = 1;
+constexpr int policy_decision_type_response = 2;
 /* WebKitNetworkError */
 constexpr int network_error_transport = 300;
 constexpr int network_error_unknown_protocol = 301;
@@ -49,6 +51,7 @@ struct Api {
     GtkWidget *(*webkit_web_view_new_with_user_content_manager)(WebKitUserContentManager *);
     WebKitSettings *(*webkit_web_view_get_settings)(WebKitWebView *);
     void (*webkit_settings_set_enable_developer_extras)(WebKitSettings *, gboolean);
+    void (*webkit_settings_set_enable_javascript)(WebKitSettings *, gboolean);
     void (*webkit_web_view_load_uri)(WebKitWebView *, const gchar *);
     void (*webkit_web_view_load_html)(WebKitWebView *, const gchar *, const gchar *);
     const gchar *(*webkit_web_view_get_uri)(WebKitWebView *);

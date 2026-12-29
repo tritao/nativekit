@@ -300,6 +300,9 @@ enum NK_ENUM(nk_event_kind) {
     NK_EVENT_CLIPBOARD_RESOURCES_COMPLETE = 402,
     /** Clipboard contents may have changed; read metadata through the clipboard API. */
     NK_EVENT_CLIPBOARD_CHANGED = 403,
+    /** An asynchronous clipboard image read completed. Payload starts with nk_clipboard_image, or
+     * is empty when no image is available. */
+    NK_EVENT_CLIPBOARD_IMAGE_COMPLETE = 404,
     /** A watched file or directory was added, removed, modified, or moved. */
     NK_EVENT_FILE_CHANGED = 410,
     /** A file-watch queue overflow requires a complete directory rescan. */

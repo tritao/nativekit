@@ -10,6 +10,7 @@
 #include <sys/sysctl.h>
 
 #include "nativekit_clipboard.h"
+#include "core/clipboard_image.hpp"
 #include "nativekit_accessibility.h"
 #include "nativekit_dialog.h"
 #include "nativekit_graphics.h"
@@ -371,6 +372,8 @@ struct MacWebViewResource final : nk::core::Resource {
     nk_handle parent = NK_INVALID_HANDLE;
     bool observing_title = false;
     bool navigation_policy = false;
+    bool disable_script = false;
+    bool sandboxed = false;
     uint64_t generation = 0;
     ~MacWebViewResource() override {
         if (view) {
@@ -3811,7 +3814,20 @@ void emit_window_state(MacWindowResource &resource) noexcept {
                     decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     (void)view;
     auto *resource = static_cast<MacWebViewResource *>(_resource);
-    if (!resource || !resource->navigation_policy ||
+    if (!resource) {
+        decisionHandler(WKNavigationActionPolicyAllow);
+        return;
+    }
+    if (resource->sandboxed) {
+        NSString *scheme = action.request.URL.scheme.lowercaseString;
+        const bool local_doc =
+            !scheme.length || [scheme isEqualToString:@"about"] || [scheme isEqualToString:@"data"];
+        if (!action.targetFrame || !local_doc) {
+            decisionHandler(WKNavigationActionPolicyCancel);
+            return;
+        }
+    }
+    if (!resource->navigation_policy ||
         (action.targetFrame && !action.targetFrame.mainFrame)) {
         decisionHandler(WKNavigationActionPolicyAllow);
         return;
@@ -5917,12 +5933,23 @@ nk_result NK_CALL nk_webview_create(nk_handle parent_handle, const nk_webview_op
         auto resource = std::make_shared<MacWebViewResource>();
         resource->parent = parent_handle;
         resource->navigation_policy = (options->flags & NK_WEBVIEW_NAVIGATION_POLICY) != 0;
+        resource->disable_script = (options->flags & NK_WEBVIEW_DISABLE_SCRIPT) != 0;
+        resource->sandboxed = (options->flags & NK_WEBVIEW_SANDBOXED) != 0;
         resource->generation = nk::core::runtime_generation();
         resource->content_controller = [WKUserContentController new];
         resource->delegate = [NKWebViewDelegate new];
-        [resource->content_controller addScriptMessageHandler:resource->delegate name:@"nativekit"];
+        if (!resource->disable_script) {
+            [resource->content_controller addScriptMessageHandler:resource->delegate
+                                                             name:@"nativekit"];
+        }
         WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
         configuration.userContentController = resource->content_controller;
+        if (resource->sandboxed)
+            configuration.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+        if (resource->disable_script) {
+            if (@available(macOS 11.0, *))
+                configuration.defaultWebpagePreferences.allowsContentJavaScript = NO;
+        }
         resource->view = [[WKWebView alloc]
             initWithFrame:NSMakeRect(options->x, options->y, options->width, options->height)
             configuration:configuration];
@@ -6545,6 +6572,117 @@ nk_result NK_CALL nk_clipboard_read_files(nk_request_id *out_request) {
             const auto result = nk::core::push_event(std::move(event));
             if (result != NK_OK)
                 return fail(result, "could not queue clipboard file result");
+            *out_request = request;
+            return NK_OK;
+        });
+}
+
+nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height, const uint8_t *pixels,
+                                         uint32_t pixel_bytes) {
+    return nk::core::result_boundary(
+        "unexpected error while writing clipboard image", [&]() -> nk_result {
+            if (const auto result = enter_ui(); result != NK_OK)
+                return result;
+            if (const auto valid = nk::platform::validate_clipboard_image_input(
+                    width, height, pixels, pixel_bytes);
+                valid != NK_OK)
+                return valid;
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+                initWithBitmapDataPlanes:nullptr
+                              pixelsWide:static_cast<NSInteger>(width)
+                              pixelsHigh:static_cast<NSInteger>(height)
+                           bitsPerSample:8
+                         samplesPerPixel:4
+                                hasAlpha:YES
+                                isPlanar:NO
+                          colorSpaceName:NSCalibratedRGBColorSpace
+                            bitmapFormat:NSBitmapFormatAlphaNonpremultiplied
+                             bytesPerRow:static_cast<NSInteger>(width * 4u)
+                            bitsPerPixel:32];
+            if (!rep || !rep.bitmapData)
+                return fail(NK_ERROR_OUT_OF_MEMORY, "could not allocate macOS clipboard bitmap");
+            std::memcpy(rep.bitmapData, pixels, pixel_bytes);
+            NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+            if (!png)
+                return fail(NK_ERROR_UNKNOWN, "could not encode macOS clipboard image");
+            NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
+            [pasteboard clearContents];
+            return [pasteboard setData:png forType:NSPasteboardTypePNG]
+                       ? NK_OK
+                       : fail(NK_ERROR_UNKNOWN, "macOS rejected clipboard image");
+        });
+}
+
+nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
+    return nk::core::result_boundary(
+        "unexpected error while reading clipboard image", [&]() -> nk_result {
+            if (const auto result = enter_ui(); result != NK_OK)
+                return result;
+            if (!out_request)
+                return fail(NK_ERROR_INVALID_ARGUMENT, "clipboard request output is null");
+            *out_request = NK_INVALID_REQUEST_ID;
+            nk::core::QueuedEvent event;
+            event.kind = NK_EVENT_CLIPBOARD_IMAGE_COMPLETE;
+            NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
+            NSData *image_data = [pasteboard dataForType:NSPasteboardTypePNG];
+            if (!image_data)
+                image_data = [pasteboard dataForType:NSPasteboardTypeTIFF];
+            if (image_data) {
+                NSImage *image = [[NSImage alloc] initWithData:image_data];
+                CGImageRef cg = image ? [image CGImageForProposedRect:nullptr context:nil hints:nil]
+                                      : nullptr;
+                if (!cg) {
+                    event.result = NK_ERROR_INVALID_DATA;
+                } else {
+                    const size_t w = CGImageGetWidth(cg);
+                    const size_t h = CGImageGetHeight(cg);
+                    if (w == 0 || h == 0) {
+                        event.result = NK_ERROR_INVALID_DATA;
+                    } else if (w > NK_CLIPBOARD_IMAGE_MAX_DIMENSION ||
+                               h > NK_CLIPBOARD_IMAGE_MAX_DIMENSION ||
+                               static_cast<uint64_t>(w) * static_cast<uint64_t>(h) >
+                                   NK_CLIPBOARD_IMAGE_MAX_PIXELS) {
+                        event.result = NK_ERROR_PAYLOAD_TOO_LARGE;
+                    } else {
+                        const uint32_t width = static_cast<uint32_t>(w);
+                        const uint32_t height = static_cast<uint32_t>(h);
+                        const uint32_t pixel_bytes = width * height * 4u;
+                        std::vector<uint8_t> rgba(pixel_bytes);
+                        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+                        CGContextRef ctx = CGBitmapContextCreate(
+                            rgba.data(), width, height, 8, width * 4u, space,
+                            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                        CGColorSpaceRelease(space);
+                        if (!ctx) {
+                            event.result = NK_ERROR_OUT_OF_MEMORY;
+                        } else {
+                            CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), cg);
+                            CGContextRelease(ctx);
+                            for (uint32_t offset = 0; offset < pixel_bytes; offset += 4u) {
+                                const uint8_t a = rgba[offset + 3u];
+                                if (a > 0 && a < 255u) {
+                                    rgba[offset + 0u] = static_cast<uint8_t>(
+                                        (static_cast<uint32_t>(rgba[offset + 0u]) * 255u + a / 2u) /
+                                        a);
+                                    rgba[offset + 1u] = static_cast<uint8_t>(
+                                        (static_cast<uint32_t>(rgba[offset + 1u]) * 255u + a / 2u) /
+                                        a);
+                                    rgba[offset + 2u] = static_cast<uint8_t>(
+                                        (static_cast<uint32_t>(rgba[offset + 2u]) * 255u + a / 2u) /
+                                        a);
+                                }
+                            }
+                            event.data = nk::platform::clipboard_image_payload(
+                                width, height, rgba.data(), pixel_bytes);
+                        }
+                    }
+                }
+            }
+            const auto request = nk::core::next_request_id();
+            event.request_id = request;
+            const auto result = nk::core::push_event(std::move(event));
+            if (result != NK_OK)
+                return fail(result, "could not queue clipboard image result");
             *out_request = request;
             return NK_OK;
         });
