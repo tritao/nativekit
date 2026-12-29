@@ -33,7 +33,8 @@ jobs:
             -DNK_BUILD_SHARED=OFF \
             -DNK_BUILD_EXAMPLES=OFF \
             -DNK_BUILD_TESTS=ON \
-            -DNK_BUILD_GPU=OFF
+            -DNK_BUILD_GPU=OFF \
+            -DNK_BUILD_IMAGE=ON
 
       - name: Build NativeKit Web integration tests
         run: |
@@ -42,7 +43,8 @@ jobs:
             nativekit_platform_parity \
             nativekit_web_accessibility \
             nativekit_web_system_equivalents \
-            nativekit_web_tasks
+            nativekit_web_tasks \
+            nativekit_image
 
       - name: Install Chrome
         uses: browser-actions/setup-chrome@v2
