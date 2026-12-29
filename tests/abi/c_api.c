@@ -645,6 +645,10 @@ int main(void) {
     const nk_webview_flags sandbox_flags =
         NK_WEBVIEW_DISABLE_SCRIPT | NK_WEBVIEW_DISABLE_CONTEXT_MENU | NK_WEBVIEW_SANDBOXED;
     assert(sandbox_flags != 0);
+    nk_clipboard_format_flags cb_formats = 0;
+    const nk_result cb_formats_result = nk_clipboard_formats(&cb_formats);
+    assert(cb_formats_result == NK_OK || cb_formats_result == NK_ERROR_UNSUPPORTED);
+    assert(nk_clipboard_formats(NULL) == NK_ERROR_INVALID_ARGUMENT);
     assert(nk_init(&options) == NK_ERROR_ALREADY_INITIALIZED);
     assert(strlen(nk_last_error()) > 0);
 

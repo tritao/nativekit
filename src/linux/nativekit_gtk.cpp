@@ -6942,6 +6942,35 @@ nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height, const 
         });
 }
 
+nk_result NK_CALL nk_clipboard_formats(nk_clipboard_format_flags *out_formats) {
+    return nk::core::result_boundary(
+        "unexpected error while querying clipboard formats", [&]() -> nk_result {
+            if (const auto result = enter_ui(); result != NK_OK)
+                return result;
+            if (!out_formats)
+                return fail(NK_ERROR_INVALID_ARGUMENT, "clipboard formats output is null");
+            *out_formats = 0;
+            if (!ensure_gtk())
+                return NK_ERROR_UNSUPPORTED;
+            GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+            if (!clipboard)
+                return NK_OK;
+            nk_clipboard_format_flags formats = 0;
+            if (gtk_clipboard_wait_is_text_available(clipboard))
+                formats |= NK_CLIPBOARD_FORMAT_TEXT;
+            if (gtk_clipboard_wait_is_target_available(
+                    clipboard, gdk_atom_intern_static_string("text/uri-list")))
+                formats |= NK_CLIPBOARD_FORMAT_FILES;
+            if (gtk_clipboard_wait_is_target_available(
+                    clipboard, gdk_atom_intern_static_string("text/html")))
+                formats |= NK_CLIPBOARD_FORMAT_HTML;
+            if (gtk_clipboard_wait_is_image_available(clipboard))
+                formats |= NK_CLIPBOARD_FORMAT_IMAGE;
+            *out_formats = formats;
+            return NK_OK;
+        });
+}
+
 nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
     return nk::core::result_boundary(
         "unexpected error while reading clipboard image", [&]() -> nk_result {

@@ -6293,6 +6293,26 @@ nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height, const 
     return NK_OK;
 }
 
+nk_result NK_CALL nk_clipboard_formats(nk_clipboard_format_flags *out_formats) {
+    if (const auto result = enter_ui(); result != NK_OK)
+        return result;
+    if (!out_formats)
+        return fail(NK_ERROR_INVALID_ARGUMENT, "clipboard formats output is null");
+    nk_clipboard_format_flags formats = 0;
+    if (IsClipboardFormatAvailable(CF_UNICODETEXT))
+        formats |= NK_CLIPBOARD_FORMAT_TEXT;
+    if (IsClipboardFormatAvailable(CF_HDROP))
+        formats |= NK_CLIPBOARD_FORMAT_FILES;
+    static const UINT html_format = RegisterClipboardFormatW(L"HTML Format");
+    if (html_format && IsClipboardFormatAvailable(html_format))
+        formats |= NK_CLIPBOARD_FORMAT_HTML;
+    if (IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(CF_DIB) ||
+        IsClipboardFormatAvailable(CF_DIBV5))
+        formats |= NK_CLIPBOARD_FORMAT_IMAGE;
+    *out_formats = formats;
+    return NK_OK;
+}
+
 nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
     if (const auto result = enter_ui(); result != NK_OK)
         return result;

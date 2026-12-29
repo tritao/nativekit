@@ -255,6 +255,9 @@ nk_result NK_CALL nk_clipboard_read_files(nk_request_id *) {
 }
 #endif
 #if !defined(NK_BACKEND_IOS) && !defined(NK_BACKEND_WEB)
+nk_result NK_CALL nk_clipboard_formats(nk_clipboard_format_flags *) {
+    return unsupported();
+}
 nk_result NK_CALL nk_clipboard_set_image(uint32_t, uint32_t, const uint8_t *, uint32_t) {
     return unsupported();
 }

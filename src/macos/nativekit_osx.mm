@@ -6613,6 +6613,30 @@ nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height, const 
         });
 }
 
+nk_result NK_CALL nk_clipboard_formats(nk_clipboard_format_flags *out_formats) {
+    return nk::core::result_boundary(
+        "unexpected error while querying clipboard formats", [&]() -> nk_result {
+            if (const auto result = enter_ui(); result != NK_OK)
+                return result;
+            if (!out_formats)
+                return fail(NK_ERROR_INVALID_ARGUMENT, "clipboard formats output is null");
+            nk_clipboard_format_flags formats = 0;
+            NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
+            if ([pasteboard availableTypeFromArray:@[ NSPasteboardTypeString ]] != nil)
+                formats |= NK_CLIPBOARD_FORMAT_TEXT;
+            if ([pasteboard availableTypeFromArray:@[ NSPasteboardTypeFileURL ]] != nil)
+                formats |= NK_CLIPBOARD_FORMAT_FILES;
+            if ([pasteboard availableTypeFromArray:@[ NSPasteboardTypeHTML ]] != nil)
+                formats |= NK_CLIPBOARD_FORMAT_HTML;
+            if ([pasteboard availableTypeFromArray:@[
+                    NSPasteboardTypePNG, NSPasteboardTypeTIFF
+                ]] != nil)
+                formats |= NK_CLIPBOARD_FORMAT_IMAGE;
+            *out_formats = formats;
+            return NK_OK;
+        });
+}
+
 nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
     return nk::core::result_boundary(
         "unexpected error while reading clipboard image", [&]() -> nk_result {

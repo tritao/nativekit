@@ -109,6 +109,13 @@ NK_API nk_result NK_CALL nk_clipboard_watch_start(const nk_clipboard_watch_optio
 /** Stops clipboard observation and unregisters native listeners. */
 NK_API nk_result NK_CALL nk_clipboard_watch_stop(nk_clipboard_watch watch);
 
+/**
+ * Queries which clipboard formats are currently available without reading their
+ * contents. UI thread only. Returns NK_ERROR_UNSUPPORTED where synchronous
+ * clipboard inspection is not available (such as browsers).
+ */
+NK_API nk_result NK_CALL nk_clipboard_formats(nk_clipboard_format_flags *out_formats NK_OUT);
+
 /** Copies UTF-8 text into the system clipboard. UI thread only. */
 NK_API nk_result NK_CALL nk_clipboard_set_text(const char *text NK_UTF8);
 

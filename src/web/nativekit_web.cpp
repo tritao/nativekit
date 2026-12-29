@@ -2275,6 +2275,15 @@ nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height, const 
     return NK_OK;
 }
 
+nk_result NK_CALL nk_clipboard_formats(nk_clipboard_format_flags *out_formats) {
+    if (const auto result = nk::core::require_ui_thread(); result != NK_OK)
+        return result;
+    if (!out_formats)
+        return invalid_argument("web clipboard formats output is null");
+    *out_formats = 0;
+    return unsupported("browser synchronous clipboard format inspection is unavailable");
+}
+
 nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
     if (const auto result = nk::core::require_ui_thread(); result != NK_OK)
         return result;
