@@ -102,7 +102,10 @@ EM_JS(float, nkcanvas_canvas_grapheme_edges,
           span.style.letterSpacing = letter_spacing + "px";
           span.style.direction = rtl ? "rtl" : "ltr";
           var text = state.td.decode(HEAPU8.subarray(text_ptr, text_ptr + text_len));
-          node.data = text;
+          // Match Canvas2D whitespace normalization (HT/LF/FF/CR -> U+0020) so CSS white-space:pre
+          // does not expand tabs to 8 spaces and skew grapheme edges against the painted run.
+          if (!state.wsRe) state.wsRe = new RegExp("[" + String.fromCharCode(9, 10, 12, 13) + "]", "g");
+          node.data = text.replace(state.wsRe, " ");
           var units = [0];
           for (var ch of text) units.push(units[units.length - 1] + ch.length);
           var base = span.getBoundingClientRect();
