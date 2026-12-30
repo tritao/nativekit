@@ -289,6 +289,11 @@ inline uint64_t elapsed_ns(uint64_t start, uint64_t end) noexcept {
 nkcanvas_result allocate_resource(nkcanvas::ResourceKind kind, nkcanvas_resource *out,
                                   ResourceSlot **out_slot);
 void release_resource_slot(ResourceSlot &slot);
+// What a built frame read of a mutable resource: a frame is stale once the state differs.
+using ResourceDependencyState = std::array<uint64_t, 6>;
+// False unless the handle names a retained text layout or render target. resources_mutex is held.
+NKCANVAS_INTERNAL_API bool resource_dependency_state(nkcanvas_resource handle,
+                                                     ResourceDependencyState &out);
 
 // api_text.cpp
 void tint_text_glyphs(nkcanvas::PreparedGlyphs &glyphs, const nkcanvas_color &color,
@@ -378,7 +383,8 @@ struct PlanResourcePrepareOptions {
     bool skip_empty_paths = false;
     bool promote_row_rasters = false;
     bool always_use_row_path = false;
-    void (*on_dependency)(nkcanvas_resource handle, const ResourceSlot &slot, void *user) = nullptr;
+    // Told each mutable resource the plan reads; resource_dependency_state answers for it.
+    void (*on_dependency)(nkcanvas_resource handle, void *user) = nullptr;
     void *on_dependency_user = nullptr;
 };
 

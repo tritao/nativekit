@@ -99,6 +99,32 @@ void release_resource_slot(ResourceSlot &slot) {
     slot.generation = static_cast<uint16_t>((slot.generation % 0x0FFF) + 1);
 }
 
+
+bool resource_dependency_state(nkcanvas_resource handle, ResourceDependencyState &out) {
+    const ResourceSlot *slot = resolve_retained(handle, nkcanvas::ResourceKind::TextLayout);
+    if (!slot)
+        slot = resolve_retained(handle, nkcanvas::ResourceKind::RenderTarget);
+    if (!slot)
+        return false;
+    out = {};
+    if (slot->kind == nkcanvas::ResourceKind::TextLayout) {
+        if (nkcanvas::TextEngine *text = slot->text()) {
+            out[0] = slot->text_content_revision;
+            out[1] = text->layout_generation();
+            out[2] = text->font_collection_generation();
+            out[3] = text->atlas_generation_key();
+            out[4] = reinterpret_cast<uintptr_t>(text);
+            out[5] = slot->text_layout_held;
+        }
+    } else {
+        out[0] = slot->graphics_image.id;
+        if (slot->surface) {
+            out[1] = slot->surface->retained_image().id;
+            out[2] = static_cast<uint64_t>(slot->surface->generation());
+        }
+    }
+    return true;
+}
 } // namespace nkcanvas_api
 
 namespace {

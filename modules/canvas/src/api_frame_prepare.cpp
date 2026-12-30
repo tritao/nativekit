@@ -696,7 +696,7 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
         return false;
     }
     if (ctx.options.on_dependency)
-        ctx.options.on_dependency(nkcanvas_resource{command.resource.value}, *layout,
+        ctx.options.on_dependency(nkcanvas_resource{command.resource.value},
                                   ctx.options.on_dependency_user);
     const auto transform = ctx.options.scale_to_device
                                ? device_transform(command.transform, ctx.frame_info.pixel_scale)
@@ -891,8 +891,8 @@ bool prepare_composite_target_command(PlanPrepareContext &ctx, nkcanvas::RenderC
             return false;
         }
         if (ctx.options.on_dependency)
-            ctx.options.on_dependency(nkcanvas_resource{command.resource.value}, *surface_slot,
-                                      ctx.options.on_dependency_user);
+            ctx.options.on_dependency(nkcanvas_resource{command.resource.value},
+                                  ctx.options.on_dependency_user);
         if (surface_slot->graphics_image.id) {
             ctx.storage.frame_stage = "composite target: bind graphics image";
             const uint64_t generation =

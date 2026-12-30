@@ -1087,7 +1087,14 @@ struct VisualRun {
     float x = 0.0f;
     float width = 0.0f;
     uint32_t span = 0;
+    // A tab on its own, as wide as the way to the next tab stop.
+    bool tab = false;
 };
+
+// The first multiple of the tab stop spacing past x.
+float next_tab_stop(float x, float spacing) {
+    return std::floor((x + spacing) / spacing) * spacing;
+}
 
 // Skribidi's caret affinities, which TextPosition carries.
 constexpr uint8_t kAffinityTrailing = 1;
@@ -1261,6 +1268,37 @@ struct TextEngine::State {
     }
 
     // Calls `visit(span, start, end)` for each span's part of [start, end), in text order.
+    // The distance between tab stops: tab_width spaces of the layout's own style. Zero without
+    // stops, where a tab measures and draws as a space.
+    float tab_spacing(const TextLayoutOptions &options) {
+        if (options.tab_width == 0)
+            return 0.0f;
+        const std::string font = font_collection->state_->css_font(options);
+        return measure(font, options.letter_spacing, " ", 1).width *
+               static_cast<float>(options.tab_width);
+    }
+
+    // Calls `visit(span, start, end, tab)` for each part of [start, end) laid out on its own, in
+    // text order: a span's part, and with tab stops each of its tabs.
+    template <typename Visit>
+    static void for_each_part(const Utf8Text &text, const std::vector<StyleSpan> &spans,
+                              int32_t start, int32_t end, float tabs, Visit &&visit) {
+        for_each_span(spans, start, end, [&](std::size_t span, int32_t from, int32_t to) {
+            if (tabs > 0.0f && !spans[span].is_object()) {
+                for (int32_t i = from; i < to; ++i) {
+                    if (text.codepoints[static_cast<std::size_t>(i)] != '\t')
+                        continue;
+                    if (from < i)
+                        visit(span, from, i, false);
+                    visit(span, i, i + 1, true);
+                    from = i + 1;
+                }
+            }
+            if (from < to)
+                visit(span, from, to, false);
+        });
+    }
+
     template <typename Visit>
     static void for_each_span(const std::vector<StyleSpan> &spans, int32_t start, int32_t end,
                               Visit &&visit) {
@@ -1273,11 +1311,16 @@ struct TextEngine::State {
     }
 
     // The width of [start, end) of the text, each span's part measured on its own, as Skribidi
-    // shapes each run apart.
+    // shapes each run apart. With tab stops, `start` is where they count from.
     float range_width(const Utf8Text &text, const std::vector<StyleSpan> &spans, int32_t start,
-                      int32_t end) {
+                      int32_t end, float tabs) {
         float width = 0.0f;
-        for_each_span(spans, start, end, [&](std::size_t span, int32_t from, int32_t to) {
+        for_each_part(text, spans, start, end, tabs, [&](std::size_t span, int32_t from, int32_t to,
+                                                         bool tab) {
+            if (tab) {
+                width = next_tab_stop(width, tabs);
+                return;
+            }
             // An object is its box, whatever character stands for it.
             if (spans[span].is_object()) {
                 width += spans[span].object_width;
@@ -1528,16 +1571,24 @@ struct TextEngine::State {
     float push_runs(RetainedLayout &layout, LineRecord &line, int32_t start, int32_t end, bool rtl,
                     float x) {
         const std::size_t first = line.runs.size();
-        for_each_span(layout.spans, start, end, [&](std::size_t span, int32_t from, int32_t to) {
-            line.runs.push_back({from, to, rtl, 0.0f,
-                                 range_width(layout.text, layout.spans, from, to),
-                                 static_cast<uint32_t>(span)});
-        });
+        const float tabs = tab_spacing(layout.options);
+        for_each_part(layout.text, layout.spans, start, end, tabs,
+                      [&](std::size_t span, int32_t from, int32_t to, bool tab) {
+                          const float width =
+                              tab ? 0.0f : range_width(layout.text, layout.spans, from, to, 0.0f);
+                          line.runs.push_back(
+                              {from, to, rtl, 0.0f, width, static_cast<uint32_t>(span), tab});
+                      });
         if (rtl)
             std::reverse(line.runs.begin() + static_cast<std::ptrdiff_t>(first), line.runs.end());
+        // Stops count from the line's left edge in visual order, which in left-to-right text is
+        // where range_width counts them from.
         for (std::size_t i = first; i < line.runs.size(); ++i) {
-            line.runs[i].x = x;
-            x += line.runs[i].width;
+            VisualRun &run = line.runs[i];
+            run.x = x;
+            if (run.tab)
+                run.width = next_tab_stop(x, tabs) - x;
+            x += run.width;
         }
         return x;
     }
@@ -1610,8 +1661,9 @@ struct TextEngine::State {
         const auto &t = layout.text;
         const int32_t total = t.count();
 
+        const float tabs = tab_spacing(layout.options);
         const auto width_of = [&](int32_t s, int32_t e) {
-            return range_width(t, layout.spans, s, e);
+            return range_width(t, layout.spans, s, e, tabs);
         };
         auto push_line = [&](int32_t s, int32_t e, int32_t raw_e, float w) {
             const auto metrics = range_metrics(t, layout.spans, s, e);
@@ -1801,6 +1853,7 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
     if (!normalize_shaping_runs(n, options, runs))
         return false;
     const auto spans = state_->make_spans(options, runs, n);
+    const float tabs = state_->tab_spacing(options);
 
     // Each hard line measures as layout_utf8 lays it out unwrapped.
     float max_w = 0.0f;
@@ -1813,7 +1866,7 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
         int32_t end = pos;
         while (end < n && !is_hard_break_cp(t.codepoints[static_cast<std::size_t>(end)]))
             ++end;
-        const float w = state_->range_width(t, spans, pos, end);
+        const float w = state_->range_width(t, spans, pos, end, tabs);
         const auto metrics = state_->range_metrics(t, spans, pos, end);
         const float natural_h = std::max(1.0f, metrics.ascent + metrics.descent);
         const float line_h =
@@ -1882,6 +1935,7 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
                                 (static_cast<uint32_t>(options.font_style) << 16) |
                                 (static_cast<uint32_t>(options.font_weight) << 20);
         key.append(reinterpret_cast<const char *>(&packed), sizeof(packed));
+        key.append(reinterpret_cast<const char *>(&options.tab_width), sizeof(options.tab_width));
         for (const TextShapingRun &run : runs) {
             const int32_t range[] = {run.start, run.end};
             const float sizes[] = {run.font_size, run.letter_spacing, run.object_width,
