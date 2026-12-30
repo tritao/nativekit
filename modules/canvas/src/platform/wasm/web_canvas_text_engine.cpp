@@ -1962,6 +1962,14 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
     return true;
 }
 
+void TextEngine::activate_layout(TextLayoutId id) {
+    if (state_)
+        state_->active_id = id;
+}
+
+// Editable layouts are never reused from the cache here, and immutable ones cannot change.
+void TextEngine::set_private_holds(bool) {}
+
 void TextEngine::retain_layout(TextLayoutId id) {
     if (!state_)
         return;

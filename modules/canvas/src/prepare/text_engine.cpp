@@ -322,6 +322,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
             continue;
         auto &entry = *found;
         auto &cached = *entry.second;
+        const bool reusable =
+            !state_->private_holds || !cached.holds || entry.first == state_->active_layout_id;
         const bool same_shaping =
             cached.font_generation == font_generation && cached.text == text &&
             cached.options.font_size == options.font_size &&
@@ -340,7 +342,7 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
         // layouts reflow.
         const bool fits = cached.fits_any_width && options.alignment == TextAlignment::Start &&
                           (options.wrap == TextWrapMode::None || cached.widest_line <= width);
-        if (same_shaping && (same_placement || fits)) {
+        if (reusable && same_shaping && (same_placement || fits)) {
             if (cached.fits_any_width)
                 cached.place(width, options.wrap);
             state_->touch(cached);
@@ -802,6 +804,14 @@ bool TextEngine::edit_utf8(int32_t start, int32_t end, const char *replacement,
         }
     }
     return true;
+}
+
+void TextEngine::activate_layout(TextLayoutId id) {
+    state_->active_layout_id = id;
+}
+
+void TextEngine::set_private_holds(bool enabled) {
+    state_->private_holds = enabled;
 }
 
 void TextEngine::retain_layout(TextLayoutId id) {

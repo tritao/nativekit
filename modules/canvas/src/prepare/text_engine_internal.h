@@ -56,6 +56,7 @@ struct FontCollection::State {
 
 struct TextEngine::State {
     bool code_word_boundaries = false;
+    bool private_holds = false;
     struct RetainedLayout {
         // Read-only generations can be retained by indexed pieces without
         // later edits mutating or freeing their native data.

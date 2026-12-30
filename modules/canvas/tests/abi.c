@@ -211,6 +211,26 @@ int main(void) {
     int32_t word_start = -1;
     int32_t word_end = -1;
     int32_t word_offset = -1;
+    /* Identical layouts share their collection's engine; changing one leaves the other alone. */
+    {
+        nkcanvas_resource a = {0}, b = {0};
+        nkcanvas_text_metrics before = {0}, after = {0};
+        const uint8_t grid[12] = {0, 0, 0, 0, 0, 0, 0xc8, 0x42, 0, 0, 0x48, 0x43};
+        int32_t next = 0;
+        if (nkcanvas_text_layout_create(fonts, "ab", 400.0f, 18.0f, &a) != NKCANVAS_OK ||
+            nkcanvas_text_layout_create(fonts, "ab", 400.0f, 18.0f, &b) != NKCANVAS_OK ||
+            nkcanvas_text_layout_measure(b, &before) != NKCANVAS_OK ||
+            nkcanvas_text_layout_set_grid_positions(a, grid, sizeof(grid)) != NKCANVAS_OK ||
+            nkcanvas_text_layout_measure(b, &after) != NKCANVAS_OK || after.width != before.width ||
+            nkcanvas_text_layout_edit(a, 2, 2, " longer") != NKCANVAS_OK ||
+            nkcanvas_text_layout_measure(b, &after) != NKCANVAS_OK || after.width != before.width ||
+            nkcanvas_text_layout_next_grapheme(b, 2, &next) != NKCANVAS_OK || next != 2 ||
+            nkcanvas_text_layout_next_grapheme(a, 2, &next) != NKCANVAS_OK || next != 3 ||
+            nkcanvas_resource_destroy(a) != NKCANVAS_OK ||
+            nkcanvas_text_layout_measure(b, &after) != NKCANVAS_OK || after.width != before.width ||
+            nkcanvas_resource_destroy(b) != NKCANVAS_OK)
+            return 50;
+    }
     if (nkcanvas_text_layout_create(fonts, word_text, 400.0f, 18.0f, &word_layout) != NKCANVAS_OK)
         return 22;
     if (nkcanvas_text_layout_word_range_at(word_layout, 5, &word_start, &word_end) != NKCANVAS_OK ||

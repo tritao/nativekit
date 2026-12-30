@@ -362,6 +362,16 @@ class NKCANVAS_INTERNAL_API TextEngine {
      * stays until both release it. A layout no one holds is kept, most recently used last, until
      * `trim_layout_cache` drops it.
      */
+    /**
+     * Makes `id` the layout that queries, edits and preparation without an id act on; 0 for none.
+     * A caller sharing an engine activates its own layout before each such call.
+     */
+    void activate_layout(TextLayoutId id);
+    /**
+     * With private holds, a held layout is only reused for a request made while it is active, so
+     * holders editing or re-placing their layouts never change each other's. Off by default.
+     */
+    void set_private_holds(bool enabled);
     void retain_layout(TextLayoutId id);
     void release_layout(TextLayoutId id);
     /**

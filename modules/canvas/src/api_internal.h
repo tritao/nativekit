@@ -58,7 +58,10 @@ struct ResourceSlot {
     std::vector<FontEntry> fonts;
     std::shared_ptr<nkcanvas::FontCollection> font_collection;
     bool system_fallbacks = false;
-    std::shared_ptr<nkcanvas::TextEngine> text;
+    // One engine per font collection, made with its first text layout and shared by all of them.
+    // A font collection slot and its text layout slots point at it; resources_mutex guards it.
+    std::shared_ptr<nkcanvas::TextEngine> shared_text;
+    bool text_code_word_boundaries = false;
     // Shared so a frame binds it with its lifetime: the renderers release its target once it is
     // gone.
     std::shared_ptr<nkcanvas::SurfaceProducer> surface;
@@ -95,6 +98,16 @@ struct ResourceSlot {
     nkcanvas_image_format image_format = NKCANVAS_IMAGE_FORMAT_INVALID;
     nkcanvas_image_filter image_filter = NKCANVAS_IMAGE_FILTER_LINEAR;
     std::vector<uint8_t> pixels;
+
+    /* The shared engine with this text layout resource's own layout and settings selected, so
+     * every access goes through here. Null for a slot without one. */
+    nkcanvas::TextEngine *text() const {
+        if (shared_text) {
+            shared_text->activate_layout(text_layout_held);
+            shared_text->set_code_word_boundaries(text_code_word_boundaries);
+        }
+        return shared_text.get();
+    }
 };
 
 struct PathCacheKey {

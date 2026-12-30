@@ -127,6 +127,14 @@ bool text_runs_from_api(const char *text, const nkcanvas_text_run *runs, uint32_
     return true;
 }
 
+void show_text_layout(ResourceSlot &slot, nkcanvas::TextLayoutId id) {
+    slot.shared_text->retain_layout(id);
+    if (slot.text_layout_held)
+        slot.shared_text->release_layout(slot.text_layout_held);
+    slot.text_layout_held = id;
+    slot.shared_text->trim_layout_cache(0);
+}
+
 nkcanvas_result create_text_layout_locked(nkcanvas_resource fonts, const char *text, float width,
                                           const nkcanvas::TextLayoutOptions &options,
                                           nkcanvas_resource *out_layout,
@@ -138,38 +146,39 @@ nkcanvas_result create_text_layout_locked(nkcanvas_resource fonts, const char *t
     if (!font_slot->font_collection || !font_slot->font_collection->valid())
         return text_layout_failure(NKCANVAS_ERROR_INVALID_HANDLE, "font-collection", fonts, width,
                                    options);
-    const auto shared_fonts = font_slot->font_collection;
+    if (!font_slot->shared_text) {
+        auto engine = std::make_shared<nkcanvas::TextEngine>(font_slot->font_collection);
+        if (!engine->valid())
+            return text_layout_failure(NKCANVAS_ERROR_INVALID_ARGUMENT, "text-engine", fonts, width,
+                                       options);
+        engine->set_private_holds(true);
+        font_slot->shared_text = std::move(engine);
+    }
+    // Allocating a resource can move the slots, font_slot among them.
+    const auto engine = font_slot->shared_text;
     ResourceSlot *layout_slot = nullptr;
     const nkcanvas_result allocated =
         allocate_resource(nkcanvas::ResourceKind::TextLayout, out_layout, &layout_slot);
     if (allocated != NKCANVAS_OK)
         return text_layout_failure(allocated, "resource-allocation", fonts, width, options);
-    layout_slot->text = std::make_shared<nkcanvas::TextEngine>(shared_fonts);
-    const bool engine_valid = layout_slot->text->valid();
-    const bool shaped =
-        engine_valid && layout_slot->text->layout_utf8(text, width, options, runs, nullptr);
+    layout_slot->shared_text = engine;
+    nkcanvas::TextLayoutResult shaped;
     // Measurement and caret queries do not need rasterized glyphs. Prepare
     // them only when a render command references this layout.
-    if (!shaped) {
-        const auto status = text_layout_failure(NKCANVAS_ERROR_INVALID_ARGUMENT,
-                                                !engine_valid ? "text-engine" : "text-shaping",
+    if (!layout_slot->text()->layout_utf8(text, width, options, runs, &shaped)) {
+        const auto status = text_layout_failure(NKCANVAS_ERROR_INVALID_ARGUMENT, "text-shaping",
                                                 fonts, width, options, out_layout->id);
         release_resource_slot(*layout_slot);
         out_layout->id = 0;
         return status;
     }
+    show_text_layout(*layout_slot, shaped.id);
+    // A cached layout no one held may still carry its last holder's grid.
+    layout_slot->text()->set_grid_positions({});
     layout_slot->text_width = width;
     layout_slot->text_options = options;
     tint_text_glyphs(layout_slot->text_glyphs, layout_slot->text_color);
     return NKCANVAS_OK;
-}
-
-void show_text_layout(ResourceSlot &slot, nkcanvas::TextLayoutId id) {
-    slot.text->retain_layout(id);
-    if (slot.text_layout_held)
-        slot.text->release_layout(slot.text_layout_held);
-    slot.text_layout_held = id;
-    slot.text->trim_layout_cache(0);
 }
 
 } // namespace
@@ -229,21 +238,21 @@ nkcanvas_result update_text_layout(nkcanvas_resource layout, const char *text, f
                                    const nkcanvas::TextShapingRuns &runs) {
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     nkcanvas::TextLayoutResult shaped;
-    if (!slot->text->layout_utf8(text ? text : "", width, options, runs, &shaped))
+    if (!slot->text()->layout_utf8(text ? text : "", width, options, runs, &shaped))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     slot->text_width = width;
     slot->text_options = options;
-    slot->text->set_grid_positions({});
+    show_text_layout(*slot, shaped.id);
+    slot->text()->set_grid_positions({});
     slot->text_paint_runs.clear();
     ++slot->text_content_revision;
     slot->text_glyphs = {};
     slot->scaled_text_glyphs.clear();
     slot->visible_text_glyphs.clear();
     slot->visible_line_glyphs.clear();
-    show_text_layout(*slot, shaped.id);
     return NKCANVAS_OK;
 }
 
@@ -278,19 +287,19 @@ extern "C" nkcanvas_result nkcanvas_text_layout_set_text(nkcanvas_resource layou
                                                          const char *text) {
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text || slot->text_width <= 0.0f)
+    if (!slot || !slot->shared_text || slot->text_width <= 0.0f)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     nkcanvas::TextLayoutResult shaped;
-    if (!slot->text->layout_utf8(text ? text : "", slot->text_width, slot->text_options, &shaped))
+    if (!slot->text()->layout_utf8(text ? text : "", slot->text_width, slot->text_options, &shaped))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
-    slot->text->set_grid_positions({});
+    show_text_layout(*slot, shaped.id);
+    slot->text()->set_grid_positions({});
     slot->text_paint_runs.clear();
     ++slot->text_content_revision;
     slot->text_glyphs = {};
     slot->scaled_text_glyphs.clear();
     slot->visible_text_glyphs.clear();
     slot->visible_line_glyphs.clear();
-    show_text_layout(*slot, shaped.id);
     return NKCANVAS_OK;
 }
 
@@ -298,18 +307,18 @@ extern "C" nkcanvas_result nkcanvas_text_layout_edit(nkcanvas_resource layout, i
                                                      int32_t end, const char *replacement) {
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text || slot->text_width <= 0.0f)
+    if (!slot || !slot->shared_text || slot->text_width <= 0.0f)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     nkcanvas::TextLayoutResult shaped;
-    if (!slot->text->edit_utf8(start, end, replacement ? replacement : "", &shaped))
+    if (!slot->text()->edit_utf8(start, end, replacement ? replacement : "", &shaped))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
-    slot->text->set_grid_positions({});
+    show_text_layout(*slot, shaped.id);
+    slot->text()->set_grid_positions({});
     slot->text_paint_runs.clear();
     ++slot->text_content_revision;
     slot->text_glyphs = {};
     slot->scaled_text_glyphs.clear();
     slot->visible_text_glyphs.clear();
-    show_text_layout(*slot, shaped.id);
     return NKCANVAS_OK;
 }
 
@@ -320,7 +329,7 @@ extern "C" nkcanvas_result nkcanvas_text_layout_set_paint_runs(nkcanvas_resource
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     nkcanvas::TextPaintRuns paint;
     paint.reserve(count);
@@ -328,7 +337,7 @@ extern "C" nkcanvas_result nkcanvas_text_layout_set_paint_runs(nkcanvas_resource
         const auto &run = runs[index];
         const bool decorated =
             run.flags & (NKCANVAS_TEXT_PAINT_UNDERLINE | NKCANVAS_TEXT_PAINT_STRIKETHROUGH);
-        if (run.flags > 0xFF || run.end > slot->text->text_count() ||
+        if (run.flags > 0xFF || run.end > slot->text()->text_count() ||
             ((run.flags & NKCANVAS_TEXT_PAINT_COLOR) && !valid_text_color(run.color)) ||
             (decorated && (run.flags & NKCANVAS_TEXT_PAINT_DECORATION_COLOR) &&
              !valid_text_color(run.decoration_color)) ||
@@ -383,7 +392,7 @@ extern "C" nkcanvas_result nkcanvas_text_layout_set_grid_positions(nkcanvas_reso
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     std::vector<float> grid;
     grid.reserve(position_bytes / 4);
@@ -397,7 +406,7 @@ extern "C" nkcanvas_result nkcanvas_text_layout_set_grid_positions(nkcanvas_reso
         grid.push_back(x);
     }
     bool changed = false;
-    if (!slot->text->set_grid_positions(grid, &changed))
+    if (!slot->text()->set_grid_positions(grid, &changed))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     if (changed) {
         ++slot->text_content_revision;
@@ -415,7 +424,7 @@ extern "C" nkcanvas_result nkcanvas_text_layout_set_color(nkcanvas_resource layo
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     if (slot->text_color.red == color.red && slot->text_color.green == color.green &&
         slot->text_color.blue == color.blue && slot->text_color.alpha == color.alpha)
@@ -435,9 +444,9 @@ extern "C" nkcanvas_result nkcanvas_text_layout_measure(nkcanvas_resource layout
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    const auto bounds = slot->text->bounds();
+    const auto bounds = slot->text()->bounds();
     *out_metrics = {sizeof(*out_metrics), bounds.x, bounds.y, bounds.width, bounds.height};
     return NKCANVAS_OK;
 }
@@ -448,9 +457,9 @@ extern "C" nkcanvas_result nkcanvas_text_layout_hit_test(nkcanvas_resource layou
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    const auto position = slot->text->hit_test(x, y);
+    const auto position = slot->text()->hit_test(x, y);
     *out_position = {position.offset, position.affinity};
     return NKCANVAS_OK;
 }
@@ -462,9 +471,9 @@ extern "C" nkcanvas_result nkcanvas_text_layout_position_offset(nkcanvas_resourc
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    *out_offset = slot->text->offset_from_position(
+    *out_offset = slot->text()->offset_from_position(
         {position.offset, static_cast<uint8_t>(position.affinity)});
     return NKCANVAS_OK;
 }
@@ -476,10 +485,10 @@ extern "C" nkcanvas_result nkcanvas_text_layout_caret(nkcanvas_resource layout,
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     const auto caret =
-        slot->text->caret({position.offset, static_cast<uint8_t>(position.affinity)});
+        slot->text()->caret({position.offset, static_cast<uint8_t>(position.affinity)});
     *out_caret = {sizeof(*out_caret), caret.x,     caret.y,        caret.ascender,
                   caret.descender,    caret.slope, caret.direction};
     return NKCANVAS_OK;
@@ -495,10 +504,10 @@ extern "C" nkcanvas_result nkcanvas_text_layout_get_selection_rects(nkcanvas_res
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     std::vector<nkcanvas::TextRect> rectangles;
-    rectangles = slot->text->selection_rects({start.offset, static_cast<uint8_t>(start.affinity)},
+    rectangles = slot->text()->selection_rects({start.offset, static_cast<uint8_t>(start.affinity)},
                                              {end.offset, static_cast<uint8_t>(end.affinity)});
     if (rectangles.size() > std::numeric_limits<uint32_t>::max() / sizeof(nkcanvas_text_rect))
         return NKCANVAS_ERROR_OUT_OF_MEMORY;
@@ -534,11 +543,11 @@ extern "C" nkcanvas_result nkcanvas_text_layout_get_line_rects(nkcanvas_resource
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    if (end > slot->text->text_count())
+    if (end > slot->text()->text_count())
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
-    const auto rectangles = slot->text->line_rects(start, end, min_y, max_y);
+    const auto rectangles = slot->text()->line_rects(start, end, min_y, max_y);
     if (rectangles.size() > std::numeric_limits<uint32_t>::max() / sizeof(nkcanvas_text_rect))
         return NKCANVAS_ERROR_OUT_OF_MEMORY;
     const uint32_t required = static_cast<uint32_t>(rectangles.size() * sizeof(nkcanvas_text_rect));
@@ -569,9 +578,9 @@ extern "C" nkcanvas_result nkcanvas_text_layout_next_grapheme(nkcanvas_resource 
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    *out_offset = slot->text->next_grapheme(offset);
+    *out_offset = slot->text()->next_grapheme(offset);
     return NKCANVAS_OK;
 }
 
@@ -582,9 +591,9 @@ extern "C" nkcanvas_result nkcanvas_text_layout_previous_grapheme(nkcanvas_resou
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    *out_offset = slot->text->previous_grapheme(offset);
+    *out_offset = slot->text()->previous_grapheme(offset);
     return NKCANVAS_OK;
 }
 
@@ -594,9 +603,9 @@ nkcanvas_text_layout_align_grapheme(nkcanvas_resource layout, int32_t offset, in
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    *out_offset = slot->text->align_grapheme(offset);
+    *out_offset = slot->text()->align_grapheme(offset);
     return NKCANVAS_OK;
 }
 
@@ -607,9 +616,9 @@ extern "C" nkcanvas_result nkcanvas_text_layout_word_range_at(nkcanvas_resource 
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    const auto range = slot->text->word_range_at(offset);
+    const auto range = slot->text()->word_range_at(offset);
     *out_start = range.start;
     *out_end = range.end;
     return NKCANVAS_OK;
@@ -622,9 +631,9 @@ extern "C" nkcanvas_result nkcanvas_text_layout_line_range_at(nkcanvas_resource 
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    const auto range = slot->text->line_range_at(offset);
+    const auto range = slot->text()->line_range_at(offset);
     *out_start = range.start;
     *out_end = range.end;
     return NKCANVAS_OK;
@@ -638,9 +647,9 @@ nkcanvas_text_layout_move_word(nkcanvas_resource layout, int32_t offset, int32_t
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    *out_offset = slot->text->move_word(offset, direction,
+    *out_offset = slot->text()->move_word(offset, direction,
                                         behavior == NKCANVAS_TEXT_NAVIGATION_BEHAVIOR_MACOS);
     return NKCANVAS_OK;
 }
@@ -654,9 +663,9 @@ nkcanvas_text_layout_move_paragraph(nkcanvas_resource layout, int32_t offset, in
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    *out_offset = slot->text->move_paragraph(offset, direction,
+    *out_offset = slot->text()->move_paragraph(offset, direction,
                                              behavior == NKCANVAS_TEXT_NAVIGATION_BEHAVIOR_MACOS);
     return NKCANVAS_OK;
 }
@@ -667,9 +676,9 @@ extern "C" nkcanvas_result nkcanvas_text_layout_set_code_word_boundaries(nkcanva
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
-    slot->text->set_code_word_boundaries(enabled != 0);
+    slot->text_code_word_boundaries = enabled != 0;
     return NKCANVAS_OK;
 }
 
@@ -680,10 +689,10 @@ extern "C" nkcanvas_result nkcanvas_text_layout_word_range(nkcanvas_resource lay
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(layout, nkcanvas::ResourceKind::TextLayout);
-    if (!slot || !slot->text)
+    if (!slot || !slot->shared_text)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     const nkcanvas::TextPosition input{position.offset, static_cast<uint8_t>(position.affinity)};
-    *out_start = slot->text->offset_from_position(slot->text->word_start(input));
-    *out_end = slot->text->offset_from_position(slot->text->word_end(input));
+    *out_start = slot->text()->offset_from_position(slot->text()->word_start(input));
+    *out_end = slot->text()->offset_from_position(slot->text()->word_end(input));
     return NKCANVAS_OK;
 }

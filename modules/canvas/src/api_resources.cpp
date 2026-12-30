@@ -58,7 +58,15 @@ void release_resource_slot(ResourceSlot &slot) {
         slot.graphics_image = {};
     }
     slot.surface.reset();
-    slot.text.reset();
+    // Drop this layout from the engine it shares with its collection's other layouts.
+    if (slot.kind == nkcanvas::ResourceKind::TextLayout && slot.shared_text) {
+        slot.shared_text->activate_layout(0);
+        slot.shared_text->release_layout(slot.text_layout_held);
+        slot.shared_text->trim_layout_cache(0);
+    }
+    slot.shared_text.reset();
+    slot.text_layout_held = 0;
+    slot.text_code_word_boundaries = false;
     slot.text_glyphs = {};
     slot.scaled_text_glyphs.clear();
     slot.visible_text_glyphs.clear();
@@ -98,6 +106,9 @@ namespace {
 nkcanvas_result ensure_mutable_font_collection(ResourceSlot &slot) {
     if (!slot.font_collection)
         return NKCANVAS_ERROR_INVALID_HANDLE;
+    // An engine without layouts is dropped, so it does not count as a user of the fonts.
+    if (slot.shared_text.use_count() == 1)
+        slot.shared_text.reset();
     if (slot.font_collection.use_count() == 1)
         return NKCANVAS_OK;
     {
@@ -114,6 +125,8 @@ nkcanvas_result ensure_mutable_font_collection(ResourceSlot &slot) {
         if (slot.system_fallbacks && !replacement->add_system_fallbacks())
             return NKCANVAS_ERROR_INVALID_ARGUMENT;
         slot.font_collection = std::move(replacement);
+        // Existing layouts keep the old engine and fonts.
+        slot.shared_text.reset();
     }
     return NKCANVAS_OK;
 }

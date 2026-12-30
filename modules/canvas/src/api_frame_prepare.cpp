@@ -47,7 +47,7 @@ namespace nkcanvas_api {
 // Called with resources_mutex held after failed glyph preparation.
 nkcanvas_result text_resource_failure(nkcanvas_result fallback) {
     for (const auto &slot : resources)
-        if (slot.text && slot.text->resource_limited())
+        if (slot.shared_text && slot.shared_text->resource_limited())
             return NKCANVAS_ERROR_RESOURCE_LIMIT;
     return fallback;
 }
@@ -107,7 +107,7 @@ visible_text_line_range(ResourceSlot &layout, const nkcanvas::RenderCommand &com
         min_y = std::min(a, b);
         max_y = std::max(a, b);
     }
-    return layout.text->visible_lines(min_y, max_y);
+    return layout.text()->visible_lines(min_y, max_y);
 }
 
 // Horizontal counterpart of visible_text_line_range, in layout units relative to
@@ -156,7 +156,7 @@ prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &comman
                 .first;
     }
     auto glyphs = found->second;
-    if (!layout.text->prepared_glyphs_current(*glyphs)) {
+    if (!layout.text()->prepared_glyphs_current(*glyphs)) {
         // A sealed frame may still own the previous viewport. Rebuild into a
         // fresh buffer instead of changing glyphs that its render thread reads.
         if (found->second.use_count() > 2) {
@@ -165,16 +165,16 @@ prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &comman
         }
         if (lines.second - lines.first <= 1) {
             layout.visible_line_glyphs.clear();
-            if (!layout.text->prepare_glyphs_for_lines(lines.first, lines.second, 0, 0, scale,
-                                                       nkcanvas::GlyphMode::Alpha, *glyphs,
-                                                       layout.text_paint_runs))
+            if (!layout.text()->prepare_glyphs_for_lines(lines.first, lines.second, 0, 0, scale,
+                                                         nkcanvas::GlyphMode::Alpha, *glyphs,
+                                                         layout.text_paint_runs))
                 return {};
             tint_text_glyphs(*glyphs, layout.text_color, layout.text_paint_runs);
             return glyphs;
         }
         *glyphs = {};
-        glyphs->layout_id = layout.text->active_layout_id();
-        glyphs->layout_generation = layout.text->layout_generation();
+        glyphs->layout_id = layout.text()->active_layout_id();
+        glyphs->layout_generation = layout.text()->layout_generation();
         glyphs->first_line = static_cast<int32_t>(lines.first);
         glyphs->end_line = static_cast<int32_t>(lines.second);
         glyphs->pixel_scale = scale;
@@ -183,7 +183,7 @@ prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &comman
             retained_rows;
         bool complete = true;
         for (uint32_t index = lines.first; index < lines.second; ++index) {
-            auto row = layout.text->published_glyphs_for_line(
+            auto row = layout.text()->published_glyphs_for_line(
                 glyphs->layout_id, index, 0, 0, scale, nkcanvas::GlyphMode::Alpha,
                 glyph_tint_from_color(layout.text_color), layout.text_paint_runs);
             if (!row) {
@@ -191,7 +191,7 @@ prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &comman
                 break;
             }
             retained_rows[{scale_key, index}] = row;
-            const auto bounds = layout.text->line_bounds(index);
+            const auto bounds = layout.text()->line_bounds(index);
             const uint32_t vertex_base = static_cast<uint32_t>(glyphs->vertices.size());
             const uint32_t index_base = static_cast<uint32_t>(glyphs->indices.size());
             for (auto vertex : row->vertices) {
@@ -216,10 +216,10 @@ prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &comman
         // Keep only the viewport's rows alive across the next edit. The
         // engine's row revision rejects changed geometry, colors and atlases.
         layout.visible_line_glyphs = std::move(retained_rows);
-        if (!complete || !layout.text->prepared_glyphs_current(*glyphs)) {
-            if (!layout.text->prepare_glyphs_for_lines(lines.first, lines.second, 0, 0, scale,
-                                                       nkcanvas::GlyphMode::Alpha, *glyphs,
-                                                       layout.text_paint_runs))
+        if (!complete || !layout.text()->prepared_glyphs_current(*glyphs)) {
+            if (!layout.text()->prepare_glyphs_for_lines(lines.first, lines.second, 0, 0, scale,
+                                                         nkcanvas::GlyphMode::Alpha, *glyphs,
+                                                         layout.text_paint_runs))
                 return {};
             tint_text_glyphs(*glyphs, layout.text_color, layout.text_paint_runs);
         }
@@ -687,10 +687,12 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
     ctx.storage.frame_stage = "glyph batch: resolve text layout";
     auto *layout = resolve_retained(nkcanvas_resource{command.resource.value},
                                     nkcanvas::ResourceKind::TextLayout);
-    if (!layout || !layout->text || ctx.prepared_slot > std::numeric_limits<uint16_t>::max()) {
-        ctx.storage.invalid_reason = !layout         ? "a text layout resource was destroyed"
-                                     : !layout->text ? "a text layout has no text engine"
-                                                     : "too many prepared resources in one frame";
+    if (!layout || !layout->shared_text ||
+        ctx.prepared_slot > std::numeric_limits<uint16_t>::max()) {
+        ctx.storage.invalid_reason = !layout ? "a text layout resource was destroyed"
+                                     : !layout->shared_text
+                                         ? "a text layout has no text engine"
+                                         : "too many prepared resources in one frame";
         return false;
     }
     if (ctx.options.on_dependency)
@@ -733,17 +735,17 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
     const bool use_row_path =
         (ctx.options.always_use_row_path
              ? (row_count >= 1)
-             : (row_count > 1 || (row_count == 1 && layout->text->text_count() > 2048))) &&
+             : (row_count > 1 || (row_count == 1 && layout->text()->text_count() > 2048))) &&
         row_count <= std::numeric_limits<uint16_t>::max() - ctx.prepared_slot + 1;
     if (use_row_path) {
         std::vector<nkcanvas::RenderCommand> row_commands;
         row_commands.reserve(row_count);
         bool valid = true;
         for (uint32_t row_index = visible.first; row_index < visible.second; ++row_index) {
-            const auto bounds = layout->text->line_bounds(row_index);
+            const auto bounds = layout->text()->line_bounds(row_index);
             const auto window = row_window(base_window, bounds.x);
-            auto row = layout->text->published_glyphs_for_line(
-                layout->text->active_layout_id(), row_index, 0, 0, raster_scale,
+            auto row = layout->text()->published_glyphs_for_line(
+                layout->text()->active_layout_id(), row_index, 0, 0, raster_scale,
                 nkcanvas::GlyphMode::Alpha, glyph_tint_from_color(layout->text_color),
                 layout->text_paint_runs, nkcanvas::GlyphPreparation::Rasterize, window);
             if (!row) {
@@ -836,7 +838,8 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
                           [](const auto &entry) { return !entry.second; });
         if (!valid)
             return false;
-        retain_text_engine(layout->text, ctx.storage.text_engines, ctx.storage.text_engine_owners);
+        retain_text_engine(layout->shared_text, ctx.storage.text_engines,
+                           ctx.storage.text_engine_owners);
         command = std::move(row_commands.front());
         commands.insert(commands.begin() + command_index + 1,
                         std::make_move_iterator(row_commands.begin() + 1),
@@ -856,8 +859,8 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
                                                         ctx.options.prepared_generation,
                                                         static_cast<uint16_t>(ctx.prepared_slot++));
     const uint64_t content_generation =
-        (static_cast<uint64_t>(source_resource) << 32) ^ layout->text->layout_generation() ^
-        (layout->text->font_collection_generation() +
+        (static_cast<uint64_t>(source_resource) << 32) ^ layout->text()->layout_generation() ^
+        (layout->text()->font_collection_generation() +
          layout->text_content_revision * UINT64_C(0x9e3779b97f4a7c15));
     ctx.storage.frame_stage = "glyph batch: bind glyphs";
     if (!ctx.frame_resources.bind_text(prepared_id, *glyphs, content_generation))
@@ -866,7 +869,8 @@ bool prepare_glyph_batch_command(PlanPrepareContext &ctx, nkcanvas::RenderPass &
         {prepared_id, layout, std::move(viewport_glyphs), content_generation});
     command.resource = prepared_id;
     command.transform = transform;
-    retain_text_engine(layout->text, ctx.storage.text_engines, ctx.storage.text_engine_owners);
+    retain_text_engine(layout->shared_text, ctx.storage.text_engines,
+                       ctx.storage.text_engine_owners);
     return true;
 }
 
@@ -945,10 +949,10 @@ bool prepare_composite_target_command(PlanPrepareContext &ctx, nkcanvas::RenderC
 
 nkcanvas_result refresh_prepared_text_binds(PlanPrepareContext &ctx) {
     for (auto &bind : ctx.owned_text_binds) {
-        if (!bind.layout->text->prepared_glyphs_current(*bind.glyphs)) {
+        if (!bind.layout->text()->prepared_glyphs_current(*bind.glyphs)) {
             auto refreshed = std::make_shared<nkcanvas::PreparedGlyphs>();
             const auto &old = *bind.glyphs;
-            if (!bind.layout->text->prepare_glyphs_for_lines(
+            if (!bind.layout->text()->prepare_glyphs_for_lines(
                     old.first_line, old.end_line, old.origin_x, old.origin_y, old.pixel_scale,
                     old.mode, *refreshed, bind.layout->text_paint_runs))
                 return text_resource_failure(NKCANVAS_ERROR_RENDERING);
@@ -959,9 +963,9 @@ nkcanvas_result refresh_prepared_text_binds(PlanPrepareContext &ctx) {
         }
     }
     for (auto &bind : ctx.owned_row_binds) {
-        if (!bind.layout->text->prepared_glyphs_current(*bind.glyphs)) {
-            bind.glyphs = bind.layout->text->published_glyphs_for_line(
-                bind.layout->text->active_layout_id(), bind.line_index, 0, 0, bind.pixel_scale,
+        if (!bind.layout->text()->prepared_glyphs_current(*bind.glyphs)) {
+            bind.glyphs = bind.layout->text()->published_glyphs_for_line(
+                bind.layout->text()->active_layout_id(), bind.line_index, 0, 0, bind.pixel_scale,
                 nkcanvas::GlyphMode::Alpha, glyph_tint_from_color(bind.layout->text_color),
                 bind.layout->text_paint_runs, nkcanvas::GlyphPreparation::Rasterize, bind.window);
             if (!bind.glyphs ||
