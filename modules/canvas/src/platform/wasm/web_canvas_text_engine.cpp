@@ -515,6 +515,323 @@ nkcanvas::AtlasTextureIdSequence &atlas_id_sequence() {
     return seq;
 }
 
+struct CachedMeasure {
+    float width = 0.0f;
+    float ascent = 12.0f;
+    float descent = 4.0f;
+};
+
+struct AtlasPage {
+    nkcanvas::AtlasTextureId id;
+    uint32_t generation = 1;
+    uint64_t dirty_epoch = 0;
+    std::shared_ptr<const void> owner;
+    std::vector<uint8_t> pixels;
+    int32_t cursor_x = 0;
+    int32_t cursor_y = 0;
+    int32_t shelf_h = 0;
+    bool dirty = false;
+    int32_t dirty_x0 = kAtlasSize;
+    int32_t dirty_y0 = kAtlasSize;
+    int32_t dirty_x1 = 0;
+    int32_t dirty_y1 = 0;
+
+    void init() {
+        id = atlas_id_sequence().allocate();
+        generation = 1;
+        dirty_epoch = 1;
+        owner = std::make_shared<int>(1);
+        pixels.assign(static_cast<std::size_t>(kAtlasSize) * kAtlasSize, 0);
+        reset_packer();
+        dirty = true;
+        dirty_x0 = 0;
+        dirty_y0 = 0;
+        dirty_x1 = kAtlasSize;
+        dirty_y1 = kAtlasSize;
+    }
+
+    void reset_packer() {
+        cursor_x = 1;
+        cursor_y = 1;
+        shelf_h = 0;
+    }
+
+    bool allocate(int32_t w, int32_t h, int32_t &out_x, int32_t &out_y) {
+        if (w + 2 > kAtlasSize || h + 2 > kAtlasSize)
+            return false;
+        if (cursor_x + w + 1 > kAtlasSize) {
+            cursor_x = 1;
+            cursor_y += shelf_h + 1;
+            shelf_h = 0;
+        }
+        if (cursor_y + h + 1 > kAtlasSize)
+            return false;
+        out_x = cursor_x;
+        out_y = cursor_y;
+        cursor_x += w + 1;
+        if (h > shelf_h)
+            shelf_h = h;
+        return true;
+    }
+
+    void mark_dirty(int32_t x, int32_t y, int32_t w, int32_t h) {
+        if (!dirty) {
+            dirty = true;
+            dirty_x0 = x;
+            dirty_y0 = y;
+            dirty_x1 = x + w;
+            dirty_y1 = y + h;
+        } else {
+            dirty_x0 = std::min(dirty_x0, x);
+            dirty_y0 = std::min(dirty_y0, y);
+            dirty_x1 = std::max(dirty_x1, x + w);
+            dirty_y1 = std::max(dirty_y1, y + h);
+        }
+        ++dirty_epoch;
+    }
+};
+
+// A run's raster, w by h texels, in the atlas as columns of at most one page's width: a run wider
+// than a page (a long line at a high device pixel ratio) is cut into slices, each on a page of its
+// own or beside others.
+struct RunSlice {
+    uint8_t page_index = 0;
+    uint32_t generation = 0;
+    int32_t column = 0; // the slice's first column in the run's raster
+    int32_t x = 0;
+    int32_t y = 0;
+    int32_t w = 0;
+};
+
+struct CachedRun {
+    std::vector<RunSlice> slices;
+    int32_t w = 0;
+    int32_t h = 0;
+    float ox = 0.0f;
+    float oy = 0.0f;
+
+    bool on_page(std::size_t index) const {
+        return std::any_of(slices.begin(), slices.end(),
+                           [&](const RunSlice &slice) { return slice.page_index == index; });
+    }
+};
+
+// Shared across all TextEngine instances using a FontCollection so separate layouts share atlas
+// pages, run/measure caches, and the rasterization scratch buffer.
+struct SharedWebAtlas {
+    uint32_t observed_font_epoch = 0;
+    uint64_t atlas_generation_key = 1;
+    std::vector<AtlasPage> pages;
+    std::unordered_map<std::string, CachedRun> run_cache;
+    std::unordered_map<std::string, CachedMeasure> measure_cache;
+    // Allocated lazily on the first rasterize_or_get() so unused font collections pay 0 bytes.
+    std::vector<uint8_t> scratch_alpha;
+    std::size_t next_recycle_page = 0;
+
+    SharedWebAtlas() : observed_font_epoch(nkcanvas_canvas_font_epoch()) {}
+
+    void sync_font_epoch() {
+        const uint32_t epoch = nkcanvas_canvas_font_epoch();
+        if (epoch == observed_font_epoch)
+            return;
+        observed_font_epoch = epoch;
+        measure_cache.clear();
+        run_cache.clear();
+        next_recycle_page = 0;
+        for (auto &page : pages) {
+            ++page.generation;
+            std::fill(page.pixels.begin(), page.pixels.end(), 0);
+            page.reset_packer();
+            page.dirty = false;
+            page.mark_dirty(0, 0, kAtlasSize, kAtlasSize);
+        }
+        ++atlas_generation_key;
+    }
+
+    CachedMeasure measure(const std::string &font_css, float letter_spacing, const char *utf8_ptr,
+                          std::size_t utf8_len) {
+        sync_font_epoch();
+        std::string key;
+        key.reserve(font_css.size() + utf8_len + 12);
+        key.append(font_css);
+        key.push_back('\0');
+        const int32_t ls_key = static_cast<int32_t>(std::lround(letter_spacing * 64.0f));
+        key.append(reinterpret_cast<const char *>(&ls_key), sizeof(ls_key));
+        key.append(utf8_ptr, utf8_len);
+        auto it = measure_cache.find(key);
+        if (it != measure_cache.end())
+            return it->second;
+        if (measure_cache.size() >= kMaxMeasureCache)
+            measure_cache.clear();
+        CachedMeasure m{};
+        nkcanvas_canvas_measure_run(font_css.c_str(), static_cast<int>(font_css.size()),
+                                    letter_spacing, utf8_ptr, static_cast<int>(utf8_len), &m.width,
+                                    &m.ascent, &m.descent);
+        measure_cache.emplace(std::move(key), m);
+        return m;
+    }
+
+    // Finds room for the slice, h texels tall (each at most a page's size less its padding): on a
+    // page with room, else on a new page while there may be more, else on the next page in
+    // round-robin order recycled with a new generation, which drops the runs on it.
+    bool place(RunSlice &slice, int32_t h) {
+        for (std::size_t i = 0; i < pages.size(); ++i)
+            if (pages[i].allocate(slice.w, h, slice.x, slice.y)) {
+                slice.page_index = static_cast<uint8_t>(i);
+                slice.generation = pages[i].generation;
+                return true;
+            }
+        std::size_t index = 0;
+        if (static_cast<int32_t>(pages.size()) < kMaxAtlasPages) {
+            pages.emplace_back();
+            pages.back().init();
+            index = pages.size() - 1;
+        } else {
+            index = next_recycle_page % pages.size();
+            next_recycle_page = (index + 1) % pages.size();
+            auto &page = pages[index];
+            ++page.generation;
+            std::fill(page.pixels.begin(), page.pixels.end(), 0);
+            page.reset_packer();
+            page.dirty = false;
+            page.mark_dirty(0, 0, kAtlasSize, kAtlasSize);
+            for (auto it = run_cache.begin(); it != run_cache.end();) {
+                if (it->second.on_page(index))
+                    it = run_cache.erase(it);
+                else
+                    ++it;
+            }
+        }
+        ++atlas_generation_key;
+        if (!pages[index].allocate(slice.w, h, slice.x, slice.y))
+            return false;
+        slice.page_index = static_cast<uint8_t>(index);
+        slice.generation = pages[index].generation;
+        return true;
+    }
+
+    const CachedRun *rasterize_or_get(const std::string &font_css, float letter_spacing,
+                                      const char *utf8_ptr, std::size_t utf8_len, bool rtl,
+                                      nkcanvas::TextRasterScale scale,
+                                      bool *out_cache_miss = nullptr,
+                                      bool *out_rasterized = nullptr) {
+        if (out_cache_miss)
+            *out_cache_miss = false;
+        if (out_rasterized)
+            *out_rasterized = false;
+        sync_font_epoch();
+        if (utf8_len == 0)
+            return nullptr;
+        std::string key;
+        key.reserve(font_css.size() + utf8_len + 16);
+        key.append(font_css);
+        key.push_back('\0');
+        const int32_t ls_key = static_cast<int32_t>(std::lround(letter_spacing * 64.0f));
+        key.append(reinterpret_cast<const char *>(&ls_key), sizeof(ls_key));
+        key.append(reinterpret_cast<const char *>(&scale.key), sizeof(scale.key));
+        key.push_back(rtl ? 'r' : 'l');
+        key.append(utf8_ptr, utf8_len);
+        auto found = run_cache.find(key);
+        if (found != run_cache.end()) {
+            const auto &run = found->second;
+            if (std::all_of(run.slices.begin(), run.slices.end(), [&](const RunSlice &slice) {
+                    return slice.page_index < pages.size() &&
+                           pages[slice.page_index].generation == slice.generation;
+                }))
+                return &run;
+            run_cache.erase(found);
+        }
+
+        if (out_cache_miss)
+            *out_cache_miss = true;
+        if (scratch_alpha.empty())
+            scratch_alpha.assign(kRunScratchBytes, 0);
+        int w = 0, h = 0;
+        float ox = 0.0f, oy = 0.0f;
+        if (!nkcanvas_canvas_rasterize_run(
+                font_css.c_str(), static_cast<int>(font_css.size()), letter_spacing, utf8_ptr,
+                static_cast<int>(utf8_len), rtl ? 1 : 0, scale.value, kAtlasPad,
+                scratch_alpha.data(), static_cast<int>(scratch_alpha.size()), &w, &h, &ox, &oy))
+            return nullptr;
+        // A raster taller than a page can never be placed: refused before any page is added or
+        // recycled, so trying again changes nothing in the atlas.
+        if (w <= 0 || h <= 0 || h + 2 > kAtlasSize)
+            return nullptr;
+
+        CachedRun run{};
+        run.w = w;
+        run.h = h;
+        run.ox = ox;
+        run.oy = oy;
+        // Recycling a page for a later slice can drop earlier ones placed there: the run is placed
+        // again, once, on the newly freed space.
+        const auto current = [&] {
+            return std::all_of(run.slices.begin(), run.slices.end(), [&](const RunSlice &slice) {
+                return slice.page_index < pages.size() &&
+                       pages[slice.page_index].generation == slice.generation;
+            });
+        };
+        for (int attempt = 0; attempt < 2 && (run.slices.empty() || !current()); ++attempt) {
+            run.slices.clear();
+            for (int32_t column = 0; column < w;) {
+                RunSlice slice{};
+                slice.column = column;
+                slice.w = std::min(w - column, kAtlasSize - 2);
+                if (!place(slice, h))
+                    return nullptr;
+                run.slices.push_back(slice);
+                column += slice.w;
+            }
+        }
+        if (!current())
+            return nullptr;
+        for (const auto &slice : run.slices) {
+            auto &page = pages[slice.page_index];
+            for (int row = 0; row < h; ++row)
+                std::memcpy(page.pixels.data() +
+                                static_cast<std::size_t>(slice.y + row) * kAtlasSize + slice.x,
+                            scratch_alpha.data() + static_cast<std::size_t>(row) * w + slice.column,
+                            static_cast<std::size_t>(slice.w));
+            page.mark_dirty(slice.x, slice.y, slice.w, h);
+        }
+        if (out_rasterized)
+            *out_rasterized = true;
+        auto [it, _] = run_cache.emplace(std::move(key), run);
+        return &it->second;
+    }
+
+    // A block of full coverage in the atlas: marks and lines sample its middle, so they are drawn
+    // with the glyphs, in their batches, as the native engine draws them.
+    const CachedRun *solid_block() {
+        sync_font_epoch();
+        // No run's key starts with a NUL: each starts with its CSS font.
+        static const std::string key("\0solid", 6);
+        auto found = run_cache.find(key);
+        if (found != run_cache.end()) {
+            const auto &slice = found->second.slices.front();
+            if (slice.page_index < pages.size() &&
+                pages[slice.page_index].generation == slice.generation)
+                return &found->second;
+            run_cache.erase(found);
+        }
+        RunSlice slice{};
+        slice.w = kSolidBlock;
+        if (!place(slice, kSolidBlock))
+            return nullptr;
+        auto &page = pages[slice.page_index];
+        for (int32_t row = 0; row < kSolidBlock; ++row)
+            std::memset(page.pixels.data() + static_cast<std::size_t>(slice.y + row) * kAtlasSize +
+                            slice.x,
+                        255, kSolidBlock);
+        page.mark_dirty(slice.x, slice.y, kSolidBlock, kSolidBlock);
+        CachedRun run{};
+        run.w = kSolidBlock;
+        run.h = kSolidBlock;
+        run.slices.push_back(slice);
+        return &run_cache.emplace(key, std::move(run)).first->second;
+    }
+};
+
 } // namespace
 
 namespace nkcanvas {
@@ -593,6 +910,7 @@ struct FontCollection::State {
     // Skribidi does.
     std::vector<Face> faces;
     uint32_t next_font_id = 1;
+    SharedWebAtlas atlas;
 
     // The faces a family's text falls back through before the system's fonts, in the order the
     // browser tries them.
@@ -743,107 +1061,6 @@ uint32_t FontCollection::font_load_count() const {
 
 namespace {
 
-struct CachedMeasure {
-    float width = 0.0f;
-    float ascent = 12.0f;
-    float descent = 4.0f;
-};
-
-struct AtlasPage {
-    AtlasTextureId id;
-    uint32_t generation = 1;
-    uint64_t dirty_epoch = 0;
-    std::shared_ptr<const void> owner;
-    std::vector<uint8_t> pixels;
-    int32_t cursor_x = 0;
-    int32_t cursor_y = 0;
-    int32_t shelf_h = 0;
-    bool dirty = false;
-    int32_t dirty_x0 = kAtlasSize;
-    int32_t dirty_y0 = kAtlasSize;
-    int32_t dirty_x1 = 0;
-    int32_t dirty_y1 = 0;
-
-    void init() {
-        id = atlas_id_sequence().allocate();
-        generation = 1;
-        dirty_epoch = 1;
-        owner = std::make_shared<int>(1);
-        pixels.assign(static_cast<std::size_t>(kAtlasSize) * kAtlasSize, 0);
-        reset_packer();
-        dirty = true;
-        dirty_x0 = 0;
-        dirty_y0 = 0;
-        dirty_x1 = kAtlasSize;
-        dirty_y1 = kAtlasSize;
-    }
-
-    void reset_packer() {
-        cursor_x = 1;
-        cursor_y = 1;
-        shelf_h = 0;
-    }
-
-    bool allocate(int32_t w, int32_t h, int32_t &out_x, int32_t &out_y) {
-        if (w + 2 > kAtlasSize || h + 2 > kAtlasSize)
-            return false;
-        if (cursor_x + w + 1 > kAtlasSize) {
-            cursor_x = 1;
-            cursor_y += shelf_h + 1;
-            shelf_h = 0;
-        }
-        if (cursor_y + h + 1 > kAtlasSize)
-            return false;
-        out_x = cursor_x;
-        out_y = cursor_y;
-        cursor_x += w + 1;
-        if (h > shelf_h)
-            shelf_h = h;
-        return true;
-    }
-
-    void mark_dirty(int32_t x, int32_t y, int32_t w, int32_t h) {
-        if (!dirty) {
-            dirty = true;
-            dirty_x0 = x;
-            dirty_y0 = y;
-            dirty_x1 = x + w;
-            dirty_y1 = y + h;
-        } else {
-            dirty_x0 = std::min(dirty_x0, x);
-            dirty_y0 = std::min(dirty_y0, y);
-            dirty_x1 = std::max(dirty_x1, x + w);
-            dirty_y1 = std::max(dirty_y1, y + h);
-        }
-        ++dirty_epoch;
-    }
-};
-
-// A run's raster, w by h texels, in the atlas as columns of at most one page's width: a run wider
-// than a page (a long line at a high device pixel ratio) is cut into slices, each on a page of its
-// own or beside others.
-struct RunSlice {
-    uint8_t page_index = 0;
-    uint32_t generation = 0;
-    int32_t column = 0; // the slice's first column in the run's raster
-    int32_t x = 0;
-    int32_t y = 0;
-    int32_t w = 0;
-};
-
-struct CachedRun {
-    std::vector<RunSlice> slices;
-    int32_t w = 0;
-    int32_t h = 0;
-    float ox = 0.0f;
-    float oy = 0.0f;
-
-    bool on_page(std::size_t index) const {
-        return std::any_of(slices.begin(), slices.end(),
-                           [&](const RunSlice &slice) { return slice.page_index == index; });
-    }
-};
-
 // A code point range shaped in one style: the layout's options with its shaping run's face, size
 // and spacing, and the CSS font they make. A layout of one style has one span over its text.
 struct StyleSpan {
@@ -939,227 +1156,51 @@ struct RetainedLayout {
 
 struct TextEngine::State {
     std::shared_ptr<FontCollection> font_collection;
+    SharedWebAtlas &atlas;
     TextLayoutMutability mutability = TextLayoutMutability::Editable;
     bool code_word_boundaries = false;
     bool resource_limited = false;
     TextLayoutId next_layout_id = 1;
     TextLayoutId active_id = 0;
     uint64_t next_line_revision = 1;
-    uint64_t atlas_generation_key = 1;
     uint32_t layout_builds = 0;
     uint32_t scale_gen = 1;
     int32_t last_scale_key = 0;
-    uint32_t observed_font_epoch = 0;
     TextEngineStats stats{};
 
     std::unordered_map<TextLayoutId, std::unique_ptr<RetainedLayout>> layouts;
     std::unordered_map<std::string, TextLayoutId> layout_by_key;
     std::list<TextLayoutId> unheld_lru;
 
-    std::unordered_map<std::string, CachedMeasure> measure_cache;
-    std::vector<AtlasPage> pages;
-    std::unordered_map<std::string, CachedRun> run_cache;
-    std::vector<uint8_t> scratch_alpha;
     std::unordered_map<uint64_t, std::weak_ptr<const PreparedGlyphs>> published_weak;
     std::vector<std::shared_ptr<const PreparedGlyphs>> published_recent;
     std::size_t published_recent_cursor = 0;
 
     State(std::shared_ptr<FontCollection> fonts, TextLayoutMutability mut)
         : font_collection(fonts ? std::move(fonts) : std::make_shared<FontCollection>()),
-          mutability(mut), observed_font_epoch(nkcanvas_canvas_font_epoch()),
-          scratch_alpha(kRunScratchBytes, 0) {}
-
-    void sync_font_epoch() {
-        const uint32_t epoch = nkcanvas_canvas_font_epoch();
-        if (epoch == observed_font_epoch)
-            return;
-        observed_font_epoch = epoch;
-        measure_cache.clear();
-        run_cache.clear();
-        for (auto &page : pages) {
-            ++page.generation;
-            std::fill(page.pixels.begin(), page.pixels.end(), 0);
-            page.reset_packer();
-            page.dirty = false;
-            page.mark_dirty(0, 0, kAtlasSize, kAtlasSize);
-        }
-        ++atlas_generation_key;
-    }
+          atlas(font_collection->state_->atlas), mutability(mut) {}
 
     CachedMeasure measure(const std::string &font_css, float letter_spacing, const char *utf8_ptr,
                           std::size_t utf8_len) {
-        sync_font_epoch();
-        std::string key;
-        key.reserve(font_css.size() + utf8_len + 12);
-        key.append(font_css);
-        key.push_back('\0');
-        const int32_t ls_key = static_cast<int32_t>(std::lround(letter_spacing * 64.0f));
-        key.append(reinterpret_cast<const char *>(&ls_key), sizeof(ls_key));
-        key.append(utf8_ptr, utf8_len);
-        auto it = measure_cache.find(key);
-        if (it != measure_cache.end())
-            return it->second;
-        if (measure_cache.size() >= kMaxMeasureCache)
-            measure_cache.clear();
-        CachedMeasure m{};
-        nkcanvas_canvas_measure_run(font_css.c_str(), static_cast<int>(font_css.size()),
-                                    letter_spacing, utf8_ptr, static_cast<int>(utf8_len), &m.width,
-                                    &m.ascent, &m.descent);
-        measure_cache.emplace(std::move(key), m);
-        return m;
-    }
-
-    // Finds room for the slice, h texels tall (each at most a page's size less its padding): on a
-    // page with room, else on a new page while there may be more, else on page 0 recycled with a
-    // new generation, which drops the runs on it.
-    bool place(RunSlice &slice, int32_t h) {
-        for (std::size_t i = 0; i < pages.size(); ++i)
-            if (pages[i].allocate(slice.w, h, slice.x, slice.y)) {
-                slice.page_index = static_cast<uint8_t>(i);
-                slice.generation = pages[i].generation;
-                return true;
-            }
-        std::size_t index = 0;
-        if (static_cast<int32_t>(pages.size()) < kMaxAtlasPages) {
-            pages.emplace_back();
-            pages.back().init();
-            index = pages.size() - 1;
-        } else {
-            auto &page = pages[0];
-            ++page.generation;
-            std::fill(page.pixels.begin(), page.pixels.end(), 0);
-            page.reset_packer();
-            page.dirty = false;
-            page.mark_dirty(0, 0, kAtlasSize, kAtlasSize);
-            for (auto it = run_cache.begin(); it != run_cache.end();) {
-                if (it->second.on_page(0))
-                    it = run_cache.erase(it);
-                else
-                    ++it;
-            }
-        }
-        ++atlas_generation_key;
-        if (!pages[index].allocate(slice.w, h, slice.x, slice.y))
-            return false;
-        slice.page_index = static_cast<uint8_t>(index);
-        slice.generation = pages[index].generation;
-        return true;
+        return atlas.measure(font_css, letter_spacing, utf8_ptr, utf8_len);
     }
 
     const CachedRun *rasterize_or_get(const std::string &font_css, float letter_spacing,
                                       const char *utf8_ptr, std::size_t utf8_len, bool rtl,
                                       TextRasterScale scale) {
-        sync_font_epoch();
-        if (utf8_len == 0)
-            return nullptr;
-        if (last_scale_key != scale.key) {
+        if (utf8_len != 0 && last_scale_key != scale.key) {
             last_scale_key = scale.key;
             ++scale_gen;
         }
-        std::string key;
-        key.reserve(font_css.size() + utf8_len + 16);
-        key.append(font_css);
-        key.push_back('\0');
-        const int32_t ls_key = static_cast<int32_t>(std::lround(letter_spacing * 64.0f));
-        key.append(reinterpret_cast<const char *>(&ls_key), sizeof(ls_key));
-        key.append(reinterpret_cast<const char *>(&scale.key), sizeof(scale.key));
-        key.push_back(rtl ? 'r' : 'l');
-        key.append(utf8_ptr, utf8_len);
-        auto found = run_cache.find(key);
-        if (found != run_cache.end()) {
-            const auto &run = found->second;
-            if (std::all_of(run.slices.begin(), run.slices.end(), [&](const RunSlice &slice) {
-                    return slice.page_index < pages.size() &&
-                           pages[slice.page_index].generation == slice.generation;
-                }))
-                return &run;
-            run_cache.erase(found);
-        }
-
-        ++stats.glyph_cache_misses;
-        int w = 0, h = 0;
-        float ox = 0.0f, oy = 0.0f;
-        if (!nkcanvas_canvas_rasterize_run(
-                font_css.c_str(), static_cast<int>(font_css.size()), letter_spacing, utf8_ptr,
-                static_cast<int>(utf8_len), rtl ? 1 : 0, scale.value, kAtlasPad,
-                scratch_alpha.data(), static_cast<int>(scratch_alpha.size()), &w, &h, &ox, &oy))
-            return nullptr;
-        // A raster taller than a page can never be placed: refused before any page is added or
-        // recycled, so trying again changes nothing in the atlas.
-        if (w <= 0 || h <= 0 || h + 2 > kAtlasSize)
-            return nullptr;
-
-        CachedRun run{};
-        run.w = w;
-        run.h = h;
-        run.ox = ox;
-        run.oy = oy;
-        // Recycling page 0 for a later slice drops the earlier ones placed there: the run is placed
-        // again, once, on the emptied page.
-        const auto current = [&] {
-            return std::all_of(run.slices.begin(), run.slices.end(), [&](const RunSlice &slice) {
-                return pages[slice.page_index].generation == slice.generation;
-            });
-        };
-        for (int attempt = 0; attempt < 2 && (run.slices.empty() || !current()); ++attempt) {
-            run.slices.clear();
-            for (int32_t column = 0; column < w;) {
-                RunSlice slice{};
-                slice.column = column;
-                slice.w = std::min(w - column, kAtlasSize - 2);
-                if (!place(slice, h))
-                    return nullptr;
-                run.slices.push_back(slice);
-                column += slice.w;
-            }
-        }
-        if (!current())
-            return nullptr;
-        for (const auto &slice : run.slices) {
-            auto &page = pages[slice.page_index];
-            for (int row = 0; row < h; ++row)
-                std::memcpy(page.pixels.data() +
-                                static_cast<std::size_t>(slice.y + row) * kAtlasSize + slice.x,
-                            scratch_alpha.data() + static_cast<std::size_t>(row) * w + slice.column,
-                            static_cast<std::size_t>(slice.w));
-            page.mark_dirty(slice.x, slice.y, slice.w, h);
-        }
-        ++stats.glyphs_rasterized;
-        stats.atlas_pages = pages.size();
-        stats.atlas_bytes = pages.size() * static_cast<uint64_t>(kAtlasSize) * kAtlasSize;
-        auto [it, _] = run_cache.emplace(std::move(key), run);
-        return &it->second;
-    }
-
-    // A block of full coverage in the atlas: marks and lines sample its middle, so they are drawn
-    // with the glyphs, in their batches, as the native engine draws them.
-    const CachedRun *solid_block() {
-        sync_font_epoch();
-        // No run's key starts with a NUL: each starts with its CSS font.
-        static const std::string key("\0solid", 6);
-        auto found = run_cache.find(key);
-        if (found != run_cache.end()) {
-            const auto &slice = found->second.slices.front();
-            if (slice.page_index < pages.size() &&
-                pages[slice.page_index].generation == slice.generation)
-                return &found->second;
-            run_cache.erase(found);
-        }
-        RunSlice slice{};
-        slice.w = kSolidBlock;
-        if (!place(slice, kSolidBlock))
-            return nullptr;
-        auto &page = pages[slice.page_index];
-        for (int32_t row = 0; row < kSolidBlock; ++row)
-            std::memset(page.pixels.data() + static_cast<std::size_t>(slice.y + row) * kAtlasSize +
-                            slice.x,
-                        255, kSolidBlock);
-        page.mark_dirty(slice.x, slice.y, kSolidBlock, kSolidBlock);
-        CachedRun run{};
-        run.w = kSolidBlock;
-        run.h = kSolidBlock;
-        run.slices.push_back(slice);
-        return &run_cache.emplace(key, std::move(run)).first->second;
+        bool cache_miss = false;
+        bool rasterized = false;
+        const CachedRun *run = atlas.rasterize_or_get(font_css, letter_spacing, utf8_ptr, utf8_len,
+                                                      rtl, scale, &cache_miss, &rasterized);
+        if (cache_miss)
+            ++stats.glyph_cache_misses;
+        if (rasterized)
+            ++stats.glyphs_rasterized;
+        return run;
     }
 
     RetainedLayout *find_layout(TextLayoutId id) const {
@@ -1304,8 +1345,8 @@ struct TextEngine::State {
     // run.
     const std::vector<GraphemeEdge> &line_edges(const RetainedLayout &layout,
                                                 const LineRecord &line) {
-        sync_font_epoch();
-        if (line.edges_ready && line.edges_font_epoch == observed_font_epoch)
+        atlas.sync_font_epoch();
+        if (line.edges_ready && line.edges_font_epoch == atlas.observed_font_epoch)
             return line.edges;
         auto &edges = line.edges;
         edges.clear();
@@ -1361,7 +1402,7 @@ struct TextEngine::State {
             std::sort(edges.begin() + static_cast<std::ptrdiff_t>(first), edges.end(),
                       [](const GraphemeEdge &a, const GraphemeEdge &b) { return a.left < b.left; });
         }
-        line.edges_font_epoch = observed_font_epoch;
+        line.edges_font_epoch = atlas.observed_font_epoch;
         line.edges_ready = true;
         return edges;
     }
@@ -1712,7 +1753,7 @@ TextLayoutMutability TextEngine::layout_mutability() const {
     return state_ ? state_->mutability : TextLayoutMutability::Editable;
 }
 uint64_t TextEngine::atlas_generation_key() const {
-    return state_ ? state_->atlas_generation_key : 0;
+    return state_ ? state_->atlas.atlas_generation_key : 0;
 }
 
 bool TextEngine::add_font(const char *path, FontFamily family) {
@@ -2111,7 +2152,7 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
     uint64_t key = mix64(0, static_cast<uint64_t>(id));
     key = mix64(key, layout->generation);
     key = mix64(key, state_->font_collection->generation());
-    key = mix64(key, state_->atlas_generation_key);
+    key = mix64(key, state_->atlas.atlas_generation_key);
     key = mix64(key, static_cast<uint64_t>(raster_scale.key));
     key = mix64(key, static_cast<uint64_t>(first));
     key = mix64(key, static_cast<uint64_t>(last));
@@ -2156,8 +2197,21 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
     const auto &t = layout->text;
     const float inv = 1.0f / static_cast<float>(kAtlasSize);
     const bool draws_quads = paint_runs_draw_quads(ranges);
-    // Taken before any run is rasterized, which could recycle the page it is on.
-    const CachedRun *solid = draws_quads ? state_->solid_block() : nullptr;
+    // Copy the solid block slice by value so page recycling in emit_run cannot leave a dangling
+    // pointer into run_cache; append_solid re-fetches it if its page was recycled.
+    RunSlice solid_slice{};
+    bool has_solid = false;
+    const auto fetch_solid = [&]() {
+        const CachedRun *block = state_->atlas.solid_block();
+        if (block && !block->slices.empty()) {
+            solid_slice = block->slices.front();
+            has_solid = true;
+        } else {
+            has_solid = false;
+        }
+    };
+    if (draws_quads)
+        fetch_solid();
 
     // Appends a quad, corners from the top left clockwise, to its page's batch.
     const auto append_quad = [&](const AtlasPage &page, const std::array<GlyphVertex, 4> &corners,
@@ -2183,14 +2237,19 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
     // A solid rectangle, from the origin, over the solid block's middle texel.
     const auto append_solid = [&](float x, float y, float w, float h, GlyphQuadKind kind,
                                   int32_t start, int32_t end) {
-        if (!solid || !(w > 0.0f) || !(h > 0.0f))
+        if (!draws_quads || !(w > 0.0f) || !(h > 0.0f))
             return;
-        const auto &slice = solid->slices.front();
-        const float u = (static_cast<float>(slice.x) + kSolidBlock * 0.5f) * inv;
-        const float v = (static_cast<float>(slice.y) + kSolidBlock * 0.5f) * inv;
+        if (!has_solid || solid_slice.page_index >= state_->atlas.pages.size() ||
+            state_->atlas.pages[solid_slice.page_index].generation != solid_slice.generation) {
+            fetch_solid();
+            if (!has_solid)
+                return;
+        }
+        const float u = (static_cast<float>(solid_slice.x) + kSolidBlock * 0.5f) * inv;
+        const float v = (static_cast<float>(solid_slice.y) + kSolidBlock * 0.5f) * inv;
         x += origin_x;
         y += origin_y;
-        append_quad(state_->pages[slice.page_index],
+        append_quad(state_->atlas.pages[solid_slice.page_index],
                     {GlyphVertex{x, y, u, v, 255, 255, 255, 255},
                      GlyphVertex{x + w, y, u, v, 255, 255, 255, 255},
                      GlyphVertex{x + w, y + h, u, v, 255, 255, 255, 255},
@@ -2233,7 +2292,7 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
                 const auto u_at = [&](int32_t column) {
                     return static_cast<float>(slice.x + column - slice.column) * inv;
                 };
-                append_quad(state_->pages[slice.page_index],
+                append_quad(state_->atlas.pages[slice.page_index],
                             {GlyphVertex{x_at(from), y0, u_at(from), v_top, 255, 255, 255, 255},
                              GlyphVertex{x_at(to), y0, u_at(to), v_top, 255, 255, 255, 255},
                              GlyphVertex{x_at(to), y1, u_at(to), v_bot, 255, 255, 255, 255},
@@ -2480,7 +2539,7 @@ bool TextEngine::prepared_glyphs_current(const PreparedGlyphs &glyphs) const {
         return false;
     for (const auto &batch : glyphs.batches) {
         bool ok = false;
-        for (const auto &page : state_->pages) {
+        for (const auto &page : state_->atlas.pages) {
             if (page.id.value == batch.atlas.value && page.generation == batch.atlas_generation) {
                 ok = true;
                 break;
@@ -2793,13 +2852,19 @@ uint32_t TextEngine::layout_build_count() const {
     return state_ ? state_->layout_builds : 0;
 }
 uint32_t TextEngine::atlas_texture_count() const {
-    return state_ ? static_cast<uint32_t>(state_->pages.size()) : 0;
+    return state_ ? static_cast<uint32_t>(state_->atlas.pages.size()) : 0;
 }
 uint32_t TextEngine::scale_generation() const {
     return state_ ? state_->scale_gen : 0;
 }
 TextEngineStats TextEngine::stats() const {
-    return state_ ? state_->stats : TextEngineStats{};
+    if (!state_)
+        return TextEngineStats{};
+    TextEngineStats result = state_->stats;
+    result.atlas_pages = state_->atlas.pages.size();
+    result.atlas_bytes =
+        state_->atlas.pages.size() * static_cast<uint64_t>(kAtlasSize) * kAtlasSize;
+    return result;
 }
 
 std::vector<AtlasUpload> TextEngine::pending_atlas_uploads() const {
@@ -2810,8 +2875,8 @@ std::vector<AtlasUpload> TextEngine::atlas_uploads(bool include_clean) const {
     std::vector<AtlasUpload> out;
     if (!state_)
         return out;
-    for (std::size_t i = 0; i < state_->pages.size(); ++i) {
-        const auto &page = state_->pages[i];
+    for (std::size_t i = 0; i < state_->atlas.pages.size(); ++i) {
+        const auto &page = state_->atlas.pages[i];
         if (!include_clean && !page.dirty)
             continue;
         AtlasUpload u{};
@@ -2846,7 +2911,7 @@ std::vector<AtlasUpload> TextEngine::atlas_uploads(bool include_clean) const {
 bool TextEngine::acknowledge_atlas_upload(AtlasTextureId texture, uint64_t dirty_epoch) {
     if (!state_)
         return false;
-    for (auto &page : state_->pages) {
+    for (auto &page : state_->atlas.pages) {
         if (page.id.value == texture.value) {
             if (page.dirty_epoch == dirty_epoch) {
                 page.dirty = false;
