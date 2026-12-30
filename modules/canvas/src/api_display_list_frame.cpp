@@ -30,17 +30,11 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer,
     uint64_t frame_acquired_at_ns = 0;
     AcquiredFrameGuard frame_guard;
     nk_surface_frame_target frame_target{};
-    if (headless) {
-        frame_target.struct_size = sizeof(frame_target);
-        frame_target.width = frame_info->framebuffer_width;
-        frame_target.height = frame_info->framebuffer_height;
-    } else {
-        const nkcanvas_result acquire_result =
-            acquire_render_surface(surface, frame_info, acquired_target, threaded, frame,
-                                   frame_target, frame_guard, frame_acquired_at_ns);
-        if (acquire_result != NKCANVAS_OK)
-            return acquire_result;
-    }
+    const nkcanvas_result acquire_result = acquire_render_surface(
+        surface, frame_info, acquired_target, threaded, headless, frame, frame_target, frame_guard,
+        frame_acquired_at_ns);
+    if (acquire_result != NKCANVAS_OK)
+        return acquire_result;
     const uint64_t build_started_at_ns = nk_time_now_ns();
     std::unique_lock<std::mutex> renderer_lock(renderers_mutex, std::defer_lock);
     std::unique_lock<std::mutex> lists_lock(lists_mutex, std::defer_lock);
@@ -52,15 +46,10 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer,
     if (!renderer_slot || !list_slot)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     if (!threaded) {
-        if (headless) {
-            if (!renderer_slot->headless || !renderer_slot->renderer)
-                return NKCANVAS_ERROR_RENDERING;
-        } else {
-            const nkcanvas_result renderer_result =
-                ensure_inline_renderer(*renderer_slot, surface, acquired_target, frame_target);
-            if (renderer_result != NKCANVAS_OK)
-                return renderer_result;
-        }
+        const nkcanvas_result renderer_result = ensure_inline_renderer(
+            *renderer_slot, surface, acquired_target, frame_target, headless);
+        if (renderer_result != NKCANVAS_OK)
+            return renderer_result;
     }
     const nkcanvas::ResourceId main_target =
         nkcanvas::make_resource_id(nkcanvas::ResourceKind::RenderTarget, 1, 1);
@@ -69,8 +58,6 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer,
     nkcanvas::RenderPlan plan;
     if (!renderer_slot->compositor.compile(*list_slot->list, compile_target, plan))
         return NKCANVAS_ERROR_INVALID_TRANSACTION;
-    if (has_backdrop)
-        append_backdrop_window_composite(plan, compile_target, main_target, load_existing);
     accumulate_render_plan_stats(renderer_slot->stats, plan);
     // Compositor geometry is expressed in logical pixels. Resolve bounded
     // transient targets to physical dimensions only at the frame boundary,
@@ -90,9 +77,9 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer,
         if (!nkcanvas::scale_render_plan_parameters(pass, frame_info->pixel_scale))
             return NKCANVAS_ERROR_INVALID_ARGUMENT;
     }
-    if (!nkcanvas::resolve_render_target_sampling(plan, frame_info->pixel_scale))
+    if (!finalize_frame_plan(plan, compile_target, main_target, load_existing,
+                             frame_info->pixel_scale))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
-    add_effect_cache_pixel_scale(plan, frame_info->pixel_scale);
     ++renderer_slot->stats.compositor.display_list_count;
     renderer_slot->stats.compositor.display_list_bytes += list_slot->list->size();
     for (const auto &pass : plan.passes)
@@ -144,23 +131,9 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer,
                                  std::move(prepared.text_engines),
                                  std::move(prepared.text_engine_owners),
                                  {}});
-            submission->acquired_at_ns = frame_acquired_at_ns;
-            submission->build_time_ns = elapsed_ns(build_started_at_ns, nk_time_now_ns());
-            if (out_step) {
-                ++renderer_slot->steps_to_run;
-                submission->counted = true;
-            }
-            renderer_lock.unlock();
-            lists_lock.unlock();
-            resources_lock.unlock();
-            cpu_lock.unlock();
-            if (out_step)
-                return register_canvas_frame_step(std::move(submission), out_step);
-            if (!submit_standalone_frame(std::move(submission))) {
-                return NKCANVAS_ERROR_RENDERING;
-            }
-            frame_guard.handed_off = true;
-            return NKCANVAS_OK;
+            return dispatch_render_submission(
+                std::move(submission), *renderer_slot, frame_acquired_at_ns, build_started_at_ns,
+                {&renderer_lock, &lists_lock, &resources_lock, &cpu_lock}, frame_guard, out_step);
         }
         const bool sealed_executed = nkcanvas::execute_render_plan(
             *renderer_slot->renderer, *sealed, {main_target, frame_target});

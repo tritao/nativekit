@@ -20,6 +20,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <initializer_list>
 #include <list>
 #include <map>
 #include <memory>
@@ -312,14 +313,17 @@ nkcanvas_result register_custom_effects(RendererSlot &slot);
 void retain_text_engine(const std::shared_ptr<nkcanvas::TextEngine> &engine,
                         std::vector<nkcanvas::TextEngine *> &engines,
                         std::vector<std::shared_ptr<nkcanvas::TextEngine>> &owners);
-NKCANVAS_INTERNAL_API nkcanvas_result register_canvas_frame_step(
-    std::unique_ptr<RenderSubmission> submission, nk_surface_frame_step *out_step);
-NKCANVAS_INTERNAL_API bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission);
+struct AcquiredFrameGuard;
+// Hands a built frame to the render thread: registers it as `out_step`, or without one queues it as
+// a standalone frame. Releases `locks`, which hold the renderer's slot, before doing either.
+NKCANVAS_INTERNAL_API nkcanvas_result dispatch_render_submission(
+    std::unique_ptr<RenderSubmission> submission, RendererSlot &renderer_slot,
+    uint64_t acquired_at_ns, uint64_t build_started_at_ns,
+    std::initializer_list<std::unique_lock<std::mutex> *> locks, AcquiredFrameGuard &frame_guard,
+    nk_surface_frame_step *out_step);
 
 // api_frame_prepare.cpp
 nkcanvas_result text_resource_failure(nkcanvas_result fallback);
-NKCANVAS_INTERNAL_API void add_effect_cache_pixel_scale(nkcanvas::RenderPlan &plan,
-                                                        float pixel_scale);
 PathCacheKey path_cache_key(nkcanvas_resource path, const std::array<float, 6> &transform,
                             float pixel_scale, const nkcanvas::RenderCommand &command);
 std::pair<uint32_t, uint32_t>
@@ -337,10 +341,13 @@ prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &comman
                      const nkcanvas::RenderTargetDescriptor &target, int32_t scale_key,
                      float scale);
 NKCANVAS_INTERNAL_API nkcanvas::ResourceId backdrop_root_target();
-NKCANVAS_INTERNAL_API void append_backdrop_window_composite(nkcanvas::RenderPlan &plan,
-                                                            nkcanvas::ResourceId root_target,
-                                                            nkcanvas::ResourceId window_target,
-                                                            bool load_existing);
+// The steps a compiled frame plan takes at the frame boundary: composites the backdrop root onto the
+// window when `compile_target` is not it, then scales targets and effect cache keys to the device.
+// False when the plan's target sizes cannot be resolved at this scale.
+NKCANVAS_INTERNAL_API bool finalize_frame_plan(nkcanvas::RenderPlan &plan,
+                                               nkcanvas::ResourceId compile_target,
+                                               nkcanvas::ResourceId window_target,
+                                               bool load_existing, float pixel_scale);
 NKCANVAS_INTERNAL_API void accumulate_render_plan_stats(nkcanvas_renderer_stats &stats,
                                                         const nkcanvas::RenderPlan &plan);
 std::array<float, 6> tessellation_transform(const std::array<float, 6> &transform);
@@ -362,14 +369,17 @@ struct AcquiredFrameGuard {
 };
 
 NKCANVAS_INTERNAL_API bool valid_frame_info(const nkcanvas_frame_info *frame_info);
+// A headless frame has no surface: its target is only the framebuffer size.
 NKCANVAS_INTERNAL_API nkcanvas_result
 acquire_render_surface(nk_surface surface, const nkcanvas_frame_info *frame_info,
-                       const nk_surface_frame_target *acquired_target, bool threaded,
+                       const nk_surface_frame_target *acquired_target, bool threaded, bool headless,
                        nk_surface_frame &out_frame, nk_surface_frame_target &out_target,
                        AcquiredFrameGuard &frame_guard, uint64_t &out_acquired_at_ns);
+// The backend renderer for a frame built and executed on this thread. A headless frame needs the
+// slot to already have one.
 NKCANVAS_INTERNAL_API nkcanvas_result ensure_inline_renderer(
     RendererSlot &slot, nk_surface surface, const nk_surface_frame_target *acquired_target,
-    const nk_surface_frame_target &frame_target);
+    const nk_surface_frame_target &frame_target, bool headless);
 NKCANVAS_INTERNAL_API nkcanvas_result ensure_inline_renderer_ready(RendererSlot &slot);
 NKCANVAS_INTERNAL_API nkcanvas_result resolve_frame_step_ticket(
     nk_surface_frame frame, nk_bool load_existing, nk_surface_frame_step *out_step,

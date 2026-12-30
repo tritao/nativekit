@@ -32,8 +32,9 @@ namespace {
 EM_JS(void, nkcanvas_canvas_register_font,
       (const char *family_ptr, int family_len, const uint8_t *data_ptr, int byte_len, int weight,
        int italic), {
-          if (typeof FontFace === "undefined" || typeof document === "undefined" || !document.fonts)
-              return;
+          // A worker has its own font set, which its OffscreenCanvas draws with.
+          var fonts = typeof document !== "undefined" ? document.fonts : globalThis.fonts;
+          if (typeof FontFace === "undefined" || !fonts) return;
           var state = Module._nkuiText || (Module._nkuiText = {});
           if (!state.td) state.td = new TextDecoder("utf-8");
           var family = state.td.decode(HEAPU8.subarray(family_ptr, family_ptr + family_len));
@@ -41,7 +42,7 @@ EM_JS(void, nkcanvas_canvas_register_font,
           try {
               var face = new FontFace(family, copy.buffer,
                                       {weight: String(weight), style: italic ? "italic" : "normal"});
-              document.fonts.add(face);
+              fonts.add(face);
               face.load().then(function() {
                   Module._nkuiFontEpoch = ((Module._nkuiFontEpoch || 0) + 1) | 0;
                   if (typeof Module["haxeonWake"] === "function") Module["haxeonWake"]();
@@ -70,16 +71,57 @@ EM_JS(int, nkcanvas_canvas_grapheme_starts, (const char *utf8_ptr, int utf8_len,
     return count;
 });
 
-// Lays a run's text out in a hidden span, in the run's direction, and writes each grapheme's left and right edge
-// from the span's left: the browser's own shaped positions, which measuring prefixes cannot give once letters join.
-// Returns the span's width, or a negative value without a document.
+// Writes each grapheme's left and right edge from the run's left and returns the run's width. With a document the run
+// is laid out in a hidden span, in the run's direction: the browser's own shaped positions, which measuring prefixes
+// cannot give once letters join. A worker has no layout, so there the edges are differences of measured prefix widths.
+// Returns a negative value when neither is available.
 EM_JS(float, nkcanvas_canvas_grapheme_edges,
       (const char *font_ptr, int font_len, float letter_spacing, const char *text_ptr, int text_len, int rtl,
        const int32_t *starts, int count, float *out_left, float *out_right),
       {
-          if (typeof document === "undefined" || !document.body) return -1;
+          var dom = typeof document !== "undefined";
+          if (dom ? !document.body : typeof OffscreenCanvas === "undefined") return -1;
           var state = Module._nkuiText || (Module._nkuiText = {});
           if (!state.td) state.td = new TextDecoder("utf-8");
+          var font = state.td.decode(HEAPU8.subarray(font_ptr, font_ptr + font_len));
+          var text = state.td.decode(HEAPU8.subarray(text_ptr, text_ptr + text_len));
+          // Canvas2D draws HT/LF/FF/CR as U+0020; CSS white-space:pre would expand tabs to 8 spaces
+          // and skew grapheme edges against the painted run.
+          if (!state.wsRe) state.wsRe = new RegExp("[" + String.fromCharCode(9, 10, 12, 13) + "]", "g");
+          var painted = text.replace(state.wsRe, " ");
+          var units = [0];
+          for (var ch of text) units.push(units[units.length - 1] + ch.length);
+          if (!dom) {
+              if (!state.ctx) {
+                  state.canvas = new OffscreenCanvas(4, 4);
+                  state.ctx = state.canvas.getContext("2d", {willReadFrequently: true});
+                  state.font = "";
+                  state.ls = 0;
+              }
+              var ctx = state.ctx;
+              if (state.font !== font) {
+                  ctx.font = font;
+                  state.font = font;
+              }
+              if (state.ls !== letter_spacing) {
+                  if ("letterSpacing" in ctx) ctx.letterSpacing = letter_spacing + "px";
+                  state.ls = letter_spacing;
+              }
+              ctx.direction = rtl ? "rtl" : "ltr";
+              var total = ctx.measureText(painted).width;
+              var before = 0;
+              for (var g = 0; g < count; ++g) {
+                  var end = g + 1 < count ? HEAP32[(starts >> 2) + g + 1] : units.length - 1;
+                  // Joining or kerning can make a longer prefix narrower; edges stay ordered.
+                  var after = g + 1 < count
+                                  ? Math.max(before, ctx.measureText(painted.substring(0, units[end])).width)
+                                  : Math.max(before, total);
+                  HEAPF32[(out_left >> 2) + g] = rtl ? total - after : before;
+                  HEAPF32[(out_right >> 2) + g] = rtl ? total - before : after;
+                  before = after;
+              }
+              return total;
+          }
           if (!state.edgeSpan) {
               var span = document.createElement("span");
               span.setAttribute("aria-hidden", "true");
@@ -98,16 +140,10 @@ EM_JS(float, nkcanvas_canvas_grapheme_edges,
           }
           var span = state.edgeSpan;
           var node = span.firstChild;
-          span.style.font = state.td.decode(HEAPU8.subarray(font_ptr, font_ptr + font_len));
+          span.style.font = font;
           span.style.letterSpacing = letter_spacing + "px";
           span.style.direction = rtl ? "rtl" : "ltr";
-          var text = state.td.decode(HEAPU8.subarray(text_ptr, text_ptr + text_len));
-          // Match Canvas2D whitespace normalization (HT/LF/FF/CR -> U+0020) so CSS white-space:pre
-          // does not expand tabs to 8 spaces and skew grapheme edges against the painted run.
-          if (!state.wsRe) state.wsRe = new RegExp("[" + String.fromCharCode(9, 10, 12, 13) + "]", "g");
-          node.data = text.replace(state.wsRe, " ");
-          var units = [0];
-          for (var ch of text) units.push(units[units.length - 1] + ch.length);
+          node.data = painted;
           var base = span.getBoundingClientRect();
           var range = state.edgeRange;
           for (var i = 0; i < count; ++i) {
@@ -152,7 +188,8 @@ EM_JS(void, nkcanvas_canvas_measure_run,
       {
           var state = Module._nkuiText || (Module._nkuiText = {});
           if (!state.ctx) {
-              var c = document.createElement("canvas");
+              var c = typeof document !== "undefined" ? document.createElement("canvas")
+                                                      : new OffscreenCanvas(4, 4);
               c.width = 4;
               c.height = 4;
               state.canvas = c;
@@ -190,7 +227,8 @@ EM_JS(int, nkcanvas_canvas_rasterize_run,
       {
           var state = Module._nkuiText || (Module._nkuiText = {});
           if (!state.ctx) {
-              var c = document.createElement("canvas");
+              var c = typeof document !== "undefined" ? document.createElement("canvas")
+                                                      : new OffscreenCanvas(4, 4);
               c.width = 4;
               c.height = 4;
               state.canvas = c;
@@ -1432,7 +1470,7 @@ struct TextEngine::State {
                                : run.cp_end;
                 edge.rtl = run.rtl;
                 if (span_width < 0.0f) {
-                    // Without a document, a run's graphemes share its width evenly.
+                    // Unmeasured graphemes share the run's width evenly.
                     const float step = run.width / static_cast<float>(count);
                     const int slot = run.rtl ? count - 1 - i : i;
                     edge.left = run.x + step * static_cast<float>(slot);

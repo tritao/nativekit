@@ -336,7 +336,7 @@ void clear_path_cache(RendererSlot &renderer) {
 
 namespace nkcanvas_api {
 
-nkcanvas_result register_canvas_frame_step(std::unique_ptr<RenderSubmission> submission,
+static nkcanvas_result register_canvas_frame_step(std::unique_ptr<RenderSubmission> submission,
                                            nk_surface_frame_step *out_step) {
     submission->frame = submission->frame_target.frame;
     submission->enqueued_at_ns = nk_time_now_ns();
@@ -358,7 +358,7 @@ nkcanvas_result register_canvas_frame_step(std::unique_ptr<RenderSubmission> sub
                : NKCANVAS_ERROR_RENDERING;
 }
 
-bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission) {
+static bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission) {
     const auto renderer = submission->renderer;
     const auto frame = submission->frame;
     submission->enqueued_at_ns = nk_time_now_ns();
@@ -397,6 +397,27 @@ bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission) {
     if (status != NK_OK)
         record_render_submission_stat(renderer, &nkcanvas_scheduler_stats::failures);
     return status == NK_OK;
+}
+
+nkcanvas_result dispatch_render_submission(
+    std::unique_ptr<RenderSubmission> submission, RendererSlot &renderer_slot,
+    uint64_t acquired_at_ns, uint64_t build_started_at_ns,
+    std::initializer_list<std::unique_lock<std::mutex> *> locks, AcquiredFrameGuard &frame_guard,
+    nk_surface_frame_step *out_step) {
+    submission->acquired_at_ns = acquired_at_ns;
+    submission->build_time_ns = elapsed_ns(build_started_at_ns, nk_time_now_ns());
+    if (out_step) {
+        ++renderer_slot.steps_to_run;
+        submission->counted = true;
+    }
+    for (auto *lock : locks)
+        lock->unlock();
+    if (out_step)
+        return register_canvas_frame_step(std::move(submission), out_step);
+    if (!submit_standalone_frame(std::move(submission)))
+        return NKCANVAS_ERROR_RENDERING;
+    frame_guard.handed_off = true;
+    return NKCANVAS_OK;
 }
 
 } // namespace nkcanvas_api

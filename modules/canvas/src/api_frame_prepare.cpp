@@ -52,7 +52,7 @@ nkcanvas_result text_resource_failure(nkcanvas_result fallback) {
     return fallback;
 }
 
-void add_effect_cache_pixel_scale(nkcanvas::RenderPlan &plan, float pixel_scale) {
+static void add_effect_cache_pixel_scale(nkcanvas::RenderPlan &plan, float pixel_scale) {
     const uint32_t scale = float_bits(pixel_scale);
     for (auto &pass : plan.passes) {
         if (pass.kind == nkcanvas::RenderPassKind::Raster && !pass.cache_key)
@@ -237,7 +237,8 @@ nkcanvas::ResourceId backdrop_root_target() {
                                       kBackdropRootTargetSlot);
 }
 
-void append_backdrop_window_composite(nkcanvas::RenderPlan &plan, nkcanvas::ResourceId root_target,
+static void append_backdrop_window_composite(nkcanvas::RenderPlan &plan,
+                                             nkcanvas::ResourceId root_target,
                                       nkcanvas::ResourceId window_target, bool load_existing) {
     nkcanvas::RenderPass window_pass;
     window_pass.target = window_target;
@@ -245,6 +246,17 @@ void append_backdrop_window_composite(nkcanvas::RenderPlan &plan, nkcanvas::Reso
     window_pass.commands.push_back({nkcanvas::RenderCommandKind::CompositeTarget, root_target});
     plan.passes.push_back(std::move(window_pass));
     plan.dependencies.push_back({root_target, window_target});
+}
+
+bool finalize_frame_plan(nkcanvas::RenderPlan &plan, nkcanvas::ResourceId compile_target,
+                         nkcanvas::ResourceId window_target, bool load_existing,
+                         float pixel_scale) {
+    if (compile_target.value != window_target.value)
+        append_backdrop_window_composite(plan, compile_target, window_target, load_existing);
+    if (!nkcanvas::resolve_render_target_sampling(plan, pixel_scale))
+        return false;
+    add_effect_cache_pixel_scale(plan, pixel_scale);
+    return true;
 }
 
 void accumulate_render_plan_stats(nkcanvas_renderer_stats &stats,
@@ -376,10 +388,17 @@ bool valid_frame_info(const nkcanvas_frame_info *frame_info) {
 
 nkcanvas_result acquire_render_surface(nk_surface surface, const nkcanvas_frame_info *frame_info,
                                        const nk_surface_frame_target *acquired_target,
-                                       bool threaded, nk_surface_frame &out_frame,
+                                       bool threaded, bool headless, nk_surface_frame &out_frame,
                                        nk_surface_frame_target &out_target,
                                        AcquiredFrameGuard &frame_guard,
                                        uint64_t &out_acquired_at_ns) {
+    if (headless) {
+        out_target = {};
+        out_target.struct_size = sizeof(out_target);
+        out_target.width = frame_info->framebuffer_width;
+        out_target.height = frame_info->framebuffer_height;
+        return NKCANVAS_OK;
+    }
     if (!acquired_target &&
         (!surface || nk_surface_set_frame_mode(surface, NK_SURFACE_FRAME_ON_DEMAND) != NK_OK))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
@@ -423,7 +442,10 @@ nkcanvas_result acquire_render_surface(nk_surface surface, const nkcanvas_frame_
 
 nkcanvas_result ensure_inline_renderer(RendererSlot &slot, nk_surface surface,
                                        const nk_surface_frame_target *acquired_target,
-                                       const nk_surface_frame_target &frame_target) {
+                                       const nk_surface_frame_target &frame_target,
+                                       bool headless) {
+    if (headless)
+        return slot.headless && slot.renderer ? NKCANVAS_OK : NKCANVAS_ERROR_RENDERING;
     discard_stale_renderer(slot, frame_target);
     if (!slot.renderer) {
         auto ui_renderer = nkcanvas::create_canvas_renderer(surface, acquired_target);
