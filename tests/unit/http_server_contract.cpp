@@ -8,6 +8,9 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <dirent.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -615,7 +618,281 @@ void test_file_response_and_range() {
     std::remove(file_path.c_str());
     assert(nk_http_server_destroy(server) == NK_OK);
     std::printf(
-        "  [PASS] zero-copy uv_fs_sendfile full, Range 206, suffix Range, 416, HEAD, 404\n");
+        "  [PASS] zero-copy sendfile full, Range 206, suffix Range, 416, HEAD, 404\n");
+}
+
+#if defined(__linux__)
+int count_open_fds() {
+    DIR *dir = opendir("/proc/self/fd");
+    if (!dir)
+        return -1;
+    int count = 0;
+    while (readdir(dir) != nullptr)
+        ++count;
+    closedir(dir);
+    return count;
+}
+#endif
+
+void test_file_sendfile_edge_cases() {
+    const std::string base = "/tmp/nk_http_sendfile_edge_" + std::to_string(getpid());
+    const std::string large_path = base + "_large.bin";
+    const std::string small_path = base + "_small.bin";
+    const std::string empty_path = base + "_empty.bin";
+
+    std::vector<uint8_t> large_content(4u * 1024u * 1024u);
+    for (size_t i = 0; i < large_content.size(); ++i)
+        large_content[i] = static_cast<uint8_t>((i * 29u + (i >> 9) + 17u) & 0xffu);
+    const std::string small_content = "tiny-cork-check";
+
+    {
+        std::ofstream ofs(large_path, std::ios::binary);
+        ofs.write(reinterpret_cast<const char *>(large_content.data()),
+                  static_cast<std::streamsize>(large_content.size()));
+    }
+    {
+        std::ofstream ofs(small_path, std::ios::binary);
+        ofs.write(small_content.data(), static_cast<std::streamsize>(small_content.size()));
+    }
+    {
+        std::ofstream ofs(empty_path, std::ios::binary);
+    }
+
+    nk_http_server_options opts{};
+    opts.struct_size = sizeof(opts);
+    opts.bind_host = "127.0.0.1";
+    opts.port = 0;
+    nk_http_server server = NK_INVALID_HANDLE;
+    assert(nk_http_server_create(&opts, &server) == NK_OK);
+    nk_http_server_info info{};
+    info.struct_size = sizeof(info);
+    assert(nk_http_server_info_get(server, &info) == NK_OK);
+
+#if defined(__linux__)
+    const int fds_before = count_open_fds();
+#endif
+
+    std::atomic<bool> done{false};
+    std::thread clients([port = info.bound_port, &large_content, &small_content, &done] {
+        // 1) Concurrent slow readers (forcing EAGAIN + UV_WRITABLE polling across many connections)
+        //    alongside a fast /plaintext client verifying zero starvation or epoll EEXIST.
+        std::vector<std::thread> workers;
+        for (int w = 0; w < 6; ++w) {
+            workers.emplace_back([port, &large_content, w] {
+                int fd = connect_tcp(port);
+                int rcvbuf = 16384;
+                setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+                std::string req =
+                    "GET /large HTTP/1.1\r\nHost: localhost\r\n\r\n";
+                if (w % 2 == 1) {
+                    req = "GET /large HTTP/1.1\r\nHost: localhost\r\n"
+                          "Range: bytes=524288-3670015\r\n\r\n";
+                }
+                assert(send_all(fd, req.data(), req.size()));
+                std::string carry;
+                char tmp[4096];
+                size_t hdr_end = std::string::npos;
+                while (hdr_end == std::string::npos) {
+                    ssize_t n = recv(fd, tmp, sizeof(tmp), 0);
+                    assert(n > 0);
+                    carry.append(tmp, static_cast<size_t>(n));
+                    hdr_end = carry.find("\r\n\r\n");
+                }
+                const std::string headers = carry.substr(0, hdr_end + 4);
+                const size_t expected_off = (w % 2 == 1) ? 524288u : 0u;
+                const size_t expected_len =
+                    (w % 2 == 1) ? (3670015u - 524288u + 1u) : large_content.size();
+                assert(headers.find(w % 2 == 1 ? "HTTP/1.1 206 Partial Content"
+                                               : "HTTP/1.1 200 OK") == 0);
+                std::string body = carry.substr(hdr_end + 4);
+                body.reserve(expected_len);
+                int reads = 0;
+                while (body.size() < expected_len) {
+                    ssize_t n = recv(fd, tmp, sizeof(tmp), 0);
+                    assert(n > 0);
+                    body.append(tmp, static_cast<size_t>(n));
+                    if ((++reads & 63) == 0)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                assert(body.size() == expected_len);
+                assert(std::memcmp(body.data(), large_content.data() + expected_off,
+                                   expected_len) == 0);
+                close(fd);
+            });
+        }
+        workers.emplace_back([port] {
+            int fd = connect_tcp(port);
+            std::string carry;
+            for (int i = 0; i < 40; ++i) {
+                const std::string req = "GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n";
+                assert(send_all(fd, req.data(), req.size()));
+                const std::string resp = recv_http_response(fd, carry);
+                assert(resp.find("HTTP/1.1 200 OK") == 0);
+                assert(resp.size() >= 4 && resp.compare(resp.size() - 4, 4, "pong") == 0);
+            }
+            close(fd);
+        });
+        for (auto &t : workers)
+            t.join();
+
+        // 2) Pipelining + keep-alive: large file -> small file -> empty file -> plaintext ->
+        //    explicit slice -> NK_HTTP_SERVER_FILE_CLOSE.
+        {
+            int fd = connect_tcp(port);
+            std::string carry;
+            const std::string pipe =
+                "GET /large HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-1048575\r\n\r\n"
+                "GET /small HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                "GET /empty HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                "GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n";
+            assert(send_all(fd, pipe.data(), pipe.size()));
+
+            const auto t0 = std::chrono::steady_clock::now();
+            std::string r1 = recv_http_response(fd, carry);
+            std::string r2 = recv_http_response(fd, carry);
+            std::string r3 = recv_http_response(fd, carry);
+            std::string r4 = recv_http_response(fd, carry);
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now() - t0)
+                                        .count();
+            // Must not stall for TCP_CORK's 200ms timer on small/pipelined keep-alive responses.
+            assert(elapsed_ms < 500);
+
+            assert(r1.find("HTTP/1.1 206 Partial Content") == 0);
+            size_t off1 = r1.find("\r\n\r\n") + 4;
+            assert(r1.size() - off1 == 1048576u);
+            assert(std::memcmp(r1.data() + off1, large_content.data(), 1048576u) == 0);
+
+            assert(r2.find("HTTP/1.1 200 OK") == 0);
+            assert(r2.substr(r2.find("\r\n\r\n") + 4) == small_content);
+
+            assert(r3.find("HTTP/1.1 200 OK") == 0);
+            assert(r3.find("Content-Length: 0\r\n") != std::string::npos);
+            assert(r3.substr(r3.find("\r\n\r\n") + 4).empty());
+
+            assert(r4.find("HTTP/1.1 200 OK") == 0);
+            assert(r4.substr(r4.find("\r\n\r\n") + 4) == "pong");
+
+            // Explicit offset/length slice + FILE_CLOSE closes socket after body.
+            const std::string r5_req = "GET /slice-close HTTP/1.1\r\nHost: localhost\r\n\r\n";
+            assert(send_all(fd, r5_req.data(), r5_req.size()));
+            std::string r5 = recv_http_response(fd, carry);
+            assert(r5.find("HTTP/1.1 200 OK") == 0);
+            assert(r5.find("Connection: close\r\n") != std::string::npos);
+            size_t off5 = r5.find("\r\n\r\n") + 4;
+            assert(r5.size() - off5 == 65536u);
+            assert(std::memcmp(r5.data() + off5, large_content.data() + 123456, 65536u) == 0);
+            char eof_probe = 0;
+            assert(recv(fd, &eof_probe, 1, 0) == 0);
+            close(fd);
+        }
+
+        // 3) Abrupt disconnects (FIN and RST) mid-sendfile while backpressured.
+        for (int i = 0; i < 12; ++i) {
+            int fd = connect_tcp(port);
+            int rcvbuf = 8192;
+            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+            const std::string req = "GET /large HTTP/1.1\r\nHost: localhost\r\n\r\n";
+            assert(send_all(fd, req.data(), req.size()));
+            char hdr_buf[512];
+            ssize_t n = recv(fd, hdr_buf, sizeof(hdr_buf), 0);
+            assert(n > 0);
+            if (i % 2 == 1) {
+                linger lg{1, 0}; // RST
+                setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+            }
+            close(fd);
+        }
+
+        done.store(true, std::memory_order_release);
+    });
+
+    pump_until(done, [&](const nk_event &ev) {
+        if (ev.kind != NK_EVENT_HTTP_SERVER_REQUEST)
+            return;
+        nk_http_server_request_info req{};
+        req.struct_size = sizeof(req);
+        assert(nk_http_server_event_request(&ev, &req) == NK_OK);
+        const std::string_view path(req.path, req.path_size);
+
+        if (path == "/ping") {
+            nk_http_server_response resp{};
+            resp.struct_size = sizeof(resp);
+            resp.status_code = 200;
+            resp.body = "pong";
+            resp.body_size = 4;
+            assert(nk_http_server_respond(req.request, &resp) == NK_OK);
+            return;
+        }
+
+        nk_http_server_file_options fopts{};
+        fopts.struct_size = sizeof(fopts);
+        fopts.content_type = "application/octet-stream";
+        fopts.length = NK_HTTP_CONTENT_LENGTH_UNKNOWN;
+        if (path == "/large") {
+            fopts.flags = NK_HTTP_SERVER_FILE_HONOR_RANGE;
+            fopts.file_path = large_path.c_str();
+        } else if (path == "/small") {
+            fopts.file_path = small_path.c_str();
+        } else if (path == "/empty") {
+            fopts.file_path = empty_path.c_str();
+        } else if (path == "/slice-close") {
+            fopts.flags = NK_HTTP_SERVER_FILE_CLOSE;
+            fopts.file_path = large_path.c_str();
+            fopts.offset = 123456;
+            fopts.length = 65536;
+        }
+        assert(nk_http_server_respond_file(req.request, &fopts) == NK_OK);
+    });
+
+    clients.join();
+
+    // Wait briefly for abrupt disconnects to finish closing on the I/O thread.
+    for (int i = 0; i < 100; ++i) {
+        assert(nk_http_server_info_get(server, &info) == NK_OK);
+        if (info.active_connections == 0)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    assert(info.active_connections == 0);
+
+#if defined(__linux__)
+    const int fds_after = count_open_fds();
+    assert(fds_before > 0 && fds_after <= fds_before);
+#endif
+
+    // 4) Destroy server while a stalled client has a 4 MiB sendfile blocked on UV_WRITABLE.
+    {
+        int stalled_fd = connect_tcp(info.bound_port);
+        int rcvbuf = 8192;
+        setsockopt(stalled_fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+        const std::string req = "GET /large HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        assert(send_all(stalled_fd, req.data(), req.size()));
+        std::atomic<bool> started{false};
+        pump_until(started, [&](const nk_event &ev) {
+            if (ev.kind != NK_EVENT_HTTP_SERVER_REQUEST)
+                return;
+            nk_http_server_request_info r{};
+            r.struct_size = sizeof(r);
+            assert(nk_http_server_event_request(&ev, &r) == NK_OK);
+            nk_http_server_file_options fopts{};
+            fopts.struct_size = sizeof(fopts);
+            fopts.file_path = large_path.c_str();
+            fopts.length = NK_HTTP_CONTENT_LENGTH_UNKNOWN;
+            assert(nk_http_server_respond_file(r.request, &fopts) == NK_OK);
+            started.store(true, std::memory_order_release);
+        });
+        // Give the I/O thread time to fill the socket buffer and arm UV_WRITABLE.
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        assert(nk_http_server_destroy(server) == NK_OK);
+        close(stalled_fd);
+    }
+
+    std::remove(large_path.c_str());
+    std::remove(small_path.c_str());
+    std::remove(empty_path.c_str());
+    std::printf("  [PASS] sendfile concurrency, pipelining, TCP_CORK, disconnects, FD leaks, and "
+                "stalled destroy\n");
 }
 
 void test_limits_and_malformed_isolation() {
@@ -1792,6 +2069,7 @@ int main() {
     test_streamed_upload_backpressure();
     test_sse_and_write_backpressure();
     test_file_response_and_range();
+    test_file_sendfile_edge_cases();
     test_limits_and_malformed_isolation();
     test_request_handles_are_recycled();
     test_headers_partial_writes_and_early_answers();

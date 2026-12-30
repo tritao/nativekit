@@ -32,6 +32,28 @@
 #include <utility>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
+#if defined(__linux__)
+#include <cerrno>
+#include <netinet/tcp.h>
+#include <sys/sendfile.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#define NK_HTTP_DIRECT_SENDFILE 1
+#elif (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(__FreeBSD__)
+#include <cerrno>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/uio.h>
+#include <unistd.h>
+#define NK_HTTP_DIRECT_SENDFILE 1
+#else
+#define NK_HTTP_DIRECT_SENDFILE 0
+#endif
+
 namespace {
 
 constexpr uint32_t k_wire_magic = 0x4e4b4853u; // "NKHS"
@@ -52,6 +74,11 @@ constexpr size_t k_read_alloc_cap = 32u * 1024u;
 /* The largest request and response buffers a keep-alive connection holds on to between requests. */
 constexpr size_t k_retained_buffer_bytes = 4096u;
 constexpr size_t k_sendfile_chunk_bytes = 256u * 1024u;
+#if NK_HTTP_DIRECT_SENDFILE
+/* Maximum bytes transferred per event-loop turn before yielding so one fast file transfer cannot
+ * starve other connections or timers sharing the I/O loop. */
+constexpr size_t k_direct_sendfile_turn_bytes = 8u * 1024u * 1024u;
+#endif
 
 constexpr uint64_t k_default_ws_max_message_bytes = 1024u * 1024u;
 constexpr uint64_t k_default_ws_receive_high_water_bytes = 256u * 1024u;
@@ -306,6 +333,18 @@ struct WsConnection {
     bool peer_closed() const noexcept { return close_result == NK_OK; }
 };
 
+#if NK_HTTP_DIRECT_SENDFILE
+/* Writable-readiness watcher for non-blocking sendfile(2), lazily initialized on a duplicated
+ * socket fd so it never collides with uv_tcp_t's own epoll/kqueue registration. */
+struct SendfilePoll {
+    uv_poll_t poll{};
+    int dup_fd = -1;
+    bool initialized = false;
+    bool polling = false;
+    bool closing = false;
+};
+#endif
+
 struct Connection {
     std::shared_ptr<ServerState> server;
     uv_tcp_t tcp{};
@@ -348,12 +387,17 @@ struct Connection {
 
     // File-response state (I/O thread only).
     bool file_op_pending = false;
+    bool file_use_fallback = false;
+    bool tcp_corked = false;
     uv_file file_fd = -1;
     uv_fs_t file_req{};
     FileSendPlan file_plan;
     uint64_t file_offset = 0;
     uint64_t file_remaining = 0;
     bool file_is_head = false;
+#if NK_HTTP_DIRECT_SENDFILE
+    std::unique_ptr<SendfilePoll> sendfile_poll;
+#endif
 #if defined(_WIN32)
     std::vector<char> win_file_slab;
 #endif
@@ -907,6 +951,53 @@ void close_tcp_handle(Connection *conn) noexcept {
     }
 }
 
+void set_tcp_cork(Connection *conn, bool enable) noexcept {
+#if defined(__linux__)
+    if (!conn || conn->tcp_corked == enable)
+        return;
+    uv_os_fd_t sock_fd = -1;
+    if (uv_fileno(reinterpret_cast<const uv_handle_t *>(&conn->tcp), &sock_fd) != 0 || sock_fd < 0)
+        return;
+    const int val = enable ? 1 : 0;
+    if (::setsockopt(sock_fd, IPPROTO_TCP, TCP_CORK, &val, sizeof(val)) == 0)
+        conn->tcp_corked = enable;
+#else
+    (void)conn;
+    (void)enable;
+#endif
+}
+
+#if NK_HTTP_DIRECT_SENDFILE
+void stop_sendfile_poll(Connection *conn) noexcept {
+    if (!conn || !conn->sendfile_poll || !conn->sendfile_poll->polling)
+        return;
+    conn->sendfile_poll->polling = false;
+    if (!conn->sendfile_poll->closing)
+        uv_poll_stop(&conn->sendfile_poll->poll);
+}
+
+void on_sendfile_poll_closed(uv_handle_t *handle) noexcept {
+    auto *conn = static_cast<Connection *>(handle->data);
+    if (!conn)
+        return;
+    if (conn->sendfile_poll && conn->sendfile_poll->dup_fd >= 0) {
+        ::close(conn->sendfile_poll->dup_fd);
+        conn->sendfile_poll->dup_fd = -1;
+    }
+    --conn->open_handles;
+    maybe_delete_connection(conn);
+}
+
+void close_sendfile_poll(Connection *conn) noexcept {
+    if (!conn || !conn->sendfile_poll || !conn->sendfile_poll->initialized ||
+        conn->sendfile_poll->closing)
+        return;
+    stop_sendfile_poll(conn);
+    conn->sendfile_poll->closing = true;
+    uv_close(reinterpret_cast<uv_handle_t *>(&conn->sendfile_poll->poll), on_sendfile_poll_closed);
+}
+#endif
+
 void begin_close(Connection *conn, nk_result close_result) noexcept {
     if (!conn || conn->closing)
         return;
@@ -915,6 +1006,10 @@ void begin_close(Connection *conn, nk_result close_result) noexcept {
     stop_reading(conn);
     stop_timer(conn);
     stop_sse_timer(conn);
+#if NK_HTTP_DIRECT_SENDFILE
+    stop_sendfile_poll(conn);
+#endif
+    set_tcp_cork(conn, false);
 
     if (conn->server) {
         if (conn->server->connections.erase(conn) > 0)
@@ -963,6 +1058,9 @@ void begin_close(Connection *conn, nk_result close_result) noexcept {
         conn->sse_timer_closing = true;
         uv_close(reinterpret_cast<uv_handle_t *>(&conn->sse_timer), on_handle_closed);
     }
+#if NK_HTTP_DIRECT_SENDFILE
+    close_sendfile_poll(conn);
+#endif
     if (!conn->file_op_pending) {
         close_file_fd_sync(conn);
         close_tcp_handle(conn);
@@ -1550,6 +1648,10 @@ void finish_response(Connection *conn) noexcept {
         return;
 
     stop_sse_timer(conn);
+#if NK_HTTP_DIRECT_SENDFILE
+    stop_sendfile_poll(conn);
+#endif
+    set_tcp_cork(conn, false);
     close_file_fd_sync(conn);
 
     bool body_was_complete = true;
@@ -1607,7 +1709,8 @@ void finish_response(Connection *conn) noexcept {
 }
 
 // ---------------------------------------------------------------------------
-// File response transfer (uv_fs_sendfile on Unix, bounded I/O slab on Windows)
+// File response transfer (non-blocking sendfile(2) on Linux/macOS/FreeBSD,
+// uv_fs_sendfile fallback on other Unix, bounded I/O slab on Windows)
 // ---------------------------------------------------------------------------
 
 bool parse_single_byte_range(std::string_view header, uint64_t file_size, uint64_t &out_start,
@@ -1678,6 +1781,139 @@ bool parse_single_byte_range(std::string_view header, uint64_t file_size, uint64
 }
 
 void on_file_send_step(uv_fs_t *req) noexcept;
+void pump_next_file_chunk(Connection *conn) noexcept;
+
+#if NK_HTTP_DIRECT_SENDFILE
+enum class SendfileStep {
+    Done,
+    Again,
+    Fallback,
+    Error,
+};
+
+SendfileStep direct_sendfile_step(int sock_fd, int file_fd, uint64_t &offset,
+                                  uint64_t &remaining) noexcept {
+    if constexpr (sizeof(off_t) < sizeof(uint64_t)) {
+        if (offset > static_cast<uint64_t>(std::numeric_limits<off_t>::max()))
+            return SendfileStep::Fallback;
+    }
+
+    size_t budget = static_cast<size_t>(
+        std::min<uint64_t>(remaining, k_direct_sendfile_turn_bytes));
+    while (remaining > 0 && budget > 0) {
+        const size_t chunk = static_cast<size_t>(std::min<uint64_t>(remaining, budget));
+#if defined(__linux__)
+        off_t off = static_cast<off_t>(offset);
+        const ssize_t sent = ::sendfile(sock_fd, file_fd, &off, chunk);
+        if (sent > 0) {
+            const uint64_t n = static_cast<uint64_t>(sent);
+            offset += n;
+            remaining = (n >= remaining) ? 0u : (remaining - n);
+            budget -= std::min<size_t>(budget, static_cast<size_t>(n));
+            continue;
+        }
+        if (sent == 0)
+            return SendfileStep::Error; // Unexpected EOF (file truncated below Content-Length).
+        const int err = errno;
+        if (err == EINTR)
+            continue;
+        if (err == EAGAIN || err == EWOULDBLOCK)
+            return SendfileStep::Again;
+        if (err == EINVAL || err == ENOSYS || err == ENOTSOCK || err == EOPNOTSUPP)
+            return SendfileStep::Fallback;
+        return SendfileStep::Error;
+#elif defined(__APPLE__)
+        off_t len = static_cast<off_t>(chunk);
+        const int rc = ::sendfile(file_fd, sock_fd, static_cast<off_t>(offset), &len, nullptr, 0);
+        if (len > 0) {
+            const uint64_t n = static_cast<uint64_t>(len);
+            offset += n;
+            remaining = (n >= remaining) ? 0u : (remaining - n);
+            budget -= std::min<size_t>(budget, static_cast<size_t>(n));
+        }
+        if (rc == 0) {
+            if (len == 0)
+                return SendfileStep::Error;
+            continue;
+        }
+        const int err = errno;
+        if (err == EINTR)
+            continue;
+        if (err == EAGAIN || err == EWOULDBLOCK)
+            return SendfileStep::Again;
+        if (len == 0 && (err == EINVAL || err == ENOSYS || err == ENOTSOCK || err == EOPNOTSUPP ||
+                         err == ENOTSUP))
+            return SendfileStep::Fallback;
+        return SendfileStep::Error;
+#elif defined(__FreeBSD__)
+        off_t sbytes = 0;
+        const int rc = ::sendfile(file_fd, sock_fd, static_cast<off_t>(offset), chunk, nullptr,
+                                  &sbytes, 0);
+        if (sbytes > 0) {
+            const uint64_t n = static_cast<uint64_t>(sbytes);
+            offset += n;
+            remaining = (n >= remaining) ? 0u : (remaining - n);
+            budget -= std::min<size_t>(budget, static_cast<size_t>(n));
+        }
+        if (rc == 0) {
+            if (sbytes == 0)
+                return SendfileStep::Error;
+            continue;
+        }
+        const int err = errno;
+        if (err == EINTR)
+            continue;
+        if (err == EAGAIN || err == EWOULDBLOCK || err == EBUSY)
+            return SendfileStep::Again;
+        if (sbytes == 0 && (err == EINVAL || err == ENOSYS || err == ENOTSOCK ||
+                            err == EOPNOTSUPP || err == ENOTSUP))
+            return SendfileStep::Fallback;
+        return SendfileStep::Error;
+#endif
+    }
+    return remaining == 0 ? SendfileStep::Done : SendfileStep::Again;
+}
+
+void on_sendfile_writable(uv_poll_t *handle, int status, int) noexcept {
+    auto *conn = static_cast<Connection *>(handle->data);
+    if (!conn || conn->closing)
+        return;
+    if (status < 0) {
+        if (conn->sendfile_poll)
+            conn->sendfile_poll->polling = false;
+        begin_close(conn, NK_HTTP_ERROR_CONNECTION);
+        return;
+    }
+    pump_next_file_chunk(conn);
+}
+
+bool arm_sendfile_poll(Connection *conn, int sock_fd) noexcept {
+    if (!conn->sendfile_poll)
+        conn->sendfile_poll = std::make_unique<SendfilePoll>();
+    SendfilePoll &sp = *conn->sendfile_poll;
+    if (sp.closing)
+        return false;
+    if (!sp.initialized) {
+        const int dup_fd = ::fcntl(sock_fd, F_DUPFD_CLOEXEC, 0);
+        if (dup_fd < 0)
+            return false;
+        sp.poll.data = conn;
+        if (uv_poll_init_socket(nk::io::IoLoop::instance().loop(), &sp.poll, dup_fd) != 0) {
+            ::close(dup_fd);
+            return false;
+        }
+        sp.dup_fd = dup_fd;
+        sp.initialized = true;
+        ++conn->open_handles;
+    }
+    if (!sp.polling) {
+        if (uv_poll_start(&sp.poll, UV_WRITABLE, on_sendfile_writable) != 0)
+            return false;
+        sp.polling = true;
+    }
+    return true;
+}
+#endif
 
 void pump_next_file_chunk(Connection *conn) noexcept {
     if (!conn || conn->closing) {
@@ -1700,6 +1936,31 @@ void pump_next_file_chunk(Connection *conn) noexcept {
         begin_close(conn, NK_HTTP_ERROR_CONNECTION);
         return;
     }
+#if NK_HTTP_DIRECT_SENDFILE
+    if (!conn->file_use_fallback &&
+        uv_stream_get_write_queue_size(reinterpret_cast<uv_stream_t *>(&conn->tcp)) == 0) {
+        const SendfileStep step =
+            direct_sendfile_step(sock_fd, conn->file_fd, conn->file_offset, conn->file_remaining);
+        if (step == SendfileStep::Done) {
+            finish_response(conn);
+            return;
+        }
+        if (step == SendfileStep::Again) {
+            if (arm_sendfile_poll(conn, sock_fd))
+                return;
+            // Could not arm poll (e.g. EMFILE on dup); continue cleanly via fallback.
+            conn->file_use_fallback = true;
+            set_tcp_cork(conn, false);
+        } else if (step == SendfileStep::Fallback) {
+            stop_sendfile_poll(conn);
+            conn->file_use_fallback = true;
+            set_tcp_cork(conn, false);
+        } else {
+            begin_close(conn, NK_HTTP_ERROR_CONNECTION);
+            return;
+        }
+    }
+#endif
     const size_t chunk =
         static_cast<size_t>(std::min<uint64_t>(conn->file_remaining, k_sendfile_chunk_bytes));
     conn->file_op_pending = true;
@@ -1857,6 +2118,7 @@ void on_file_stat(uv_fs_t *req) noexcept {
 
     conn->file_offset = send_start;
     conn->file_remaining = send_len;
+    conn->file_use_fallback = false;
 
     std::vector<char> wire;
     wire.reserve(512);
@@ -1887,6 +2149,8 @@ void on_file_stat(uv_fs_t *req) noexcept {
     append_str(wire, "\r\n");
 
     const bool has_file_body = !conn->file_is_head && send_len > 0;
+    if (has_file_body)
+        set_tcp_cork(conn, true);
     queue_raw_write(conn, std::move(wire), conn->current_bridge, 0, !has_file_body, false,
                     has_file_body);
 }
