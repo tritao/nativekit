@@ -73,7 +73,9 @@ EM_JS(int, nkcanvas_canvas_grapheme_starts, (const char *utf8_ptr, int utf8_len,
 
 // Writes each grapheme's left and right edge from the run's left and returns the run's width. With a document the run
 // is laid out in a hidden span, in the run's direction: the browser's own shaped positions, which measuring prefixes
-// cannot give once letters join. A worker has no layout, so there the edges are differences of measured prefix widths.
+// cannot give once letters join. A worker has no layout, so there the edges come from measureText: a long
+// left-to-right run of Latin-1 adds up cached character advances, scaled so it ends at the run's measured width, which
+// is linear in its length; other runs take differences of measured prefix widths, which is quadratic but sees shaping.
 // Returns a negative value when neither is available.
 EM_JS(float, nkcanvas_canvas_grapheme_edges,
       (const char *font_ptr, int font_len, float letter_spacing, const char *text_ptr, int text_len, int rtl,
@@ -109,6 +111,49 @@ EM_JS(float, nkcanvas_canvas_grapheme_edges,
               }
               ctx.direction = rtl ? "rtl" : "ltr";
               var total = ctx.measureText(painted).width;
+              // Printable Latin-1 neither joins, combines nor reorders, so its advances add up apart from kerning
+              // and ligatures. The soft hyphen is left out: it paints only at a line break.
+              var simple = !rtl && count > 64;
+              for (var u = 0; simple && u < painted.length; ++u) {
+                  var code = painted.charCodeAt(u);
+                  simple = (code >= 32 && code < 127) || (code >= 160 && code < 256 && code !== 173);
+              }
+              if (simple) {
+                  // A font that finishes loading changes what the same font string measures.
+                  var epoch = Module._nkuiFontEpoch || 0;
+                  if (!state.advances || state.advanceEpoch !== epoch || state.advances.size >= 64) {
+                      state.advances = new Map();
+                      state.advanceEpoch = epoch;
+                  }
+                  var key = letter_spacing + " " + font;
+                  var cache = state.advances.get(key);
+                  if (!cache) {
+                      cache = new Float64Array(256).fill(-1);
+                      state.advances.set(key, cache);
+                  }
+                  var ends = new Float64Array(count);
+                  var sum = 0;
+                  var at = 0;
+                  for (var e = 0; e < count; ++e) {
+                      var stop = units[e + 1 < count ? HEAP32[(starts >> 2) + e + 1] : units.length - 1];
+                      for (; at < stop; ++at) {
+                          var c = painted.charCodeAt(at);
+                          // Tight letter spacing must not move an edge backwards.
+                          if (cache[c] < 0) cache[c] = Math.max(0, ctx.measureText(painted.charAt(at)).width);
+                          sum += cache[c];
+                      }
+                      ends[e] = sum;
+                  }
+                  var scale = sum > 0 ? total / sum : 0;
+                  var left = 0;
+                  for (var k = 0; k < count; ++k) {
+                      var right = k + 1 < count ? ends[k] * scale : total;
+                      HEAPF32[(out_left >> 2) + k] = left;
+                      HEAPF32[(out_right >> 2) + k] = right;
+                      left = right;
+                  }
+                  return total;
+              }
               var before = 0;
               for (var g = 0; g < count; ++g) {
                   var end = g + 1 < count ? HEAP32[(starts >> 2) + g + 1] : units.length - 1;

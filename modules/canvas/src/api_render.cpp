@@ -420,6 +420,65 @@ nkcanvas_result dispatch_render_submission(
     return NKCANVAS_OK;
 }
 
+FrameScope::FrameScope(std::mutex &client_mutex)
+    : renderer_lock_(renderers_mutex, std::defer_lock), lists_lock_(lists_mutex, std::defer_lock),
+      resources_lock_(resources_mutex, std::defer_lock),
+      client_lock_(client_mutex, std::defer_lock) {
+    std::lock(renderer_lock_, lists_lock_, resources_lock_, client_lock_);
+    cpu_lock_ = std::unique_lock<std::mutex>(renderer_cpu_mutex);
+}
+
+bool FrameScope::bind_renderer(nkcanvas_renderer renderer) {
+    renderer_ = resolve(renderer);
+    return renderer_ != nullptr;
+}
+
+nkcanvas_result FrameScope::ensure_inline_renderer(nk_surface surface,
+                                                   const nk_surface_frame_target *acquired_target,
+                                                   const nk_surface_frame_target &frame_target,
+                                                   bool headless) {
+    return nkcanvas_api::ensure_inline_renderer(*renderer_, surface, acquired_target, frame_target,
+                                                headless);
+}
+
+nkcanvas_result FrameScope::ensure_inline_renderer_ready() {
+    return nkcanvas_api::ensure_inline_renderer_ready(*renderer_);
+}
+
+nkcanvas::CanvasRenderer *FrameScope::backend() const { return renderer_->renderer.get(); }
+
+nkcanvas_renderer_stats &FrameScope::stats() const { return renderer_->stats; }
+
+DisplayListView FrameScope::display_list(nkcanvas_display_list handle) const {
+    const DisplayListSlot *slot = resolve(handle);
+    if (!slot)
+        return {};
+    return {slot->list.get(), slot->revision, slot->content_hash};
+}
+
+nkcanvas_result FrameScope::prepare_plan(nkcanvas::RenderPlan &plan,
+                                         const nkcanvas_frame_info &frame_info,
+                                         nkcanvas::FrameResources &frame_resources,
+                                         nkcanvas::OwnedFrameResources &owned_resources,
+                                         const PlanResourcePrepareOptions &options,
+                                         PlanResourceStorage &storage) {
+    return prepare_plan_resources(*renderer_, plan, frame_info, frame_resources, owned_resources,
+                                  options, storage);
+}
+
+nkcanvas_result FrameScope::submit(FrameSubmission &&frame, uint64_t acquired_at_ns,
+                                   uint64_t build_started_at_ns, AcquiredFrameGuard &frame_guard,
+                                   nk_surface_frame_step *out_step) {
+    auto submission = std::unique_ptr<RenderSubmission>(new RenderSubmission{
+        frame.renderer, frame.surface, frame.frame, frame.frame_target, std::move(frame.plan),
+        std::move(frame.text_engines), std::move(frame.text_engine_owners),
+        std::move(frame.upload_owner), frame.upload_mutex});
+    return dispatch_render_submission(
+        std::move(submission), *renderer_, acquired_at_ns, build_started_at_ns,
+        {&renderer_lock_, &lists_lock_, &resources_lock_, &client_lock_, &cpu_lock_}, frame_guard,
+        out_step);
+}
+
 } // namespace nkcanvas_api
 
 extern "C" nkcanvas_result nkcanvas_renderer_create(nkcanvas_renderer *out_renderer) {

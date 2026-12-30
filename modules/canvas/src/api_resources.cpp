@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 using namespace nkcanvas_api;
 
@@ -124,6 +125,39 @@ bool resource_dependency_state(nkcanvas_resource handle, ResourceDependencyState
         }
     }
     return true;
+}
+
+DisplayListScope::DisplayListScope() : lists_lock_(lists_mutex) {}
+
+DisplayListScope::DisplayListScope(std::mutex &client_mutex)
+    : client_lock_(client_mutex, std::defer_lock), lists_lock_(lists_mutex, std::defer_lock) {
+    std::lock(client_lock_, lists_lock_);
+}
+
+bool DisplayListScope::alive(nkcanvas_display_list handle) const {
+    return resolve(handle) != nullptr;
+}
+
+bool DisplayListScope::retain(nkcanvas_display_list handle) {
+    DisplayListSlot *slot = resolve(handle);
+    if (!slot || slot->custom_refs == std::numeric_limits<uint32_t>::max())
+        return false;
+    ++slot->custom_refs;
+    return true;
+}
+
+void DisplayListScope::release(nkcanvas_display_list handle) {
+    DisplayListSlot *slot = resolve(handle);
+    if (slot && slot->custom_refs)
+        --slot->custom_refs;
+}
+
+std::shared_ptr<nkcanvas::FontCollection> acquire_font_collection(nkcanvas_resource fonts) {
+    std::lock_guard<std::mutex> lock(resources_mutex);
+    const ResourceSlot *slot = resolve(fonts, nkcanvas::ResourceKind::FontCollection);
+    if (!slot || !slot->font_collection || !slot->font_collection->valid())
+        return nullptr;
+    return slot->font_collection;
 }
 } // namespace nkcanvas_api
 

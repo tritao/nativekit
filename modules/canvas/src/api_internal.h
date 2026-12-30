@@ -6,6 +6,7 @@
 
 #include "canvas_internal_api.h"
 #include "nativekit_canvas.h"
+#include "nativekit_canvas_ext.h"
 
 #include "nativekit_graphics.h"
 
@@ -225,18 +226,14 @@ struct RenderSubmission {
     bool counted = false;
 };
 
-extern NKCANVAS_INTERNAL_API std::mutex lists_mutex;
-extern NKCANVAS_INTERNAL_API std::vector<DisplayListSlot> &lists;
-extern NKCANVAS_INTERNAL_API std::mutex resources_mutex;
-extern NKCANVAS_INTERNAL_API std::vector<ResourceSlot> &resources;
-extern NKCANVAS_INTERNAL_API std::mutex renderers_mutex;
-extern NKCANVAS_INTERNAL_API std::deque<RendererSlot> &renderers;
-extern NKCANVAS_INTERNAL_API std::shared_mutex renderer_execution_mutex;
-extern NKCANVAS_INTERNAL_API std::mutex renderer_cpu_mutex;
-
-inline uint32_t make_handle(uint16_t generation, uint16_t slot) {
-    return (static_cast<uint32_t>(generation) << 16) | slot;
-}
+extern std::mutex lists_mutex;
+extern std::vector<DisplayListSlot> &lists;
+extern std::mutex resources_mutex;
+extern std::vector<ResourceSlot> &resources;
+extern std::mutex renderers_mutex;
+extern std::deque<RendererSlot> &renderers;
+extern std::shared_mutex renderer_execution_mutex;
+extern std::mutex renderer_cpu_mutex;
 
 inline DisplayListSlot *resolve(nkcanvas_display_list handle) {
     const uint16_t slot = static_cast<uint16_t>(handle.id);
@@ -290,33 +287,20 @@ inline uint64_t elapsed_ns(uint64_t start, uint64_t end) noexcept {
 nkcanvas_result allocate_resource(nkcanvas::ResourceKind kind, nkcanvas_resource *out,
                                   ResourceSlot **out_slot);
 void release_resource_slot(ResourceSlot &slot);
-// What a built frame read of a mutable resource: a frame is stale once the state differs.
-using ResourceDependencyState = std::array<uint64_t, 6>;
-// False unless the handle names a retained text layout or render target. resources_mutex is held.
-NKCANVAS_INTERNAL_API bool resource_dependency_state(nkcanvas_resource handle,
-                                                     ResourceDependencyState &out);
-
 // api_text.cpp
 void tint_text_glyphs(nkcanvas::PreparedGlyphs &glyphs, const nkcanvas_color &color,
                       const nkcanvas::TextPaintRuns &runs = {});
 nkcanvas::GlyphTint glyph_tint_from_color(const nkcanvas_color &color);
-NKCANVAS_INTERNAL_API bool text_options_from_api(const nkcanvas_text_style *text_style,
-                                                 const nkcanvas_paragraph_style *paragraph_style,
-                                                 nkcanvas::TextLayoutOptions &out);
-
 // api_render.cpp
 nkcanvas_result map_surface_status(nk_result status);
-NKCANVAS_INTERNAL_API nkcanvas_result
-map_renderer_failure(const nkcanvas::CanvasRenderer *renderer);
 void discard_stale_renderer(RendererSlot &slot, const nk_surface_frame_target &target);
 nkcanvas_result register_custom_effects(RendererSlot &slot);
 void retain_text_engine(const std::shared_ptr<nkcanvas::TextEngine> &engine,
                         std::vector<nkcanvas::TextEngine *> &engines,
                         std::vector<std::shared_ptr<nkcanvas::TextEngine>> &owners);
-struct AcquiredFrameGuard;
 // Hands a built frame to the render thread: registers it as `out_step`, or without one queues it as
 // a standalone frame. Releases `locks`, which hold the renderer's slot, before doing either.
-NKCANVAS_INTERNAL_API nkcanvas_result dispatch_render_submission(
+nkcanvas_result dispatch_render_submission(
     std::unique_ptr<RenderSubmission> submission, RendererSlot &renderer_slot,
     uint64_t acquired_at_ns, uint64_t build_started_at_ns,
     std::initializer_list<std::unique_lock<std::mutex> *> locks, AcquiredFrameGuard &frame_guard,
@@ -340,16 +324,6 @@ prepare_visible_text(ResourceSlot &layout, const nkcanvas::RenderCommand &comman
                      const std::array<float, 6> &transform, const nkcanvas_frame_info &frame,
                      const nkcanvas::RenderTargetDescriptor &target, int32_t scale_key,
                      float scale);
-NKCANVAS_INTERNAL_API nkcanvas::ResourceId backdrop_root_target();
-// The steps a compiled frame plan takes at the frame boundary: composites the backdrop root onto the
-// window when `compile_target` is not it, then scales targets and effect cache keys to the device.
-// False when the plan's target sizes cannot be resolved at this scale.
-NKCANVAS_INTERNAL_API bool finalize_frame_plan(nkcanvas::RenderPlan &plan,
-                                               nkcanvas::ResourceId compile_target,
-                                               nkcanvas::ResourceId window_target,
-                                               bool load_existing, float pixel_scale);
-NKCANVAS_INTERNAL_API void accumulate_render_plan_stats(nkcanvas_renderer_stats &stats,
-                                                        const nkcanvas::RenderPlan &plan);
 std::array<float, 6> tessellation_transform(const std::array<float, 6> &transform);
 std::array<float, 6> placement_transform(const std::array<float, 6> &transform);
 PreparedPathCacheEntry *prepare_cached_path(RendererSlot &renderer, nkcanvas_resource path_handle,
@@ -359,58 +333,13 @@ PreparedPathCacheEntry *prepare_cached_path(RendererSlot &renderer, nkcanvas_res
                                             const nkcanvas::RenderCommand &command);
 nkcanvas::PreparedPaint paint_color(ResourceSlot *paint, const std::array<float, 6> &tessellation);
 
-struct AcquiredFrameGuard {
-    nk_surface_frame frame = NK_INVALID_HANDLE;
-    bool handed_off = false;
-    ~AcquiredFrameGuard() {
-        if (frame != NK_INVALID_HANDLE && !handed_off)
-            nk_surface_cancel_frame(frame);
-    }
-};
-
-NKCANVAS_INTERNAL_API bool valid_frame_info(const nkcanvas_frame_info *frame_info);
-// A headless frame has no surface: its target is only the framebuffer size.
-NKCANVAS_INTERNAL_API nkcanvas_result
-acquire_render_surface(nk_surface surface, const nkcanvas_frame_info *frame_info,
-                       const nk_surface_frame_target *acquired_target, bool threaded, bool headless,
-                       nk_surface_frame &out_frame, nk_surface_frame_target &out_target,
-                       AcquiredFrameGuard &frame_guard, uint64_t &out_acquired_at_ns);
 // The backend renderer for a frame built and executed on this thread. A headless frame needs the
 // slot to already have one.
-NKCANVAS_INTERNAL_API nkcanvas_result ensure_inline_renderer(
+nkcanvas_result ensure_inline_renderer(
     RendererSlot &slot, nk_surface surface, const nk_surface_frame_target *acquired_target,
     const nk_surface_frame_target &frame_target, bool headless);
-NKCANVAS_INTERNAL_API nkcanvas_result ensure_inline_renderer_ready(RendererSlot &slot);
-NKCANVAS_INTERNAL_API nkcanvas_result resolve_frame_step_ticket(
-    nk_surface_frame frame, nk_bool load_existing, nk_surface_frame_step *out_step,
-    nk_surface &out_surface, nk_surface_frame_target &out_target);
-
-struct PlanResourcePrepareOptions {
-    nkcanvas::ResourceId compile_target{};
-    uint16_t prepared_generation = 0x0FFE;
-    bool custom_payload_only = false;
-    bool scale_to_device = true;
-    bool skip_empty_paths = false;
-    bool promote_row_rasters = false;
-    bool always_use_row_path = false;
-    // Told each mutable resource the plan reads; resource_dependency_state answers for it.
-    void (*on_dependency)(nkcanvas_resource handle, void *user) = nullptr;
-    void *on_dependency_user = nullptr;
-};
-
-struct PlanResourceStorage {
-    std::vector<std::shared_ptr<nkcanvas::PreparedPath>> paths;
-    std::vector<std::shared_ptr<nkcanvas::PreparedTexture>> images;
-    std::vector<std::shared_ptr<nkcanvas::PreparedGlyphs>> text_owners;
-    std::vector<std::shared_ptr<const nkcanvas::PreparedGlyphs>> row_owners;
-    std::vector<nkcanvas::TextEngine *> text_engines;
-    std::vector<std::shared_ptr<nkcanvas::TextEngine>> text_engine_owners;
-    bool sealable = true;
-    const char *invalid_reason = "a frame resource could not be prepared";
-    const char *frame_stage = "start";
-};
-
-NKCANVAS_INTERNAL_API nkcanvas_result prepare_plan_resources(
+nkcanvas_result ensure_inline_renderer_ready(RendererSlot &slot);
+nkcanvas_result prepare_plan_resources(
     RendererSlot &renderer_slot, nkcanvas::RenderPlan &plan, const nkcanvas_frame_info &frame_info,
     nkcanvas::FrameResources &frame_resources, nkcanvas::OwnedFrameResources &owned_resources,
     const PlanResourcePrepareOptions &options, PlanResourceStorage &storage);
