@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <cmath>
+#include <fstream>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
@@ -507,34 +509,176 @@ int main() {
         cache[{{1}, 8}] = 3;
         if (cache.size() != 3 || cache.at({{1}, 7}) != 1) return 232;
     }
-    // Destroying/recreating engines must not recycle texture identities. Retain
-    // the first engine and its glyphs while crossing the old 4095-engine boundary.
+    // Destroying/recreating font collections (and their atlases) must not recycle
+    // texture identities. Retain the first engine and its glyphs while crossing the
+    // old 4095-atlas boundary.
     {
+        std::ifstream file(NKCANVAS_TEST_FONT_PATH, std::ios::binary);
+        if (!file)
+            return 233;
+        auto font_bytes = std::make_shared<std::vector<uint8_t>>(
+            std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
         auto fonts = std::make_shared<FontCollection>();
-        if (!fonts->add_font(NKCANVAS_TEST_FONT_PATH)) return 233;
+        if (font_bytes->empty() || !fonts->add_font_from_shared_data("test", font_bytes))
+            return 233;
         TextEngine retained(fonts);
         PreparedGlyphs first;
         if (!retained.layout_utf8("retained", 200, 18) ||
-            !retained.prepare_glyphs(0, 0, 1, GlyphMode::Alpha, first) || first.batches.empty()) return 234;
+            !retained.prepare_glyphs(0, 0, 1, GlyphMode::Alpha, first) || first.batches.empty())
+            return 234;
         std::unordered_set<uint64_t> seen;
-        for (const auto &batch : first.batches) seen.insert(batch.atlas.value);
+        for (const auto &batch : first.batches)
+            seen.insert(batch.atlas.value);
         for (int index = 0; index < 4100; ++index) {
-            TextEngine next(fonts);
+            auto next_fonts = std::make_shared<FontCollection>();
+            if (!next_fonts->add_font_from_shared_data("test", font_bytes))
+                return 235;
+            TextEngine next(next_fonts);
             PreparedGlyphs glyphs;
             if (!next.layout_utf8("replacement", 200, 18) ||
-                !next.prepare_glyphs(0, 0, 1, GlyphMode::Alpha, glyphs) || glyphs.batches.empty()) return 235;
+                !next.prepare_glyphs(0, 0, 1, GlyphMode::Alpha, glyphs) || glyphs.batches.empty())
+                return 235;
             for (const auto &upload : next.atlas_uploads(true))
-                if (!upload.texture.value || !seen.insert(upload.texture.value).second) return 236;
+                if (!upload.texture.value || !seen.insert(upload.texture.value).second)
+                    return 236;
         }
-        if (!retained.prepared_glyphs_current(first)) return 237;
+        if (!retained.prepared_glyphs_current(first))
+            return 237;
         const auto uploads = retained.atlas_uploads(true);
         for (const auto &batch : first.batches) {
             bool found = false;
             for (const auto &upload : uploads)
-                if (upload.texture.value == batch.atlas.value && upload.generation == batch.atlas_generation)
+                if (upload.texture.value == batch.atlas.value &&
+                    upload.generation == batch.atlas_generation)
                     found = true;
-            if (!found) return 238;
+            if (!found)
+                return 238;
         }
+    }
+    // Multiple TextEngines sharing one FontCollection share one Skribidi glyph atlas:
+    // texture IDs, upload acknowledgement, stats, isolation, and lifetime stay correct.
+    {
+        auto shared = std::make_shared<FontCollection>();
+        if (!shared->add_font(NKCANVAS_TEST_FONT_PATH))
+            return 420;
+        constexpr std::size_t kEngineCount = 32;
+        std::vector<std::unique_ptr<TextEngine>> engines;
+        engines.reserve(kEngineCount);
+        uint64_t expected_texture = 0;
+        uint64_t expected_bytes = 0;
+        for (std::size_t i = 0; i < kEngineCount; ++i) {
+            auto instance = std::make_unique<TextEngine>(shared);
+            PreparedGlyphs glyphs;
+            if (!instance->layout_utf8("Shared atlas text", 300.0f, 16.0f) ||
+                !instance->prepare_glyphs(0.0f, 0.0f, 1.0f, GlyphMode::Alpha, glyphs) ||
+                glyphs.batches.empty())
+                return 421;
+            const auto current_stats = instance->stats();
+            if (instance->atlas_texture_count() != 1 || current_stats.atlas_pages != 1)
+                return 422;
+            const uint64_t texture_id = glyphs.batches.front().atlas.value;
+            if (!texture_id)
+                return 423;
+            if (i == 0) {
+                expected_texture = texture_id;
+                expected_bytes = current_stats.atlas_bytes;
+                if (current_stats.glyphs_rasterized == 0)
+                    return 424;
+            } else {
+                if (texture_id != expected_texture || current_stats.atlas_bytes != expected_bytes)
+                    return 425;
+                // Reusing glyphs already rasterized by engine 0 must not double-count.
+                if (current_stats.glyphs_rasterized != 0)
+                    return 426;
+            }
+            engines.push_back(std::move(instance));
+        }
+
+        // Acknowledging via engine A clears pending uploads observed by engine B.
+        const auto pending_a = engines[0]->pending_atlas_uploads();
+        const auto pending_b = engines[1]->pending_atlas_uploads();
+        if (pending_a.size() != 1 || pending_b.size() != 1 ||
+            pending_a[0].texture.value != pending_b[0].texture.value ||
+            pending_a[0].dirty_epoch != pending_b[0].dirty_epoch)
+            return 427;
+        if (!engines[0]->acknowledge_atlas_upload(pending_a[0].texture, pending_a[0].dirty_epoch) ||
+            !engines[1]->pending_atlas_uploads().empty())
+            return 428;
+
+        // Separate FontCollections keep completely isolated atlases.
+        auto other_fonts = std::make_shared<FontCollection>();
+        if (!other_fonts->add_font(NKCANVAS_TEST_FONT_PATH))
+            return 429;
+        TextEngine isolated(other_fonts);
+        PreparedGlyphs isolated_glyphs;
+        if (!isolated.layout_utf8("Isolated atlas text", 300.0f, 16.0f) ||
+            !isolated.prepare_glyphs(0.0f, 0.0f, 1.0f, GlyphMode::Alpha, isolated_glyphs) ||
+            isolated_glyphs.batches.empty() ||
+            isolated_glyphs.batches.front().atlas.value == expected_texture)
+            return 430;
+        const auto isolated_pending = isolated.pending_atlas_uploads();
+        if (isolated_pending.size() != 1 ||
+            engines[0]->acknowledge_atlas_upload(isolated_pending[0].texture,
+                                                 isolated_pending[0].dirty_epoch) ||
+            isolated.pending_atlas_uploads().empty() ||
+            !engines[0]->pending_atlas_uploads().empty())
+            return 431;
+
+        // Destroying engine A and dropping the caller's FontCollection handle leaves engine B's
+        // shared atlas intact and usable for new rasterization.
+        PreparedGlyphs survivor_glyphs;
+        if (!engines[1]->prepare_glyphs(0.0f, 0.0f, 1.0f, GlyphMode::Alpha, survivor_glyphs))
+            return 432;
+        auto survivor = std::move(engines[1]);
+        engines.clear();
+        shared.reset();
+        if (!survivor->prepared_glyphs_current(survivor_glyphs) ||
+            survivor->atlas_texture_count() != 1)
+            return 433;
+        PreparedGlyphs after_drop;
+        if (!survivor->layout_utf8("After drop 0123456789", 300.0f, 16.0f) ||
+            !survivor->prepare_glyphs(0.0f, 0.0f, 1.0f, GlyphMode::Alpha, after_drop) ||
+            after_drop.batches.empty() ||
+            after_drop.batches.front().atlas.value != expected_texture)
+            return 434;
+        const auto after_uploads = survivor->pending_atlas_uploads();
+        if (after_uploads.empty())
+            return 435;
+        for (const auto &upload : after_uploads)
+            if (!survivor->acknowledge_atlas_upload(upload.texture, upload.dirty_epoch))
+                return 436;
+
+        // Concurrent access across threads sharing one FontCollection stays race-free.
+        auto concurrent_fonts = std::make_shared<FontCollection>();
+        if (!concurrent_fonts->add_font(NKCANVAS_TEST_FONT_PATH))
+            return 437;
+        bool thread_ok[4] = {true, true, true, true};
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 4; ++t) {
+            workers.emplace_back([&, t]() {
+                TextEngine worker(concurrent_fonts);
+                for (int iter = 0; iter < 16; ++iter) {
+                    const std::string text =
+                        "thread " + std::to_string(t) + " iter " + std::to_string(iter);
+                    PreparedGlyphs worker_glyphs;
+                    if (!worker.layout_utf8(text.c_str(), 300.0f, 16.0f) ||
+                        !worker.prepare_glyphs(0.0f, 0.0f, 1.0f, GlyphMode::Alpha, worker_glyphs) ||
+                        worker_glyphs.batches.empty()) {
+                        thread_ok[t] = false;
+                        return;
+                    }
+                    for (const auto &upload : worker.pending_atlas_uploads())
+                        worker.acknowledge_atlas_upload(upload.texture, upload.dirty_epoch);
+                    (void)worker.atlas_generation_key();
+                    (void)worker.stats();
+                }
+            });
+        }
+        for (auto &worker : workers)
+            worker.join();
+        for (bool ok : thread_ok)
+            if (!ok)
+                return 438;
     }
     // Fractional workbench zoom must not shrink a whole-point-rounded bitmap.
     // Such resampling makes some zoom steps blurry while adjacent steps are crisp.

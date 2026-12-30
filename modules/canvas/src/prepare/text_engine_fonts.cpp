@@ -103,9 +103,11 @@ skb_font_handle_t system_codepoint_fallback(skb_font_collection_t *fonts, const 
 
 FontCollection::FontCollection() : state_(new State) {
     state_->fonts = skb_font_collection_create();
+    state_->atlas = std::make_shared<SharedGlyphAtlas>();
 }
 
 FontCollection::~FontCollection() {
+    state_->atlas.reset();
     if (state_->fonts)
         skb_font_collection_destroy(state_->fonts);
     delete state_;

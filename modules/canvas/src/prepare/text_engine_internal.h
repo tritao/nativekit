@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -28,8 +29,26 @@ struct SystemFontFallbackState {
     std::unordered_map<uint64_t, skb_font_handle_t> codepoints;
 };
 
+struct SharedGlyphAtlas {
+    // Guards all access to `atlas`, `rasterizer`, `texture_ids`, and `identity_exhausted`.
+    mutable std::mutex mutex;
+    skb_rasterizer_t *rasterizer = nullptr;
+    skb_image_atlas_t *atlas = nullptr;
+    std::vector<AtlasTextureId> texture_ids;
+    std::shared_ptr<const void> owner = std::make_shared<int>(0);
+    bool identity_exhausted = false;
+
+    SharedGlyphAtlas();
+    ~SharedGlyphAtlas();
+    SharedGlyphAtlas(const SharedGlyphAtlas &) = delete;
+    SharedGlyphAtlas &operator=(const SharedGlyphAtlas &) = delete;
+
+    bool valid() const { return rasterizer && atlas; }
+};
+
 struct FontCollection::State {
     skb_font_collection_t *fonts = nullptr;
+    std::shared_ptr<SharedGlyphAtlas> atlas;
     SystemFontFallbackState system_fonts;
     std::vector<std::shared_ptr<std::vector<uint8_t>>> font_data;
     uint32_t font_load_count = 0;
@@ -81,12 +100,10 @@ struct TextEngine::State {
     };
 
     std::shared_ptr<FontCollection> font_collection;
+    std::shared_ptr<SharedGlyphAtlas> atlas;
     skb_temp_alloc_t *temporary = nullptr;
-    skb_rasterizer_t *rasterizer = nullptr;
-    skb_image_atlas_t *atlas = nullptr;
-    std::vector<AtlasTextureId> atlas_texture_ids;
-    std::shared_ptr<const void> atlas_owner = std::make_shared<int>(0);
-    bool atlas_identity_exhausted = false;
+    uint64_t glyph_cache_misses = 0;
+    uint64_t glyphs_rasterized = 0;
     TextLayoutId next_layout_id = 1;
     TextLayoutId active_layout_id = 0;
     uint64_t layout_use_sequence = 0;

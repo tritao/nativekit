@@ -129,19 +129,12 @@ own_native_layout(skb_layout_t *layout, const std::shared_ptr<FontCollection> &f
     });
 }
 
-TextEngine::TextEngine() : TextEngine(std::make_shared<FontCollection>()) {}
-
-TextEngine::TextEngine(std::shared_ptr<FontCollection> fonts, TextLayoutMutability mutability)
-    : state_(new State) {
-    state_->font_collection = std::move(fonts);
-    state_->mutability = mutability;
-    // Small paragraph engines grow on demand; avoid a half-megabyte floor per chunk.
-    state_->temporary = skb_temp_alloc_create(32 * 1024);
+SharedGlyphAtlas::SharedGlyphAtlas() {
     auto rasterizer_config = skb_rasterizer_get_default_config();
     rasterizer_config.decode_image = decode_glyph_image;
     rasterizer_config.free_image = free_glyph_image;
-    state_->rasterizer = skb_rasterizer_create(&rasterizer_config);
-    // Most engines shape a small editor chunk. Start compact and let Skribidi
+    rasterizer = skb_rasterizer_create(&rasterizer_config);
+    // Most collections shape small UI labels and editor chunks. Start compact and let Skribidi
     // expand atlas pages to its normal limits as additional glyphs are needed.
     auto atlas_config = skb_image_atlas_get_default_config();
     atlas_config.init_width = 256;
@@ -151,19 +144,35 @@ TextEngine::TextEngine(std::shared_ptr<FontCollection> fonts, TextLayoutMutabili
     // then shrinks that bitmap to 15.4px. Keep zoomed alpha glyphs at their
     // device size so the renderer can align texels without resampling.
     atlas_config.glyph_alpha.rounding = kAlphaGlyphSizeStep;
-    state_->atlas = skb_image_atlas_create(&atlas_config);
-    if (state_->atlas)
-        skb_image_atlas_set_create_texture_callback(state_->atlas, atlas_texture_created, state_);
+    atlas = skb_image_atlas_create(&atlas_config);
+    if (atlas)
+        skb_image_atlas_set_create_texture_callback(atlas, atlas_texture_created, this);
+}
+
+SharedGlyphAtlas::~SharedGlyphAtlas() {
+    if (atlas)
+        skb_image_atlas_destroy(atlas);
+    if (rasterizer)
+        skb_rasterizer_destroy(rasterizer);
+}
+
+TextEngine::TextEngine() : TextEngine(std::make_shared<FontCollection>()) {}
+
+TextEngine::TextEngine(std::shared_ptr<FontCollection> fonts, TextLayoutMutability mutability)
+    : state_(new State) {
+    state_->font_collection = std::move(fonts);
+    state_->atlas = state_->font_collection && state_->font_collection->state_
+                        ? state_->font_collection->state_->atlas
+                        : nullptr;
+    state_->mutability = mutability;
+    // Small paragraph engines grow on demand; avoid a half-megabyte floor per chunk.
+    state_->temporary = skb_temp_alloc_create(32 * 1024);
 }
 
 TextEngine::~TextEngine() {
     state_->layouts.clear();
     state_->unheld.clear();
     state_->layout_index.clear();
-    if (state_->atlas)
-        skb_image_atlas_destroy(state_->atlas);
-    if (state_->rasterizer)
-        skb_rasterizer_destroy(state_->rasterizer);
     if (state_->temporary)
         skb_temp_alloc_destroy(state_->temporary);
     delete state_;
@@ -171,11 +180,14 @@ TextEngine::~TextEngine() {
 
 bool TextEngine::valid() const {
     return state_->font_collection && state_->font_collection->valid() && state_->temporary &&
-           state_->rasterizer && state_->atlas;
+           state_->atlas && state_->atlas->valid();
 }
 
 bool TextEngine::resource_limited() const {
-    return state_->atlas_identity_exhausted;
+    if (!state_->atlas)
+        return false;
+    std::lock_guard<std::mutex> lock(state_->atlas->mutex);
+    return state_->atlas->identity_exhausted;
 }
 
 // Skribidi names weights in steps of 100; a weight between two steps takes the nearer.
@@ -968,26 +980,37 @@ uint32_t TextEngine::layout_build_count() const {
 }
 
 TextEngineStats TextEngine::stats() const {
-    if (!state_->atlas)
+    if (!state_->atlas || !state_->atlas->atlas)
         return {};
     const auto scratch = skb_temp_alloc_stats(state_->temporary);
-    const skb_image_atlas_stats_t atlas_stats = skb_image_atlas_get_stats(state_->atlas);
     TextEngineStats result{};
     result.scratch_allocated_bytes = scratch.allocated;
     result.scratch_used_bytes = scratch.used;
-    result.glyph_cache_misses = atlas_stats.glyph_cache_misses;
-    result.glyphs_rasterized = atlas_stats.glyphs_rasterized;
+    result.glyph_cache_misses = state_->glyph_cache_misses;
+    result.glyphs_rasterized = state_->glyphs_rasterized;
     result.prepared_batch_count = state_->prepared_batch_count;
     result.text_layout_cache_hits = state_->layout_cache_hits;
     result.text_layout_cache_misses = state_->layout_cache_misses;
     result.text_layout_reflows = state_->layout_reflows;
     result.incremental_ascii_edits = state_->incremental_ascii_edits;
     result.edit_layout_fallbacks = state_->edit_layout_fallbacks;
-    result.atlas_pages = atlas_texture_count();
     result.scale_generation = state_->scale_generation;
-    for (const auto &upload : atlas_uploads(true))
-        result.atlas_bytes += static_cast<uint64_t>(upload.texture_width) * upload.texture_height *
-                              upload.bytes_per_pixel;
+    SharedGlyphAtlas &shared = *state_->atlas;
+    std::lock_guard<std::mutex> lock(shared.mutex);
+    const int count = skb_image_atlas_get_texture_count(shared.atlas);
+    result.atlas_pages = static_cast<uint64_t>(count);
+    for (int index = 0; index < count; ++index) {
+        if (static_cast<std::size_t>(index) >= shared.texture_ids.size() ||
+            !shared.texture_ids[index].value)
+            continue;
+        const auto snapshot = skb_image_atlas_peek_texture_dirty(shared.atlas, index);
+        if (!snapshot.pixels)
+            continue;
+        const uint64_t bytes_per_pixel =
+            snapshot.format == SKB_IMAGE_ATLAS_FORMAT_RGBA8_PREMULTIPLIED ? 4 : 1;
+        result.atlas_bytes +=
+            static_cast<uint64_t>(snapshot.width) * snapshot.height * bytes_per_pixel;
+    }
     return result;
 }
 
