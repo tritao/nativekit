@@ -21,19 +21,26 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer,
                                                   const nkcanvas_frame_info *frame_info,
                                                   bool load_existing,
                                                   const nk_surface_frame_target *acquired_target,
-                                                  nk_surface_frame_step *out_step = nullptr) {
+                                                  nk_surface_frame_step *out_step = nullptr,
+                                                  bool headless = false) {
     if (!valid_frame_info(frame_info))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
-    const bool threaded = out_step || nk::core::render_executor_physical();
+    const bool threaded = !headless && (out_step || nk::core::render_executor_physical());
     nk_surface_frame frame = NK_INVALID_HANDLE;
     uint64_t frame_acquired_at_ns = 0;
     AcquiredFrameGuard frame_guard;
     nk_surface_frame_target frame_target{};
-    const nkcanvas_result acquire_result =
-        acquire_render_surface(surface, frame_info, acquired_target, threaded, frame, frame_target,
-                               frame_guard, frame_acquired_at_ns);
-    if (acquire_result != NKCANVAS_OK)
-        return acquire_result;
+    if (headless) {
+        frame_target.struct_size = sizeof(frame_target);
+        frame_target.width = frame_info->framebuffer_width;
+        frame_target.height = frame_info->framebuffer_height;
+    } else {
+        const nkcanvas_result acquire_result =
+            acquire_render_surface(surface, frame_info, acquired_target, threaded, frame,
+                                   frame_target, frame_guard, frame_acquired_at_ns);
+        if (acquire_result != NKCANVAS_OK)
+            return acquire_result;
+    }
     const uint64_t build_started_at_ns = nk_time_now_ns();
     std::unique_lock<std::mutex> renderer_lock(renderers_mutex, std::defer_lock);
     std::unique_lock<std::mutex> lists_lock(lists_mutex, std::defer_lock);
@@ -45,10 +52,15 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer,
     if (!renderer_slot || !list_slot)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     if (!threaded) {
-        const nkcanvas_result renderer_result =
-            ensure_inline_renderer(*renderer_slot, surface, acquired_target, frame_target);
-        if (renderer_result != NKCANVAS_OK)
-            return renderer_result;
+        if (headless) {
+            if (!renderer_slot->headless || !renderer_slot->renderer)
+                return NKCANVAS_ERROR_RENDERING;
+        } else {
+            const nkcanvas_result renderer_result =
+                ensure_inline_renderer(*renderer_slot, surface, acquired_target, frame_target);
+            if (renderer_result != NKCANVAS_OK)
+                return renderer_result;
+        }
     }
     const nkcanvas::ResourceId main_target =
         nkcanvas::make_resource_id(nkcanvas::ResourceKind::RenderTarget, 1, 1);
@@ -172,6 +184,13 @@ extern "C" nkcanvas_result nkcanvas_renderer_render_frame(nkcanvas_renderer rend
                                                           nk_surface surface,
                                                           const nkcanvas_frame_info *frame_info) {
     return renderer_render_frame_impl(renderer, list, surface, frame_info, false, nullptr);
+}
+
+extern "C" nkcanvas_result
+nkcanvas_renderer_render_frame_headless(nkcanvas_renderer renderer, nkcanvas_display_list list,
+                                        const nkcanvas_frame_info *frame_info) {
+    return renderer_render_frame_impl(renderer, list, NK_INVALID_HANDLE, frame_info, false, nullptr,
+                                      nullptr, true);
 }
 
 extern "C" nkcanvas_result

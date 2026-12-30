@@ -416,6 +416,7 @@ extern "C" nkcanvas_result nkcanvas_renderer_create(nkcanvas_renderer *out_rende
                 slot.backend_native_device = 0;
                 slot.backend_native_context = 0;
                 slot.backend_context_generation = 0;
+                slot.headless = false;
                 slot.custom_effects.clear();
                 slot.registered_custom_effects = 0;
                 slot.active = true;
@@ -474,6 +475,45 @@ extern "C" nkcanvas_result nkcanvas_renderer_prepare(nkcanvas_renderer renderer,
     return register_custom_effects(*slot);
 }
 
+extern "C" nkcanvas_result nkcanvas_renderer_prepare_headless(nkcanvas_renderer renderer) {
+    std::lock_guard<std::mutex> lock(renderers_mutex);
+    std::unique_lock<std::mutex> cpu_lock(renderer_cpu_mutex);
+    auto *slot = resolve(renderer);
+    if (!slot)
+        return NKCANVAS_ERROR_INVALID_HANDLE;
+    if (slot->renderer && !slot->headless)
+        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    if (!slot->renderer) {
+        slot->renderer = nkcanvas::create_headless_canvas_renderer();
+        if (!slot->renderer)
+            return NKCANVAS_ERROR_RENDERING;
+        slot->headless = true;
+    }
+    if (!slot->renderer->valid() && !slot->renderer->initialize())
+        return map_renderer_failure(slot->renderer.get());
+    return register_custom_effects(*slot);
+}
+
+extern "C" nkcanvas_result nkcanvas_renderer_read_headless_rgba(nkcanvas_renderer renderer,
+                                                                uint8_t *out_rgba,
+                                                                uint32_t out_rgba_bytes,
+                                                                uint32_t *out_written) {
+    if (!out_rgba || out_rgba_bytes == 0 || !out_written)
+        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    *out_written = 0;
+    std::lock_guard<std::mutex> lock(renderers_mutex);
+    std::unique_lock<std::mutex> cpu_lock(renderer_cpu_mutex);
+    auto *slot = resolve(renderer);
+    if (!slot)
+        return NKCANVAS_ERROR_INVALID_HANDLE;
+    if (!slot->headless || !slot->renderer || !slot->renderer->valid())
+        return NKCANVAS_ERROR_RENDERING;
+    if (!slot->renderer->readHeadlessRgba(out_rgba, out_rgba_bytes))
+        return map_renderer_failure(slot->renderer.get());
+    *out_written = out_rgba_bytes;
+    return NKCANVAS_OK;
+}
+
 extern "C" nkcanvas_result nkcanvas_renderer_get_gpu_renderer(nkcanvas_renderer renderer,
                                                               uint32_t *out_gpu_renderer_id) {
     if (!out_gpu_renderer_id)
@@ -526,6 +566,7 @@ extern "C" nkcanvas_result nkcanvas_renderer_destroy(nkcanvas_renderer renderer)
         slot->backend_native_device = 0;
         slot->backend_native_context = 0;
         slot->backend_context_generation = 0;
+        slot->headless = false;
         slot->active = false;
         slot->custom_effects.clear();
         slot->registered_custom_effects = 0;

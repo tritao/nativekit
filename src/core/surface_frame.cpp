@@ -741,4 +741,28 @@ nk_result NK_CALL nk_surface_frame_step_destroy(nk_surface_frame_step step) {
     return NK_OK;
 }
 
+nk_result NK_CALL nk_surface_frame_step_run_headless(nk_surface_frame_step step) {
+    using namespace nk::core;
+    return result_boundary("could not execute headless surface frame step", [&]() -> nk_result {
+        if (const auto affinity = require_executor(NK_EXECUTOR_PLATFORM); affinity != NK_OK)
+            return affinity;
+        FrameStep taken;
+        {
+            std::lock_guard lock(frame_mutex);
+            const auto entry = frame_steps.find(step);
+            if (entry == frame_steps.end())
+                return NK_ERROR_INVALID_HANDLE;
+            taken = std::move(entry->second);
+            frame_steps.erase(entry);
+        }
+        FrameTicket ticket{};
+        ticket.target.struct_size = sizeof(ticket.target);
+        const nk_result result =
+            taken.execute ? taken.execute(taken.payload.get(), ticket) : NK_ERROR_INVALID_ARGUMENT;
+        if (taken.complete)
+            taken.complete(taken.payload.get(), result);
+        return result;
+    });
+}
+
 } // extern "C"

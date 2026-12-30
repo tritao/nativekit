@@ -269,6 +269,15 @@ if(NK_BUILD_TESTS)
         nkcanvas_nanovg_core NativeKit::nativekit)
     add_test(NAME nativekit_canvas_frame_resources COMMAND nativekit_canvas_frame_resources_test)
 
+    add_executable(nativekit_canvas_headless_smoke_test tests/headless_canvas_smoke.cpp)
+    target_link_libraries(nativekit_canvas_headless_smoke_test PRIVATE NativeKit::canvas)
+    if(NOT EMSCRIPTEN AND NOT ANDROID)
+        add_test(NAME nativekit_canvas_headless_smoke
+            COMMAND $<TARGET_FILE:nativekit_canvas_headless_smoke_test>)
+        set_tests_properties(nativekit_canvas_headless_smoke PROPERTIES
+            LABELS "graphics;canvas;headless" TIMEOUT 30)
+    endif()
+
     add_executable(nativekit_canvas_path_cache_retention_test tests/path_cache_retention.cpp)
     target_link_libraries(nativekit_canvas_path_cache_retention_test PRIVATE NativeKit::canvas)
     add_executable(nativekit_canvas_public_renderer_smoke_test tests/public_renderer_smoke.cpp)
@@ -307,6 +316,7 @@ if(NK_BUILD_TESTS)
         nativekit_canvas_system_fonts_test
         nativekit_canvas_compositor_test
         nativekit_canvas_frame_resources_test
+        nativekit_canvas_headless_smoke_test
         nativekit_canvas_path_cache_retention_test
         nativekit_canvas_public_renderer_smoke_test)
         if(TARGET ${target})

@@ -246,6 +246,12 @@ class CanvasRenderer {
                            const PreparedTexture *image) = 0;
     virtual bool endPass() = 0;
     virtual bool endFrame() = 0;
+    /** Reads back the last headless offscreen frame as tightly packed top-left RGBA8 bytes. */
+    virtual bool readHeadlessRgba(uint8_t *out_rgba, uint32_t out_rgba_bytes) {
+        (void)out_rgba;
+        (void)out_rgba_bytes;
+        return false;
+    }
     /** Discards incomplete recorded commands without presenting a partial frame. */
     virtual void abortFrame() { endFrame(); }
     virtual bool resourceLimited() const { return false; }
@@ -259,6 +265,8 @@ std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface,
 std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface,
                                                        const nk_surface_frame_target *frame_target,
                                                        const UiStreamBufferConfig &streams);
+std::unique_ptr<CanvasRenderer> create_headless_canvas_renderer(
+    const UiStreamBufferConfig &streams = {});
 
 } // namespace nkcanvas
 

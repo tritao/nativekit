@@ -32,9 +32,11 @@ namespace nkcanvas {
 
 class CanvasRendererImpl final : public CanvasRenderer {
   public:
+    struct HeadlessTag {};
     explicit CanvasRendererImpl(nk_surface surface);
     CanvasRendererImpl(nk_surface surface, const nk_surface_frame_target *frame_target,
                        const UiStreamBufferConfig &streams = {});
+    explicit CanvasRendererImpl(HeadlessTag, const UiStreamBufferConfig &streams = {});
     ~CanvasRendererImpl() override;
     bool initialize() override;
     bool valid() const override;
@@ -92,6 +94,7 @@ class CanvasRendererImpl final : public CanvasRenderer {
                    const PreparedTexture *image) override;
     bool endPass() override;
     bool endFrame() override;
+    bool readHeadlessRgba(uint8_t *out_rgba, uint32_t out_rgba_bytes) override;
     void abortFrame() override;
     bool resourceLimited() const override;
     CanvasRendererStats stats() const override;
@@ -538,6 +541,8 @@ struct CanvasRendererImpl::State {
     CanvasRendererStats stats{};
     std::string error;
     nk_surface surface = 0;
+    bool headless = false;
+    Target headless_target{};
     nk_graphics_api graphics_api = 0;
     nk_graphics_device device_identity{};
     int width = 0;

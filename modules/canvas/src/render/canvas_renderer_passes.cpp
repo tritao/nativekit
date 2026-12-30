@@ -4,10 +4,12 @@
 #include "canvas_renderer_internal.h"
 #include "render/command_state.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <thread>
 #include <utility>
 
 namespace nkcanvas {
@@ -459,6 +461,18 @@ uint64_t cache_resources(const CanvasRendererImpl::State &state) {
 bool CanvasRendererImpl::beginWindowPass(int width, int height, bool clear) {
     if (!valid() || !state_->in_frame || state_->in_pass || width <= 0 || height <= 0)
         return fail(*state_, "invalid UI window pass");
+    if (state_->headless) {
+        if (state_->headless_target.color.id &&
+            (state_->headless_target.width != width || state_->headless_target.height != height)) {
+            destroy_target(*state_, state_->headless_target);
+            if (state_->stats.gpu_resources)
+                --state_->stats.gpu_resources;
+        }
+        if (!state_->headless_target.color.id &&
+            !create_target(*state_, state_->headless_target, width, height))
+            return false;
+        return begin_target_pass(*state_, state_->headless_target, !clear);
+    }
     if (state_->recording) {
         nkgpu_batch_pass pass{};
         pass.struct_size = sizeof(pass);
@@ -478,6 +492,74 @@ bool CanvasRendererImpl::beginWindowPass(int width, int height, bool clear) {
     state_->in_pass = true;
     state_->emit_state.reset();
     ++state_->stats.passes;
+    return true;
+}
+
+bool CanvasRendererImpl::readHeadlessRgba(uint8_t *out_rgba, uint32_t out_rgba_bytes) {
+    if (!valid() || !state_->headless || state_->in_frame || !state_->headless_target.color.id ||
+        !out_rgba)
+        return fail(*state_, "headless canvas target is unavailable for readback");
+    const uint32_t width = static_cast<uint32_t>(state_->headless_target.width);
+    const uint32_t height = static_cast<uint32_t>(state_->headless_target.height);
+    const uint64_t expected = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 4u;
+    if (expected == 0 || out_rgba_bytes != expected)
+        return fail(*state_, "headless readback buffer size mismatch");
+    if (!gpu_result(*state_, nkgpu_frame_begin(state_->renderer)))
+        return false;
+    if (!gpu_result(*state_, nkgpu_begin_copy_pass(state_->renderer))) {
+        nkgpu_frame_abort(state_->renderer);
+        return false;
+    }
+    nkgpu_image_readback_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.image = state_->headless_target.color;
+    desc.width = width;
+    desc.height = height;
+    nkgpu_readback rb{};
+    if (!gpu_result(*state_, nkgpu_readback_begin_image(state_->renderer, &desc, &rb))) {
+        nkgpu_end_pass(state_->renderer);
+        nkgpu_frame_abort(state_->renderer);
+        return false;
+    }
+    if (!gpu_result(*state_, nkgpu_end_pass(state_->renderer))) {
+        nkgpu_readback_destroy(state_->renderer, rb);
+        nkgpu_frame_abort(state_->renderer);
+        return false;
+    }
+    if (!gpu_result(*state_, nkgpu_end_frame_deferred_present(state_->renderer))) {
+        nkgpu_readback_destroy(state_->renderer, rb);
+        return false;
+    }
+    nkgpu_readback_info info{};
+    info.struct_size = sizeof(info);
+    nkgpu_result status = NKGPU_OK;
+    for (int attempt = 0; attempt < 400; ++attempt) {
+        status = nkgpu_readback_query(state_->renderer, rb, &info);
+        if (status != NKGPU_OK || info.state != NKGPU_READBACK_PENDING)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (!gpu_result(*state_, status)) {
+        nkgpu_readback_destroy(state_->renderer, rb);
+        return false;
+    }
+    if (info.state != NKGPU_READBACK_READY || info.size != out_rgba_bytes) {
+        nkgpu_readback_destroy(state_->renderer, rb);
+        return fail(*state_, "headless image readback did not complete");
+    }
+    uint32_t read_bytes = 0;
+    const bool read_ok =
+        gpu_result(*state_, nkgpu_readback_read(state_->renderer, rb, out_rgba, out_rgba_bytes,
+                                                &read_bytes)) &&
+        read_bytes == out_rgba_bytes;
+    nkgpu_readback_destroy(state_->renderer, rb);
+    if (!read_ok)
+        return false;
+    const auto backend = nkgpu_query_backend(state_->renderer);
+    if (backend == NKGPU_BACKEND_D3D11 || backend == NKGPU_BACKEND_METAL) {
+        for (uint32_t offset = 0; offset < out_rgba_bytes; offset += 4)
+            std::swap(out_rgba[offset], out_rgba[offset + 2]);
+    }
     return true;
 }
 

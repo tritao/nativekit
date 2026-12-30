@@ -445,6 +445,13 @@ NK_API nk_result NK_CALL nk_surface_frame_step_create(nk_surface_frame_step_fn e
                                                       void *NK_NULLABLE user_data,
                                                       nk_surface_frame_step *out_step NK_OUT);
 
+/**
+ * Executes a registered frame step synchronously on the current thread without a window surface,
+ * then releases it. Intended for headless offscreen rendering where steps share a headless
+ * NativeKit GPU renderer (nkgpu_renderer_create_headless) instead of a platform surface.
+ */
+NK_API nk_result NK_CALL nk_surface_frame_step_run_headless(nk_surface_frame_step step);
+
 /* ------------------------------------------------------------------------- */
 /* Surface queries                                                           */
 /* ------------------------------------------------------------------------- */

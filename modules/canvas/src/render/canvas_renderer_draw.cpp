@@ -638,9 +638,10 @@ bool CanvasRendererImpl::drawRectBorder(float x, float y, float width, float hei
         paint.inner_color = paint.outer_color = {border.color[0], border.color[1], border.color[2],
                                                  border.color[3]};
         PreparedPath prepared;
-        return prepare_fill(path, params, geometry) &&
-               prepared.set(PreparedPathKind::Fill, geometry, paint) &&
-               drawPath(prepared.data(), 0, opacity);
+        if (!prepare_fill(path, params, geometry) ||
+            !prepared.set(PreparedPathKind::Fill, geometry, paint))
+            return true;
+        return drawPath(prepared.data(), 0, opacity);
     }
 
     const float x0 = x * transform[0] + transform[4];

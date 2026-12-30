@@ -5,7 +5,9 @@
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
+#include <mutex>
 #include <new>
+#include <unordered_map>
 
 namespace {
 
@@ -174,6 +176,30 @@ EGLDisplay open_headless_display(const EglFns &egl) {
     return kEglNoDisplay;
 }
 
+std::mutex g_egl_display_mutex;
+std::unordered_map<EGLDisplay, size_t> g_egl_display_refs;
+
+EGLDisplay retain_headless_display(const EglFns &egl) {
+    std::lock_guard<std::mutex> lock(g_egl_display_mutex);
+    EGLDisplay display = open_headless_display(egl);
+    if (display != kEglNoDisplay)
+        ++g_egl_display_refs[display];
+    return display;
+}
+
+void release_headless_display(const EglFns &egl, EGLDisplay display) {
+    if (display == kEglNoDisplay)
+        return;
+    std::lock_guard<std::mutex> lock(g_egl_display_mutex);
+    auto it = g_egl_display_refs.find(display);
+    if (it != g_egl_display_refs.end()) {
+        if (--it->second > 0)
+            return;
+        g_egl_display_refs.erase(it);
+    }
+    egl.terminate(display);
+}
+
 } // namespace
 
 struct nk_gpu_headless_context {
@@ -230,7 +256,7 @@ bool nk_gpu_headless_create(nk_graphics_api api, nk_gpu_headless_context **out_c
                  &egl.get_platform_display_ext);
     load_ext_sym(lib, egl.get_proc_address, "eglQueryDevicesEXT", &egl.query_devices_ext);
 
-    EGLDisplay display = open_headless_display(egl);
+    EGLDisplay display = retain_headless_display(egl);
     if (display == kEglNoDisplay) {
         dlclose(lib);
         set_err(err_buf, err_size, "failed to initialize headless EGL display");
@@ -239,7 +265,7 @@ bool nk_gpu_headless_create(nk_graphics_api api, nk_gpu_headless_context **out_c
 
     const bool is_gles = (api == NK_GRAPHICS_OPENGL_ES);
     if (egl.bind_api(is_gles ? kEglOpenglEsApi : kEglOpenglApi) == kEglFalse) {
-        egl.terminate(display);
+        release_headless_display(egl, display);
         dlclose(lib);
         set_err(err_buf, err_size,
                 is_gles ? "eglBindAPI(OPENGL_ES) failed" : "eglBindAPI(OPENGL) failed");
@@ -287,7 +313,7 @@ bool nk_gpu_headless_create(nk_graphics_api api, nk_gpu_headless_context **out_c
                                      kEglNone};
         if (egl.choose_config(display, pbuf_attrs, &config, 1, &num_configs) == kEglFalse ||
             num_configs < 1) {
-            egl.terminate(display);
+            release_headless_display(egl, display);
             dlclose(lib);
             set_err(err_buf, err_size, "eglChooseConfig found no matching OpenGL 3.3/ES3 config");
             return false;
@@ -310,7 +336,7 @@ bool nk_gpu_headless_create(nk_graphics_api api, nk_gpu_headless_context **out_c
         context = egl.create_context(display, config, kEglNoContext, ctx_attrs);
     }
     if (context == kEglNoContext) {
-        egl.terminate(display);
+        release_headless_display(egl, display);
         dlclose(lib);
         set_err(err_buf, err_size, "eglCreateContext failed for headless context");
         return false;
@@ -333,7 +359,7 @@ bool nk_gpu_headless_create(nk_graphics_api api, nk_gpu_headless_context **out_c
         if (surface != kEglNoSurface)
             egl.destroy_surface(display, surface);
         egl.destroy_context(display, context);
-        egl.terminate(display);
+        release_headless_display(egl, display);
         dlclose(lib);
         set_err(err_buf, err_size, "eglMakeCurrent failed for headless context");
         return false;
@@ -345,7 +371,7 @@ bool nk_gpu_headless_create(nk_graphics_api api, nk_gpu_headless_context **out_c
         if (surface != kEglNoSurface)
             egl.destroy_surface(display, surface);
         egl.destroy_context(display, context);
-        egl.terminate(display);
+        release_headless_display(egl, display);
         dlclose(lib);
         set_err(err_buf, err_size, "out of memory allocating headless EGL context");
         return false;
@@ -389,7 +415,7 @@ void nk_gpu_headless_destroy(nk_gpu_headless_context *ctx) {
     if (ctx->surface != kEglNoSurface)
         ctx->egl.destroy_surface(ctx->display, ctx->surface);
     if (ctx->display != kEglNoDisplay)
-        ctx->egl.terminate(ctx->display);
+        release_headless_display(ctx->egl, ctx->display);
     if (ctx->lib)
         dlclose(ctx->lib);
     delete ctx;

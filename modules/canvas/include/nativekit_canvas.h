@@ -1228,6 +1228,28 @@ NKCANVAS_API nkcanvas_result nkcanvas_renderer_prepare(nkcanvas_renderer rendere
                                                        nk_surface surface);
 
 /**
+ * Initializes the renderer for windowless offscreen rendering backed by a headless NativeKit GPU
+ * renderer (EGL, Metal, or D3D11). After NKCANVAS_OK, nkcanvas_renderer_get_gpu_renderer() returns
+ * the headless GPU handle so 3D viewports can share the same device.
+ */
+NKCANVAS_API nkcanvas_result nkcanvas_renderer_prepare_headless(nkcanvas_renderer renderer);
+
+/**
+ * Renders a display list into the renderer's offscreen headless framebuffer. Requires a prior
+ * nkcanvas_renderer_prepare_headless() call on `renderer`.
+ */
+NKCANVAS_API nkcanvas_result nkcanvas_renderer_render_frame_headless(
+    nkcanvas_renderer renderer, nkcanvas_display_list list, const nkcanvas_frame_info *frame_info);
+
+/**
+ * Reads back the last frame rendered by a headless canvas renderer as tightly packed top-left
+ * RGBA8 pixels (`framebuffer_width * framebuffer_height * 4` bytes) into caller-owned memory.
+ */
+NKCANVAS_API nkcanvas_result nkcanvas_renderer_read_headless_rgba(
+    nkcanvas_renderer renderer, uint8_t *out_rgba, uint32_t out_rgba_bytes,
+    uint32_t *out_written NKCANVAS_OUT);
+
+/**
  * Borrows the renderer's opaque NativeKit GPU handle value, for GPU work that
  * shares its device. The renderer lives on the render executor: use the handle
  * there, such as in a frame step submitted with the renderer's frames. Where

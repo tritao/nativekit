@@ -167,6 +167,7 @@ struct RendererSlot {
     uint64_t backend_native_device = 0;
     uint64_t backend_native_context = 0;
     uint32_t backend_context_generation = 0;
+    bool headless = false;
     bool active = false;
     /* Frame steps registered and not yet run, which still use the backend: destroy waits for them.
      */

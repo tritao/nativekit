@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -476,16 +477,24 @@ bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
                     break;
                 }
                 const auto *path = resources.path(command.resource);
-                rendered = path && renderer.drawPath(*path->path, path->operation_index,
-                                                     transform.data(), command.opacity);
+                if (!path) {
+                    command_failed = true;
+                    return fail(error, pass_index, command_index, "prepared path resource is missing");
+                }
+                rendered = renderer.drawPath(*path->path, path->operation_index,
+                                             transform.data(), command.opacity);
                 break;
             }
             case RenderCommandKind::GlyphBatch: {
                 const auto *text = command.prepared
                                        ? static_cast<const PreparedGlyphs *>(command.prepared)
                                        : resources.text(command.resource);
-                rendered = text && renderer.drawGlyphs(*text, transform.data(), command.x,
-                                                       command.y, command.opacity);
+                if (!text) {
+                    command_failed = true;
+                    return fail(error, pass_index, command_index, "prepared glyph batch resource is missing");
+                }
+                rendered = renderer.drawGlyphs(*text, transform.data(), command.x,
+                                               command.y, command.opacity);
                 break;
             }
             case RenderCommandKind::CompositeTarget:
@@ -500,9 +509,13 @@ bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
                 break;
             case RenderCommandKind::Image: {
                 const auto *image = resources.image(command.resource);
+                if (!image) {
+                    command_failed = true;
+                    return fail(error, pass_index, command_index, "prepared image resource is missing");
+                }
                 rendered =
-                    image && renderer.drawImage(*image->image, command.x, command.y, command.width,
-                                                command.height, transform.data(), command.opacity);
+                    renderer.drawImage(*image->image, command.x, command.y, command.width,
+                                       command.height, transform.data(), command.opacity);
             } break;
             case RenderCommandKind::BoxShadow:
                 rendered =
@@ -527,7 +540,9 @@ bool execute_render_plan(CanvasRenderer &renderer, const RenderPlan &plan,
             }
             if (!rendered) {
                 command_failed = true;
-                return fail(error, pass_index, command_index, renderer.lastError());
+                const char *msg = renderer.lastError();
+                return fail(error, pass_index, command_index,
+                            (msg && msg[0]) ? msg : "renderer draw command failed");
             }
             return true;
         };

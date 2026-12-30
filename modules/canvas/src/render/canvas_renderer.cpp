@@ -374,12 +374,26 @@ CanvasRendererImpl::CanvasRendererImpl(nk_surface surface,
     state_->graphics_api = nkgpu_query_graphics_api(state_->renderer);
 }
 
+CanvasRendererImpl::CanvasRendererImpl(HeadlessTag, const UiStreamBufferConfig &streams)
+    : state_(new State) {
+    state_->stream_config = streams;
+    state_->surface = 0;
+    state_->headless = true;
+    const nkgpu_result created = nkgpu_renderer_create_headless(&state_->renderer);
+    if (!gpu_result(*state_, created))
+        return;
+    state_->graphics_api = nkgpu_query_graphics_api(state_->renderer);
+}
+
 CanvasRendererImpl::~CanvasRendererImpl() {
     if (!state_)
         return;
     if (state_->in_frame)
         endFrame();
     if (state_->renderer.id) {
+        if (state_->headless_target.color.id)
+            nkgpu_image_destroy(state_->renderer, state_->headless_target.color);
+        state_->headless_target = {};
         state_->geometry.reset();
         nkgpu_renderer_destroy(state_->renderer);
     }
@@ -527,9 +541,10 @@ bool CanvasRendererImpl::beginFrame(bool record, const nk_surface_frame_target *
             return false;
         }
         ++state_->stats.recorded_frames;
-    } else if (!gpu_result(*state_, frame_target ? nkgpu_frame_begin_with_target(state_->renderer,
-                                                                                 frame_target)
-                                                 : nkgpu_frame_begin(state_->renderer))) {
+    } else if (!gpu_result(*state_,
+                           (frame_target && !state_->headless)
+                               ? nkgpu_frame_begin_with_target(state_->renderer, frame_target)
+                               : nkgpu_frame_begin(state_->renderer))) {
         state_->recording = false;
         return false;
     }
@@ -703,6 +718,11 @@ std::unique_ptr<CanvasRenderer> create_canvas_renderer(nk_surface surface,
     if (!surface)
         return nullptr;
     return std::make_unique<CanvasRendererImpl>(surface, frame_target, streams);
+}
+
+std::unique_ptr<CanvasRenderer>
+create_headless_canvas_renderer(const UiStreamBufferConfig &streams) {
+    return std::make_unique<CanvasRendererImpl>(CanvasRendererImpl::HeadlessTag{}, streams);
 }
 
 } // namespace nkcanvas
