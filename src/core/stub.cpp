@@ -7,7 +7,9 @@
 #include "nativekit_webview.h"
 #include "nativekit_window.h"
 
+#include "core/clipboard_image.hpp"
 #include "core/error.hpp"
+#include "core/resource_events.hpp"
 #include "core/runtime.hpp"
 
 namespace {
@@ -17,6 +19,28 @@ nk_result unsupported() {
         return thread;
     nk::core::set_error("this NativeKit build has no platform window backend");
     return NK_ERROR_UNSUPPORTED;
+}
+
+/*
+ * A bad argument is reported as such whether or not there is a backend, in the backends' order: the UI thread, then the
+ * arguments, then availability. `validate` answers NK_OK for good ones.
+ */
+template <typename Validate> nk_result unsupported_after(Validate &&validate) {
+    nk::core::clear_error();
+    if (const auto thread = nk::core::require_ui_thread(); thread != NK_OK)
+        return thread;
+    if (const nk_result valid = validate(); valid != NK_OK)
+        return valid;
+    return unsupported();
+}
+
+[[maybe_unused]] nk_result unsupported_unless_null(const void *argument, const char *message) {
+    return unsupported_after([&]() -> nk_result {
+        if (argument)
+            return NK_OK;
+        nk::core::set_error(message);
+        return NK_ERROR_INVALID_ARGUMENT;
+    });
 }
 } // namespace
 
@@ -200,11 +224,13 @@ nk_result NK_CALL nk_shell_open_resource(const nk_resource *) {
 nk_result NK_CALL nk_share(const nk_share_options *) {
     return unsupported();
 }
-nk_result NK_CALL nk_clipboard_set_resources(const nk_resource *, uint32_t) {
-    return unsupported();
+nk_result NK_CALL nk_clipboard_set_resources(const nk_resource *resources,
+                                             uint32_t resource_count) {
+    return unsupported_after(
+        [&] { return nk::platform::validate_resources(resources, resource_count, false); });
 }
-nk_result NK_CALL nk_clipboard_read_resources(nk_request_id *) {
-    return unsupported();
+nk_result NK_CALL nk_clipboard_read_resources(nk_request_id *out_request) {
+    return unsupported_unless_null(out_request, "clipboard request output is null");
 }
 #endif
 #if !defined(NK_STUB_ANDROID) && !defined(NK_BACKEND_IOS) && !defined(NK_BACKEND_WEB)
@@ -235,34 +261,51 @@ nk_result NK_CALL nk_system_get_appearance(nk_system_appearance *) {
 }
 #endif
 #if !defined(NK_STUB_ANDROID) && !defined(NK_BACKEND_WEB) && !defined(NK_BACKEND_IOS)
-nk_result NK_CALL nk_clipboard_set_text(const char *) {
-    return unsupported();
+nk_result NK_CALL nk_clipboard_set_text(const char *text) {
+    return unsupported_unless_null(text, "clipboard text must not be null");
 }
 #endif
 #if !defined(NK_BACKEND_IOS)
-nk_result NK_CALL nk_clipboard_set_files(const char *const *, uint32_t) {
-    return unsupported();
+nk_result NK_CALL nk_clipboard_set_files(const char *const *paths, uint32_t path_count) {
+    return unsupported_after([&]() -> nk_result {
+        if (!paths || path_count == 0) {
+            nk::core::set_error("clipboard file list must not be empty");
+            return NK_ERROR_INVALID_ARGUMENT;
+        }
+        for (uint32_t index = 0; index < path_count; ++index) {
+            if (!paths[index] || !*paths[index]) {
+                nk::core::set_error("clipboard path must not be empty");
+                return NK_ERROR_INVALID_ARGUMENT;
+            }
+        }
+        return NK_OK;
+    });
 }
 #endif
 #if !defined(NK_STUB_ANDROID) && !defined(NK_BACKEND_WEB) && !defined(NK_BACKEND_IOS)
-nk_result NK_CALL nk_clipboard_read_text(nk_request_id *) {
-    return unsupported();
+nk_result NK_CALL nk_clipboard_read_text(nk_request_id *out_request) {
+    return unsupported_unless_null(out_request, "clipboard request output is null");
 }
 #endif
 #if !defined(NK_BACKEND_IOS)
-nk_result NK_CALL nk_clipboard_read_files(nk_request_id *) {
-    return unsupported();
+nk_result NK_CALL nk_clipboard_read_files(nk_request_id *out_request) {
+    return unsupported_unless_null(out_request, "clipboard request output is null");
 }
 #endif
 #if !defined(NK_BACKEND_IOS) && !defined(NK_BACKEND_WEB)
-nk_result NK_CALL nk_clipboard_formats(nk_clipboard_format_flags *) {
-    return unsupported();
+nk_result NK_CALL nk_clipboard_formats(nk_clipboard_format_flags *out_formats) {
+    if (out_formats)
+        *out_formats = 0;
+    return unsupported_unless_null(out_formats, "clipboard formats output is null");
 }
-nk_result NK_CALL nk_clipboard_set_image(uint32_t, uint32_t, const uint8_t *, uint32_t) {
-    return unsupported();
+nk_result NK_CALL nk_clipboard_set_image(uint32_t width, uint32_t height, const uint8_t *pixels,
+                                         uint32_t pixel_bytes) {
+    return unsupported_after([&] {
+        return nk::platform::validate_clipboard_image_input(width, height, pixels, pixel_bytes);
+    });
 }
-nk_result NK_CALL nk_clipboard_read_image(nk_request_id *) {
-    return unsupported();
+nk_result NK_CALL nk_clipboard_read_image(nk_request_id *out_request) {
+    return unsupported_unless_null(out_request, "clipboard request output is null");
 }
 #endif
 #if !defined(NK_BACKEND_WEB)

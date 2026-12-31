@@ -649,6 +649,12 @@ int main(void) {
     const nk_result cb_formats_result = nk_clipboard_formats(&cb_formats);
     assert(cb_formats_result == NK_OK || cb_formats_result == NK_ERROR_UNSUPPORTED);
     assert(nk_clipboard_formats(NULL) == NK_ERROR_INVALID_ARGUMENT);
+    assert(nk_clipboard_set_text(NULL) == NK_ERROR_INVALID_ARGUMENT);
+    assert(nk_clipboard_set_files(NULL, 0) == NK_ERROR_INVALID_ARGUMENT);
+    assert(nk_clipboard_set_image(0, 0, NULL, 0) == NK_ERROR_INVALID_ARGUMENT);
+    assert(nk_clipboard_read_text(NULL) == NK_ERROR_INVALID_ARGUMENT);
+    assert(nk_clipboard_read_files(NULL) == NK_ERROR_INVALID_ARGUMENT);
+    assert(nk_clipboard_read_image(NULL) == NK_ERROR_INVALID_ARGUMENT);
     assert(nk_init(&options) == NK_ERROR_ALREADY_INITIALIZED);
     assert(strlen(nk_last_error()) > 0);
 
