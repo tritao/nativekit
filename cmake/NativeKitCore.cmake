@@ -1,4 +1,6 @@
 # nativekit: the full library, with windows and what a desktop, a phone or a page gives an application.
+# With NK_BUILD_WINDOW=OFF it keeps core, I/O and transports, its window functions report that there is no backend,
+# and it needs no GUI library.
 
 add_library(nativekit ${NK_LIBRARY_TYPE}
     src/core/accessibility.cpp
@@ -86,14 +88,20 @@ if(EMSCRIPTEN)
     endif()
 endif()
 
-if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT EMSCRIPTEN)
+if(NK_BUILD_WINDOW AND UNIX AND NOT APPLE AND NOT ANDROID AND NOT EMSCRIPTEN)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
         pkg_check_modules(GTK3 QUIET IMPORTED_TARGET gtk+-3.0)
     endif()
 endif()
 
-if(EMSCRIPTEN)
+if(NOT NK_BUILD_WINDOW)
+    target_sources(nativekit PRIVATE src/core/stub.cpp)
+    # File watching needs no window; Linux's is added below.
+    if(WIN32)
+        target_sources(nativekit PRIVATE src/windows/nativekit_win_file_watch.cpp)
+    endif()
+elseif(EMSCRIPTEN)
     target_sources(nativekit PRIVATE
         src/web/nativekit_web.cpp
         src/web/web_accessibility.cpp

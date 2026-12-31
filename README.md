@@ -142,6 +142,11 @@ ctest --test-dir build --output-on-failure
 For `nativekit_io` alone, the library for programs without windows, add
 `-DNK_BUILD_CORE=OFF -DNK_BUILD_HEADLESS=ON`; that build needs no GTK.
 
+For a module of `nativekit`, such as audio, without windows, add
+`-DNK_BUILD_WINDOW=OFF` (Linux, macOS and Windows). `nativekit` then keeps
+everything but its platform backend: window, dialog, clipboard and web view
+functions report `NK_ERROR_UNSUPPORTED`, and the build needs no GTK.
+
 For a Linux Release package with stripped shared libraries and separate debug
 symbols, configure and build NativeKit, then run:
 

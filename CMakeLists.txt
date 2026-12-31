@@ -33,6 +33,13 @@ else()
 endif()
 option(NK_BUILD_SHARED "Build NativeKit as a shared library" ON)
 option(NK_BUILD_CORE "Build nativekit, the full library with windows" ON)
+# For programs that use a module of nativekit, such as audio, and open no windows. Desktop only: on Android, iOS and the
+# web the platform backend is the runtime itself.
+option(NK_BUILD_WINDOW "Build nativekit's windowing and platform UI backend" ON)
+if(NK_BUILD_CORE AND NOT NK_BUILD_WINDOW AND
+   (ANDROID OR EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+    message(FATAL_ERROR "NK_BUILD_WINDOW=OFF is for desktop systems")
+endif()
 # Servers and command-line programs exist on desktop systems only; everywhere else the I/O functions
 # are in nativekit itself. A project that adds NativeKit asks for the one it links.
 if(ANDROID OR EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -42,7 +49,8 @@ else()
 endif()
 option(NK_BUILD_HEADLESS "Build nativekit_io, NativeKit without windows (ADR 0024)" ${_nk_default_headless})
 option(NK_BUILD_TESTS "Build NativeKit tests" ${_nk_default_tests})
-cmake_dependent_option(NK_BUILD_EXAMPLES "Build NativeKit examples" ${PROJECT_IS_TOP_LEVEL} "NK_BUILD_CORE" OFF)
+cmake_dependent_option(NK_BUILD_EXAMPLES "Build NativeKit examples" ${PROJECT_IS_TOP_LEVEL}
+    "NK_BUILD_CORE;NK_BUILD_WINDOW" OFF)
 if(NK_BUILD_TESTS AND NOT PROJECT_IS_TOP_LEVEL)
     enable_testing()
 endif()
