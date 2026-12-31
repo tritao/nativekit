@@ -555,7 +555,101 @@ int main() {
                 return 238;
         }
     }
-    // Multiple TextEngines sharing one FontCollection share one Skribidi glyph atlas:
+    // A retained layout can outlive its cold pages. Keep a second layout hot while
+    // zooming through more than two budgets on the same collection.
+    {
+        auto fonts = std::make_shared<FontCollection>();
+        if (!fonts->add_font(NKCANVAS_TEST_FONT_PATH)) return 440;
+        TextEngine cold(fonts), hot(fonts), churn(fonts);
+        PreparedGlyphs active;
+        if (!cold.layout_utf8("Replay", 500, 48) || !hot.layout_utf8("Active", 500, 16))
+            return 441;
+        const auto replay = [&] {
+            return cold.published_glyphs(cold.active_layout_id(), 0, 0, 1, GlyphMode::Alpha);
+        };
+        const auto original = replay();
+        if (!original || original->batches.empty()) return 442;
+        const auto before = cold.atlas_generation_key();
+        std::weak_ptr<const void> retired;
+        {
+            const auto uploads = cold.atlas_uploads(true);
+            if (uploads.size() != 1) return 448;
+            retired = uploads.front().owner;
+        }
+        if (!hot.prepare_glyphs(0, 0, 1, GlyphMode::Alpha, active) || active.batches.empty())
+            return 443;
+        const auto rasterized = hot.stats().glyphs_rasterized;
+        for (int size = 56; size <= 224; size += 8) {
+            PreparedGlyphs glyphs;
+            if (!hot.prepared_glyphs_current(active) ||
+                !churn.layout_utf8(size % 16 ? "AW" : "Bg", 600, static_cast<float>(size)) ||
+                !churn.prepare_glyphs(0, 0, 1, GlyphMode::Alpha, glyphs) || glyphs.batches.empty() ||
+                churn.stats().atlas_pages > 8 || churn.atlas_texture_count() > 8)
+                return 444;
+            for (const auto &upload : churn.pending_atlas_uploads())
+                if (!churn.acknowledge_atlas_upload(upload.texture, upload.dirty_epoch)) return 445;
+        }
+        if (!retired.expired() || cold.prepared_glyphs_current(*original) ||
+            cold.atlas_generation_key() == before || !hot.prepared_glyphs_current(active) ||
+            hot.stats().glyphs_rasterized != rasterized)
+            return 446;
+        const auto restored = replay();
+        if (!restored || restored == original || restored->vertices.size() != original->vertices.size() ||
+            restored->batches.empty() || !cold.prepared_glyphs_current(*restored) ||
+            restored->batches.front().atlas.value == original->batches.front().atlas.value ||
+            replay() != restored)
+            return 447;
+    }
+    // Fractional zoom can exhaust the page budget inside a single size band.
+    // Force real packer growth, then verify the next frame releases that backing.
+    {
+        TextEngine text;
+        if (!text.add_font(NKCANVAS_TEST_FONT_PATH)) return 455;
+        constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        bool reclaimed = false;
+        uint64_t previous_pages = 0;
+        for (int step = 0; step < 64 && !reclaimed; ++step) {
+            PreparedGlyphs glyphs;
+            if (!text.layout_utf8(alphabet, 20000, 248.0f + step * 0.125f) ||
+                !text.prepare_glyphs(0, 0, 1, GlyphMode::Alpha, glyphs) ||
+                glyphs.vertices.size() != 4 * (sizeof(alphabet) - 1))
+                return 456;
+            const auto stats = text.stats();
+            if (previous_pages > 8)
+                reclaimed = stats.atlas_pages <= 8 && stats.atlas_bytes < 8 * 1024 * 1024;
+            previous_pages = stats.atlas_pages;
+            for (const auto &upload : text.pending_atlas_uploads())
+                if (!text.acknowledge_atlas_upload(upload.texture, upload.dirty_epoch)) return 457;
+        }
+        if (!reclaimed) return 458;
+    }
+    // A working set larger than the soft budget must survive repeated frames.
+    // Once only one size is needed, a queued submission delays the trim.
+    {
+        TextEngine text;
+        if (!text.add_font(NKCANVAS_TEST_FONT_PATH) || !text.layout_utf8("Z", 120, 16))
+            return 449;
+        PreparedGlyphs glyphs;
+        const auto prepare = [&](int scale) {
+            return text.prepare_glyphs(0, 0, static_cast<float>(scale), GlyphMode::Alpha, glyphs);
+        };
+        for (int frame = 0; frame < 3; ++frame) {
+            for (int scale = 3; scale <= 12; ++scale)
+                if (!prepare(scale)) return 450;
+            if (text.atlas_uploads(true).size() != 10 ||
+                (frame && !text.pending_atlas_uploads().empty()))
+                return 451;
+            for (const auto &upload : text.pending_atlas_uploads())
+                if (!text.acknowledge_atlas_upload(upload.texture, upload.dirty_epoch)) return 452;
+        }
+        auto queued = text.pin_atlas();
+        if (!prepare(12) || text.atlas_uploads(true).size() != 10 ||
+            !prepare(12) || text.atlas_texture_count() != 10)
+            return 453;
+        queued.reset();
+        if (!prepare(12) || text.atlas_texture_count() > 8) return 454;
+    }
+    // Multiple TextEngines sharing one FontCollection share one glyph cache:
     // texture IDs, upload acknowledgement, stats, isolation, and lifetime stay correct.
     {
         auto shared = std::make_shared<FontCollection>();

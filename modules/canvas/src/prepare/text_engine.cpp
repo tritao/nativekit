@@ -134,6 +134,9 @@ SharedGlyphAtlas::SharedGlyphAtlas() {
     rasterizer_config.decode_image = decode_glyph_image;
     rasterizer_config.free_image = free_glyph_image;
     rasterizer = skb_rasterizer_create(&rasterizer_config);
+}
+
+GlyphAtlasGroup::GlyphAtlasGroup(int size_band) : band(size_band) {
     // Most collections shape small UI labels and editor chunks. Start compact and let Skribidi
     // expand atlas pages to its normal limits as additional glyphs are needed.
     auto atlas_config = skb_image_atlas_get_default_config();
@@ -149,9 +152,13 @@ SharedGlyphAtlas::SharedGlyphAtlas() {
         skb_image_atlas_set_create_texture_callback(atlas, atlas_texture_created, this);
 }
 
-SharedGlyphAtlas::~SharedGlyphAtlas() {
+GlyphAtlasGroup::~GlyphAtlasGroup() {
     if (atlas)
         skb_image_atlas_destroy(atlas);
+}
+
+SharedGlyphAtlas::~SharedGlyphAtlas() {
+    groups.clear();
     if (rasterizer)
         skb_rasterizer_destroy(rasterizer);
 }
@@ -990,7 +997,7 @@ uint32_t TextEngine::layout_build_count() const {
 }
 
 TextEngineStats TextEngine::stats() const {
-    if (!state_->atlas || !state_->atlas->atlas)
+    if (!state_->atlas || !state_->atlas->valid())
         return {};
     const auto scratch = skb_temp_alloc_stats(state_->temporary);
     TextEngineStats result{};
@@ -1007,19 +1014,21 @@ TextEngineStats TextEngine::stats() const {
     result.scale_generation = state_->scale_generation;
     SharedGlyphAtlas &shared = *state_->atlas;
     std::lock_guard<std::mutex> lock(shared.mutex);
-    const int count = skb_image_atlas_get_texture_count(shared.atlas);
-    result.atlas_pages = static_cast<uint64_t>(count);
-    for (int index = 0; index < count; ++index) {
-        if (static_cast<std::size_t>(index) >= shared.texture_ids.size() ||
-            !shared.texture_ids[index].value)
-            continue;
-        const auto snapshot = skb_image_atlas_peek_texture_dirty(shared.atlas, index);
-        if (!snapshot.pixels)
-            continue;
-        const uint64_t bytes_per_pixel =
-            snapshot.format == SKB_IMAGE_ATLAS_FORMAT_RGBA8_PREMULTIPLIED ? 4 : 1;
-        result.atlas_bytes +=
-            static_cast<uint64_t>(snapshot.width) * snapshot.height * bytes_per_pixel;
+    for (const auto &group : shared.groups) {
+        const int count = skb_image_atlas_get_texture_count(group->atlas);
+        result.atlas_pages += static_cast<uint64_t>(count);
+        for (int index = 0; index < count; ++index) {
+            if (static_cast<std::size_t>(index) >= group->texture_ids.size() ||
+                !group->texture_ids[index].value)
+                continue;
+            const auto snapshot = skb_image_atlas_peek_texture_dirty(group->atlas, index);
+            if (!snapshot.pixels)
+                continue;
+            const uint64_t bytes_per_pixel =
+                snapshot.format == SKB_IMAGE_ATLAS_FORMAT_RGBA8_PREMULTIPLIED ? 4 : 1;
+            result.atlas_bytes +=
+                static_cast<uint64_t>(snapshot.width) * snapshot.height * bytes_per_pixel;
+        }
     }
     return result;
 }

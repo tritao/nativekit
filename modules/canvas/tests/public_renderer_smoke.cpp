@@ -828,10 +828,10 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
         const auto render_glyph = [&](float font_size, float zoom,
                                       std::vector<uint8_t> &pixels,
                                       const std::array<float, 4> &linear = {1, 0, 0, 1},
-                                      float shift = 0.0f) {
+                                      float shift = 0.0f, const char *text = "H") {
             nkcanvas_resource glyph{};
             nkcanvas_display_list glyph_list{};
-            bool ok = nkcanvas_text_layout_create(fonts, "H", 100.0f, font_size, &glyph) == NKCANVAS_OK &&
+            bool ok = nkcanvas_text_layout_create(fonts, text, 400.0f, font_size, &glyph) == NKCANVAS_OK &&
                       nkcanvas_display_list_create(&glyph_list) == NKCANVAS_OK;
             std::vector<uint8_t> glyph_commands;
             append(glyph_commands, nkcanvas_transform_command{
@@ -865,6 +865,26 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
                         !render_glyph(60.0f, 1.1f, zoomed, {1, 0, 0, 1}, 0.3f) || zoomed != native)) {
             std::fprintf(stderr, "large glyph at a fractional zoom is not aligned to pixels\n");
             result = 24;
+        }
+        // Evict the 66px glyph while its collection stays alive. Renderer page
+        // counts include GPU mirrors, and the device's live images must plateau too.
+        nkcanvas_renderer_stats warm{}, pressure{};
+        for (int i = 0; !result && i < 20; ++i) {
+            if (!render_glyph(72.0f + 8 * i, 1, zoomed, {1, 0, 0, 1}, 0, i % 2 ? "Ay" : "Bz") ||
+                nkcanvas_renderer_get_stats(renderer, &pressure) != NKCANVAS_OK ||
+                pressure.text.atlas_pages > 8 ||
+                (i > 9 && pressure.gpu.images_live > warm.gpu.images_live)) {
+                std::fprintf(stderr, "glyph atlas churn leaked pages or images at step %d\n", i);
+                result = 33;
+            }
+            if (i == 9) warm = pressure;
+        }
+        nkcanvas_renderer_stats replay{};
+        if (!result && (!render_glyph(60.0f, 1.1f, zoomed) || zoomed != native ||
+                        nkcanvas_renderer_get_stats(renderer, &replay) != NKCANVAS_OK ||
+                        replay.text.atlas_rebuilds <= pressure.text.atlas_rebuilds)) {
+            std::fprintf(stderr, "evicted glyph was not rebuilt with identical pixels\n");
+            result = 33;
         }
         // Rotation and nonuniform transforms must preserve raster resolution
         // and interpolate scaled geometry, even when workbench zoom is 100%.

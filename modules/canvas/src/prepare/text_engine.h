@@ -267,7 +267,7 @@ struct AtlasUpload {
     bool dirty = false;
     uint32_t generation = 0;
     uint64_t dirty_epoch = 0;
-    // Tracks source lifetime for renderer cache retirement; pixels remain engine-owned.
+    // Tracks source lifetime for renderer cache retirement; holds the source group through upload.
     std::shared_ptr<const void> owner;
 };
 
@@ -450,6 +450,8 @@ class NKCANVAS_INTERNAL_API TextEngine {
     /** Identifier of the layout that prepare_glyphs() prepares; zero when none is active. */
     TextLayoutId active_layout_id() const;
     uint32_t layout_build_count() const;
+    // A queued frame must still be able to upload its pages when the worker runs.
+    std::shared_ptr<const void> pin_atlas() const;
     uint32_t atlas_texture_count() const;
     uint32_t scale_generation() const;
     TextEngineStats stats() const;

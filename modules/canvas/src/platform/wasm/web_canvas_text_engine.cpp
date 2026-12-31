@@ -1890,6 +1890,8 @@ bool TextEngine::resource_limited() const {
 TextLayoutMutability TextEngine::layout_mutability() const {
     return state_ ? state_->mutability : TextLayoutMutability::Editable;
 }
+std::shared_ptr<const void> TextEngine::pin_atlas() const { return {}; }
+
 uint64_t TextEngine::atlas_generation_key() const {
     return state_ ? state_->atlas.atlas_generation_key : 0;
 }

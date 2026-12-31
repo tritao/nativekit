@@ -29,21 +29,44 @@ struct SystemFontFallbackState {
     std::unordered_map<uint64_t, skb_font_handle_t> codepoints;
 };
 
-struct SharedGlyphAtlas {
-    // Guards all access to `atlas`, `rasterizer`, `texture_ids`, and `identity_exhausted`.
-    mutable std::mutex mutex;
-    skb_rasterizer_t *rasterizer = nullptr;
+// Skribidi owns the packer and all textures as a unit. Group nearby device sizes so
+// zoom churn can retire whole units without discarding ordinary shared UI glyphs.
+struct GlyphAtlasGroup {
+    explicit GlyphAtlasGroup(int size_band);
+    ~GlyphAtlasGroup();
+    GlyphAtlasGroup(const GlyphAtlasGroup &) = delete;
+    GlyphAtlasGroup &operator=(const GlyphAtlasGroup &) = delete;
+
+    int band;
     skb_image_atlas_t *atlas = nullptr;
     std::vector<AtlasTextureId> texture_ids;
-    std::shared_ptr<const void> owner = std::make_shared<int>(0);
+    uint64_t last_use = 0;
+    size_t first_frame_pages = 0;
     bool identity_exhausted = false;
+};
+
+struct SharedGlyphAtlas {
+    // All group access, including recency updates and retirement, holds this mutex.
+    mutable std::mutex mutex;
+    skb_rasterizer_t *rasterizer = nullptr;
+    std::vector<std::shared_ptr<GlyphAtlasGroup>> groups;
+    uint64_t clock = 0;
+    uint64_t previous_upload = 0;
+    uint64_t last_upload = 0;
+    std::shared_ptr<const void> queued = std::make_shared<int>(0);
+    bool identity_exhausted = false;
+
+    bool needs_rebuild(const GlyphAtlasGroup &group) const;
+    GlyphAtlasGroup *select(float device_size, bool rasterize);
+    void trim();
+    size_t page_count() const;
 
     SharedGlyphAtlas();
     ~SharedGlyphAtlas();
     SharedGlyphAtlas(const SharedGlyphAtlas &) = delete;
     SharedGlyphAtlas &operator=(const SharedGlyphAtlas &) = delete;
 
-    bool valid() const { return rasterizer && atlas; }
+    bool valid() const { return rasterizer != nullptr; }
 };
 
 struct FontCollection::State {

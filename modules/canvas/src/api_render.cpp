@@ -256,6 +256,7 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
                     if (success)
                         success = renderer_impl->uploadAtlases(*engine);
             }
+            submission.atlas_pins.clear();
             render_cost.mark(2);
             if (success) {
                 failed_stage = nullptr;
@@ -410,6 +411,8 @@ nkcanvas_result dispatch_render_submission(
         ++renderer_slot.steps_to_run;
         submission->counted = true;
     }
+    for (auto *engine : submission->text_engines)
+        submission->atlas_pins.push_back(engine->pin_atlas());
     for (auto *lock : locks)
         lock->unlock();
     if (out_step)

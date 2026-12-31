@@ -70,7 +70,7 @@ void append_quad(const skb_quad_t &quad, const skb_image_t &atlas, PreparedGlyph
 }
 
 struct RenderGlyphContext {
-    TextEngine::State *state = nullptr;
+    GlyphAtlasGroup *group = nullptr;
     skb_font_collection_t *font_collection = nullptr;
     const skb_layout_t *layout = nullptr;
     float origin_x = 0.0f;
@@ -109,10 +109,10 @@ skb_quad_t solid_pattern_quad(skb_image_atlas_t *atlas, float pixel_scale, Glyph
 }
 
 // The batch a quad is drawn in: the last one when it shares its atlas page and mode.
-// Caller must hold render.state->atlas->mutex.
+// Caller must hold the collection atlas mutex.
 GlyphBatch *batch_for_quad(RenderGlyphContext &render, const skb_quad_t &quad) {
     const GlyphMode actual_mode = quad_mode(quad, render.requested_mode);
-    const SharedGlyphAtlas &shared = *render.state->atlas;
+    const GlyphAtlasGroup &shared = *render.group;
     if (quad.texture_idx >= shared.texture_ids.size())
         return nullptr;
     const AtlasTextureId atlas_id = shared.texture_ids[quad.texture_idx];
@@ -130,12 +130,12 @@ GlyphBatch *batch_for_quad(RenderGlyphContext &render, const skb_quad_t &quad) {
 }
 
 // A solid rectangle in layout coordinates, as a quad over the solid pattern's middle texel.
-// Caller must hold render.state->atlas->mutex.
+// Caller must hold the collection atlas mutex.
 bool append_solid_quad(RenderGlyphContext &render, float x, float y, float width, float height,
                        GlyphQuadKind kind, int32_t start, int32_t end) {
     if (!(width > 0.0f) || !(height > 0.0f))
         return true;
-    skb_image_atlas_t *const shared_atlas = render.state->atlas->atlas;
+    skb_image_atlas_t *const shared_atlas = render.group->atlas;
     skb_quad_t solid = solid_pattern_quad(shared_atlas, render.pixel_scale, render.requested_mode);
     if (solid.flags & SKB_QUAD_IS_EMPTY)
         return false;
@@ -285,7 +285,7 @@ bool append_render_glyph(const skb_layout_render_glyph_t *glyph, void *context) 
                 : 0u,
             glyph->offset_x, glyph->offset_y);
     }
-    skb_image_atlas_t *const shared_atlas = render.state->atlas->atlas;
+    skb_image_atlas_t *const shared_atlas = render.group->atlas;
     skb_quad_t quad = skb_image_atlas_get_glyph_quad(
         shared_atlas, render.origin_x + glyph->offset_x, render.origin_y + glyph->offset_y,
         render.pixel_scale, render.font_collection, glyph->font_handle, glyph->glyph_id,
@@ -390,10 +390,10 @@ void retain_publication(TextEngine::State &state, uint64_t key,
 
 struct AtlasStatsDelta {
     TextEngine::State &engine;
-    const SharedGlyphAtlas &shared;
+    const GlyphAtlasGroup &shared;
     skb_image_atlas_stats_t before;
 
-    AtlasStatsDelta(TextEngine::State &engine_state, const SharedGlyphAtlas &shared_atlas)
+    AtlasStatsDelta(TextEngine::State &engine_state, const GlyphAtlasGroup &shared_atlas)
         : engine(engine_state), shared(shared_atlas),
           before(skb_image_atlas_get_stats(shared_atlas.atlas)) {}
 
@@ -414,7 +414,7 @@ struct AtlasStatsDelta {
 namespace text_engine_detail {
 
 void atlas_texture_created(skb_image_atlas_t *, uint8_t texture_index, void *context) {
-    auto &shared = *static_cast<SharedGlyphAtlas *>(context);
+    auto &shared = *static_cast<GlyphAtlasGroup *>(context);
     if (shared.texture_ids.size() <= texture_index)
         shared.texture_ids.resize(static_cast<size_t>(texture_index) + 1);
     const auto id = atlas_texture_ids.allocate();
@@ -424,6 +424,65 @@ void atlas_texture_created(skb_image_atlas_t *, uint8_t texture_index, void *con
 }
 
 } // namespace text_engine_detail
+
+// A frame can legitimately draw more than the cache budget. Only reclaim groups
+// untouched since the previous frame began, so a stable large scene stays hot.
+static constexpr size_t kAtlasPageBudget = 8;
+
+size_t SharedGlyphAtlas::page_count() const {
+    size_t pages = 0;
+    for (const auto &group : groups)
+        pages += group->texture_ids.size();
+    return pages;
+}
+
+void SharedGlyphAtlas::trim() {
+    if (queued.use_count() > 1)
+        return;
+    size_t pages = page_count();
+    while (pages > kAtlasPageBudget) {
+        const auto oldest = std::min_element(groups.begin(), groups.end(),
+            [](const auto &a, const auto &b) { return a->last_use < b->last_use; });
+        if (oldest == groups.end() || (*oldest)->last_use > previous_upload)
+            break;
+        pages -= (*oldest)->texture_ids.size();
+        groups.erase(oldest);
+    }
+}
+
+bool SharedGlyphAtlas::needs_rebuild(const GlyphAtlasGroup &group) const {
+    // A single band can also fill up (e.g. scrolling through CJK). Rebuild it on
+    // the next preparation after it grows past budget. Allow the initial frame's
+    // footprint so a large, stable scene never rebuilds on every frame.
+    return group.texture_ids.size() > std::max(kAtlasPageBudget, group.first_frame_pages) &&
+           group.last_use <= last_upload && queued.use_count() == 1;
+}
+
+GlyphAtlasGroup *SharedGlyphAtlas::select(float device_size, bool rasterize) {
+    // Match Skribidi's size ceiling. Keep common text together, then use 8px bands.
+    const int band = static_cast<int>(std::clamp(device_size, 32.0f, 256.0f)) / 8;
+    auto found = std::find_if(groups.begin(), groups.end(),
+                              [band](const auto &group) { return group->band == band; });
+    if (rasterize && found != groups.end() && needs_rebuild(**found)) {
+        groups.erase(found);
+        found = groups.end();
+    }
+    if (found == groups.end()) {
+        if (!rasterize)
+            return nullptr;
+        auto group = std::make_shared<GlyphAtlasGroup>(band);
+        if (!group->atlas)
+            return nullptr;
+        groups.push_back(std::move(group));
+        found = std::prev(groups.end());
+    }
+    (*found)->last_use = ++clock;
+    return found->get();
+}
+
+std::shared_ptr<const void> TextEngine::pin_atlas() const {
+    return state_->atlas ? state_->atlas->queued : nullptr;
+}
 
 bool TextEngine::prepare_glyphs(float origin_x, float origin_y, float pixel_scale, GlyphMode mode,
                                 PreparedGlyphs &output, const TextPaintRuns &paint) {
@@ -710,17 +769,24 @@ bool TextEngine::prepare_glyphs_internal(TextLayoutId id, float origin_x, float 
         return false;
     SharedGlyphAtlas &shared = *state_->atlas;
     std::lock_guard<std::mutex> atlas_lock(shared.mutex);
-    AtlasStatsDelta stats_delta(*state_, shared);
+    auto *group = shared.select(retained->options.font_size * pixel_scale,
+                                preparation == GlyphPreparation::Rasterize);
+    if (!group)
+        return false;
+    AtlasStatsDelta stats_delta(*state_, *group);
     const skb_range_t lines =
         line_index < 0 ? skb_range_t{0, skb_layout_get_lines_count(retained->layout.get())}
                        : skb_range_t{line_index, end_line < 0 ? line_index + 1 : end_line};
     if (preparation == GlyphPreparation::Rasterize)
-        solid_pattern_quad(shared.atlas, pixel_scale, mode);
+        solid_pattern_quad(group->atlas, pixel_scale, mode);
     if (preparation == GlyphPreparation::Rasterize &&
-        !skb_layout_prepare_glyphs_range(retained->layout.get(), lines, shared.atlas,
+        !skb_layout_prepare_glyphs_range(retained->layout.get(), lines, group->atlas,
                                          state_->temporary, shared.rasterizer, pixel_scale,
                                          raster_mode(mode)))
         return false;
+    shared.identity_exhausted |= group->identity_exhausted;
+    if (preparation == GlyphPreparation::Rasterize)
+        shared.trim();
     if (debug_glyphs() && retained->options.font_size == 18.0f) {
         const int32_t count = skb_layout_get_text_count(retained->layout.get());
         std::fprintf(stderr, "text properties:");
@@ -733,7 +799,7 @@ bool TextEngine::prepare_glyphs_internal(TextLayoutId id, float origin_x, float 
         }
         std::fprintf(stderr, "\n");
     }
-    RenderGlyphContext render{state_,
+    RenderGlyphContext render{group,
                               state_->font_collection->state_->fonts,
                               retained->layout.get(),
                               origin_x - line_x,
@@ -818,7 +884,7 @@ bool TextEngine::prepare_glyphs_internal(TextLayoutId id, float origin_x, float 
 
 bool TextEngine::prepared_glyphs_current(const PreparedGlyphs &glyphs) const {
     const auto *layout = find_layout(*state_, glyphs.layout_id);
-    if (!state_->atlas || !state_->atlas->atlas || !layout ||
+    if (!state_->atlas || !state_->atlas->valid() || !layout ||
         glyphs.grid_revision != layout->grid_revision)
         return false;
     if (glyphs.line_revision != 0) {
@@ -829,20 +895,24 @@ bool TextEngine::prepared_glyphs_current(const PreparedGlyphs &glyphs) const {
             return false;
     } else if (glyphs.layout_generation != skb_layout_get_generation(layout->layout.get()))
         return false;
-    const SharedGlyphAtlas &shared = *state_->atlas;
+    SharedGlyphAtlas &shared = *state_->atlas;
     std::lock_guard<std::mutex> atlas_lock(shared.mutex);
-    const int count = skb_image_atlas_get_texture_count(shared.atlas);
     for (const auto &batch : glyphs.batches) {
         bool found = false;
-        for (int index = 0; index < count; ++index) {
-            if (static_cast<std::size_t>(index) >= shared.texture_ids.size() ||
-                shared.texture_ids[index].value != batch.atlas.value)
-                continue;
-            found = true;
-            if (skb_image_atlas_get_texture_generation(shared.atlas, index) !=
-                batch.atlas_generation)
-                return false;
-            break;
+        for (const auto &group : shared.groups) {
+            for (size_t i = 0; i < group->texture_ids.size(); ++i) {
+                if (group->texture_ids[i].value != batch.atlas.value)
+                    continue;
+                if (shared.needs_rebuild(*group) ||
+                    skb_image_atlas_get_texture_generation(group->atlas, static_cast<int>(i)) !=
+                        batch.atlas_generation)
+                    return false;
+                group->last_use = ++shared.clock;
+                found = true;
+                break;
+            }
+            if (found)
+                break;
         }
         if (!found)
             return false;
@@ -851,10 +921,10 @@ bool TextEngine::prepared_glyphs_current(const PreparedGlyphs &glyphs) const {
 }
 
 uint32_t TextEngine::atlas_texture_count() const {
-    if (!state_->atlas || !state_->atlas->atlas)
+    if (!state_->atlas || !state_->atlas->valid())
         return 0;
     std::lock_guard<std::mutex> atlas_lock(state_->atlas->mutex);
-    return static_cast<uint32_t>(skb_image_atlas_get_texture_count(state_->atlas->atlas));
+    return static_cast<uint32_t>(state_->atlas->page_count());
 }
 
 uint32_t TextEngine::scale_generation() const {
@@ -867,17 +937,19 @@ std::vector<AtlasUpload> TextEngine::pending_atlas_uploads() const {
 
 uint64_t TextEngine::atlas_generation_key() const {
     uint64_t key = 0;
-    if (!state_->atlas || !state_->atlas->atlas)
+    if (!state_->atlas || !state_->atlas->valid())
         return key;
     const SharedGlyphAtlas &shared = *state_->atlas;
     std::lock_guard<std::mutex> atlas_lock(shared.mutex);
-    const int count = skb_image_atlas_get_texture_count(shared.atlas);
-    for (int index = 0; index < count; ++index) {
-        if (static_cast<std::size_t>(index) >= shared.texture_ids.size())
-            continue;
-        key = key * UINT64_C(1099511628211) ^ shared.texture_ids[index].value;
-        key = key * UINT64_C(1099511628211) ^
-              skb_image_atlas_get_texture_generation(shared.atlas, index);
+    for (const auto &group : shared.groups) {
+        const int count = skb_image_atlas_get_texture_count(group->atlas);
+        for (int index = 0; index < count; ++index) {
+            if (static_cast<std::size_t>(index) >= group->texture_ids.size())
+                continue;
+            key = key * UINT64_C(1099511628211) ^ group->texture_ids[index].value;
+            key = key * UINT64_C(1099511628211) ^
+                  skb_image_atlas_get_texture_generation(group->atlas, index);
+        }
     }
     return key;
 }
@@ -896,57 +968,73 @@ bool TextEngine::prepare_glyph_atlas(TextLayoutId id, int32_t line_index, float 
                                   : skb_range_t{line_index, line_index + 1};
     SharedGlyphAtlas &shared = *state_->atlas;
     std::lock_guard<std::mutex> atlas_lock(shared.mutex);
-    AtlasStatsDelta stats_delta(*state_, shared);
+    auto *group = shared.select(layout->options.font_size * raster_scale.value, true);
+    if (!group)
+        return false;
+    AtlasStatsDelta stats_delta(*state_, *group);
     // Kept resident with every rasterization, so a later publication of marks and decorations
     // finds its pixels.
-    solid_pattern_quad(shared.atlas, raster_scale.value, mode);
+    solid_pattern_quad(group->atlas, raster_scale.value, mode);
     const bool prepared = skb_layout_prepare_glyphs_range(
-        layout->layout.get(), lines, shared.atlas, state_->temporary, shared.rasterizer,
+        layout->layout.get(), lines, group->atlas, state_->temporary, shared.rasterizer,
         raster_scale.value, raster_mode(mode));
+    shared.identity_exhausted |= group->identity_exhausted;
+    shared.trim();
     return prepared && !shared.identity_exhausted;
 }
 
 std::vector<AtlasUpload> TextEngine::atlas_uploads(bool include_clean) const {
     std::vector<AtlasUpload> uploads;
-    if (!state_->atlas || !state_->atlas->atlas)
+    if (!state_->atlas || !state_->atlas->valid())
         return uploads;
-    const SharedGlyphAtlas &shared = *state_->atlas;
+    SharedGlyphAtlas &shared = *state_->atlas;
     std::lock_guard<std::mutex> atlas_lock(shared.mutex);
-    const int count = skb_image_atlas_get_texture_count(shared.atlas);
-    for (int index = 0; index < count; ++index) {
-        if (static_cast<std::size_t>(index) >= shared.texture_ids.size())
-            continue;
-        const auto snapshot = skb_image_atlas_peek_texture_dirty(shared.atlas, index);
-        const skb_rect2i_t dirty = snapshot.dirty;
-        const bool is_dirty = !skb_rect2i_is_empty(dirty);
-        if (!is_dirty && !include_clean)
-            continue;
-        const AtlasTextureId texture = shared.texture_ids[index];
-        if (!snapshot.pixels || !texture.value)
-            continue;
-        const uint8_t bytes_per_pixel =
-            snapshot.format == SKB_IMAGE_ATLAS_FORMAT_RGBA8_PREMULTIPLIED ? 4 : 1;
-        uploads.push_back({texture, static_cast<uint8_t>(index), atlas_format(snapshot.format),
-                           bytes_per_pixel, snapshot.width, snapshot.height, snapshot.stride_bytes,
-                           is_dirty ? dirty.x : 0, is_dirty ? dirty.y : 0,
-                           is_dirty ? dirty.width : snapshot.width,
-                           is_dirty ? dirty.height : snapshot.height, snapshot.pixels, is_dirty,
-                           snapshot.texture_generation, snapshot.epoch, shared.owner});
+    for (const auto &group : shared.groups) {
+        if (!group->first_frame_pages)
+            group->first_frame_pages = group->texture_ids.size();
+        const int count = skb_image_atlas_get_texture_count(group->atlas);
+        for (int index = 0; index < count; ++index) {
+            if (static_cast<std::size_t>(index) >= group->texture_ids.size())
+                continue;
+            const auto snapshot = skb_image_atlas_peek_texture_dirty(group->atlas, index);
+            const skb_rect2i_t dirty = snapshot.dirty;
+            const bool is_dirty = !skb_rect2i_is_empty(dirty);
+            if (!is_dirty && !include_clean)
+                continue;
+            const AtlasTextureId texture = group->texture_ids[index];
+            if (!snapshot.pixels || !texture.value)
+                continue;
+            const uint8_t bytes_per_pixel =
+                snapshot.format == SKB_IMAGE_ATLAS_FORMAT_RGBA8_PREMULTIPLIED ? 4 : 1;
+            uploads.push_back({texture, static_cast<uint8_t>(index), atlas_format(snapshot.format),
+                               bytes_per_pixel, snapshot.width, snapshot.height, snapshot.stride_bytes,
+                               is_dirty ? dirty.x : 0, is_dirty ? dirty.y : 0,
+                               is_dirty ? dirty.width : snapshot.width,
+                               is_dirty ? dirty.height : snapshot.height, snapshot.pixels, is_dirty,
+                               snapshot.texture_generation, snapshot.epoch, group});
+        }
+    }
+    // Several engines in one submission can upload the same collection.
+    if (shared.last_upload != shared.clock) {
+        shared.previous_upload = shared.last_upload;
+        shared.last_upload = shared.clock;
     }
     return uploads;
 }
 
 bool TextEngine::acknowledge_atlas_upload(AtlasTextureId texture, uint64_t dirty_epoch) {
-    if (!state_->atlas || !state_->atlas->atlas || !texture.value || !dirty_epoch)
+    if (!state_->atlas || !state_->atlas->valid() || !texture.value || !dirty_epoch)
         return false;
-    SharedGlyphAtlas &shared = *state_->atlas;
+    const SharedGlyphAtlas &shared = *state_->atlas;
     std::lock_guard<std::mutex> atlas_lock(shared.mutex);
-    const int count = skb_image_atlas_get_texture_count(shared.atlas);
-    for (int index = 0; index < count; ++index) {
-        if (static_cast<std::size_t>(index) >= shared.texture_ids.size() ||
-            shared.texture_ids[index].value != texture.value)
-            continue;
-        return skb_image_atlas_ack_texture_dirty(shared.atlas, index, dirty_epoch);
+    for (const auto &group : shared.groups) {
+        const int count = skb_image_atlas_get_texture_count(group->atlas);
+        for (int index = 0; index < count; ++index) {
+            if (static_cast<std::size_t>(index) >= group->texture_ids.size() ||
+                group->texture_ids[index].value != texture.value)
+                continue;
+            return skb_image_atlas_ack_texture_dirty(group->atlas, index, dirty_epoch);
+        }
     }
     return false;
 }

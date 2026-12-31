@@ -228,6 +228,7 @@ struct RenderSubmission {
     bool render_failed = false;
     /* Counted in its renderer's steps_to_run until it has run, or is released without running. */
     bool counted = false;
+    std::vector<std::shared_ptr<const void>> atlas_pins{};
 };
 
 extern std::mutex lists_mutex;
