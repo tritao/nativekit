@@ -24,7 +24,7 @@ bool FrameResources::bind_path(ResourceId id, const PreparedPath &path, uint32_t
 bool FrameResources::bind_image(ResourceId id, const PreparedTexture &image,
                                 uint64_t content_generation) {
     if (!is_resource_id(id, ResourceKind::Image) || image.width <= 0 || image.height <= 0 ||
-        image.pixels.empty())
+        (image.pixels.empty() && !image.web_source))
         return false;
     images_.bind(id.value) = {&image};
     content_generations_.bind(id.value) = content_generation;

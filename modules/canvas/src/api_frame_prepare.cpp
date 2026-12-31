@@ -675,7 +675,8 @@ bool prepare_image_command(PlanPrepareContext &ctx, nkcanvas::RenderCommand &com
     prepared->type = nkcanvas::PreparedTextureType::Rgba;
     prepared->width = static_cast<int>(image->image_width);
     prepared->height = static_cast<int>(image->image_height);
-    prepared->generation = 1;
+    prepared->generation = image->image_revision;
+    prepared->web_source = image->image_web_source;
     prepared->dirty = true;
     prepared->flags |= nkcanvas::PreparedImageFlags::Premultiplied;
     if (image->image_filter == NKCANVAS_IMAGE_FILTER_NEAREST)
@@ -692,11 +693,14 @@ bool prepare_image_command(PlanPrepareContext &ctx, nkcanvas::RenderCommand &com
     if (ctx.options.scale_to_device)
         command.transform = device_transform(command.transform, ctx.frame_info.pixel_scale);
     ctx.storage.frame_stage = "image: bind";
+    // An invalidated web-source image has new content under the same resource.
+    const uint64_t content = static_cast<uint64_t>(source_resource) |
+                             (static_cast<uint64_t>(prepared_image->web_source ? prepared_image->generation : 0) << 32);
     if (!ctx.frame_resources.bind_image(prepared_id, *prepared_image,
-                                        static_cast<uint64_t>(source_resource)))
+                                        content))
         return false;
     if (!ctx.owned_resources.bind_image(prepared_id, ctx.storage.images.back(),
-                                        static_cast<uint64_t>(source_resource)))
+                                        content))
         ctx.storage.sealable = false;
     return true;
 }

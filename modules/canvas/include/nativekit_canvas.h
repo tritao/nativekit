@@ -1191,6 +1191,18 @@ NKCANVAS_API nkcanvas_result nkcanvas_image_load_memory(
     nkcanvas_image_filter filter, uint32_t *out_width NKCANVAS_OUT,
     uint32_t *out_height NKCANVAS_OUT, nkcanvas_resource *out_image NKCANVAS_OUT);
 
+/**
+ * Creates an RGBA8 image whose pixels the embedding web page holds: `Module.nkImageSources[source]`,
+ * an ImageBitmap of this size, uploaded to the texture without a CPU copy when the image is next
+ * drawn after nkcanvas_image_invalidate(). `source` is not zero. There is no
+ * web page off the web, where this returns NKCANVAS_ERROR_INVALID_ARGUMENT.
+ */
+NKCANVAS_API nkcanvas_result nkcanvas_image_create_web_source(
+    uint32_t width, uint32_t height, uint32_t source, nkcanvas_resource *out_image NKCANVAS_OUT);
+
+/** Uploads a web-source image's source again when it is next drawn. */
+NKCANVAS_API nkcanvas_result nkcanvas_image_invalidate(nkcanvas_resource image);
+
 /** Imports a sampled NativeKit graphics image as a compositable Canvas surface. */
 NKCANVAS_API nkcanvas_result nkcanvas_graphics_surface_create(
     nk_graphics_image image, nkcanvas_resource *out_surface NKCANVAS_OUT);

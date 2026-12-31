@@ -311,6 +311,26 @@ bool scissor_rect(bool enabled, float x, float y, float width, float height,
 bool upload_texture(CanvasRendererImpl::State &state, const PreparedTexture &source,
                     CanvasRendererImpl::State::PaintImage &image) {
     image.last_used_frame = state.frame_serial;
+#if defined(__EMSCRIPTEN__)
+    if (source.web_source) {
+        const bool created = !image.image;
+        if (created) {
+            PreparedTexture blank = source;
+            blank.web_source = 0;
+            blank.pixels.assign(static_cast<size_t>(source.width) * source.height * 4, 0);
+            if (!upload_texture(state, blank, image))
+                return false;
+        }
+        if (created || image.generation != source.generation) {
+            if (!gpu_result(state, nkgpu_image_update_web_source(state.renderer, image.image,
+                                                                 source.web_source)))
+                return false;
+            image.generation = source.generation;
+            ++state.stats.image_uploads;
+        }
+        return true;
+    }
+#endif
     if (!image.image) {
         const uint32_t bytes_per_pixel = source.type == PreparedTextureType::Rgba ? 4 : 1;
         const auto format = source.type == PreparedTextureType::Rgba ? NKGPU_IMAGEFORMAT_RGBA8
@@ -701,7 +721,7 @@ bool CanvasRendererImpl::drawImage(const PreparedTexture &image, float x, float 
                                    float height, const float transform[6], float opacity) {
     if (!state_->in_pass || !transform || !std::isfinite(opacity) || opacity < 0.0f ||
         opacity > 1.0f || image.width <= 0 || image.height <= 0 ||
-        image.type != PreparedTextureType::Rgba || image.pixels.empty())
+        image.type != PreparedTextureType::Rgba || (image.pixels.empty() && !image.web_source))
         return fail(*state_, "invalid image draw");
     auto &gpu_image = state_->images[image.token];
     if (!upload_texture(*state_, image, gpu_image))

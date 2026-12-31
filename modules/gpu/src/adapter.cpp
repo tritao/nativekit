@@ -26,6 +26,18 @@ EM_JS(int, nkgpu_exclusive_webgl_canvas, (), {
                ? 1
                : 0;
 });
+
+// The texture binding is put back, so Sokol's cache of it stays right.
+EM_JS(void, nkgpu_upload_web_source, (uint32_t texture, uint32_t source, int width, int height), {
+    const sources = Module["nkImageSources"];
+    const bitmap = sources && sources[source];
+    if (!bitmap || bitmap.width !== width || bitmap.height !== height)
+        return;
+    const previous = GLctx.getParameter(GLctx.TEXTURE_BINDING_2D);
+    GLctx.bindTexture(GLctx.TEXTURE_2D, GL.textures[texture]);
+    GLctx.texSubImage2D(GLctx.TEXTURE_2D, 0, 0, 0, GLctx.RGBA, GLctx.UNSIGNED_BYTE, bitmap);
+    GLctx.bindTexture(GLctx.TEXTURE_2D, previous);
+});
 #endif
 
 #include <algorithm>
@@ -4525,6 +4537,26 @@ nkgpu_result nkgpu_image_update(nkgpu_renderer r, nkgpu_image h, uint32_t x, uin
         static_cast<uint64_t>(width) * height * bytes_per_pixel;
     return NKGPU_OK;
 }
+#if defined(__EMSCRIPTEN__)
+nkgpu_result nkgpu_image_update_web_source(nkgpu_renderer r, nkgpu_image h, uint32_t source) {
+    auto *image = image_pool.get(h);
+    if (!renderer_pool.get(r) || !image || image->value.owner != r)
+        return fail(NKGPU_ERROR_INVALID_HANDLE, "stale or foreign image");
+    if (image->value.format != NKGPU_IMAGEFORMAT_RGBA8 || image->value.usage != NKGPU_IMAGE_SAMPLED)
+        return fail(NKGPU_ERROR_INVALID_ARGUMENT, "a web source updates a sampled RGBA8 image");
+    const nkgpu_result access = require_streaming_resource_access(r);
+    if (access != NKGPU_OK)
+        return access;
+    const nkgpu_result activated = activate_renderer(r);
+    if (activated != NKGPU_OK)
+        return activated;
+    const sg_gl_image_info info = sg_gl_query_image_info(image->value.object);
+    nkgpu_upload_web_source(info.tex[info.active_slot], source, static_cast<int>(image->value.width),
+                            static_cast<int>(image->value.height));
+    return NKGPU_OK;
+}
+#endif
+
 nkgpu_result nkgpu_image_destroy(nkgpu_renderer r, nkgpu_image h) {
     auto *s = image_pool.get(h);
     if (!renderer_pool.get(r) || !s || s->value.owner != r)

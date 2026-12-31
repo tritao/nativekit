@@ -30,6 +30,19 @@ void (*remove_drop_handlers)(const char *) noexcept = nullptr;
 void (*remove_device_orientation)() noexcept = nullptr;
 } // namespace nk::web_host_hooks
 
+// clang-format off
+EM_JS(int, nk_web_in_worker, (), { return typeof document === "undefined" ? 1 : 0; });
+// Emscripten finds a canvas by selector in the document; without one, by this table.
+EM_JS(int, nk_web_adopt_worker_canvas, (const char *selector), {
+    const canvas = Module["canvas"];
+    if (!canvas)
+        return 0;
+    specialHTMLTargets[UTF8ToString(selector)] = canvas;
+    return 1;
+});
+EM_JS_DEPS(nativekit_web_worker, "$specialHTMLTargets");
+// clang-format on
+
 namespace {
 
 struct HostState {
@@ -42,6 +55,9 @@ struct HostState {
     nk::web::CanvasSize measured_size{};
     int32_t requested_width = 300;
     int32_t requested_height = 150;
+    // Worker hosts only: what the page last told us, and whether a text field wants committed text.
+    double injected_scale = 1.0;
+    bool text_input_active = false;
 };
 
 std::unordered_map<uint32_t, std::unique_ptr<HostState>> host_states;
@@ -60,6 +76,13 @@ bool focus_callback_installed = false;
 constexpr int k_appearance_supported = 1;
 constexpr int k_appearance_dark = 1 << 1;
 constexpr int k_appearance_high_contrast = 1 << 2;
+
+// A host in a Web Worker draws to an OffscreenCanvas with no DOM around it: the page that owns the worker shows the
+// pixels and sends the input, through Module.nkInput (nk_web_install_worker_input).
+bool headless() noexcept {
+    static const bool value = nk_web_in_worker() != 0;
+    return value;
+}
 
 HostState *state_from_user_data(void *user_data) {
     return static_cast<HostState *>(user_data);
@@ -2691,6 +2714,106 @@ EM_JS(void, nk_web_remove_wheel_handler, (const char *selector_ptr), {
 });
 // clang-format on
 
+extern "C" void nk_web_host_canvas_resize(uint32_t route);
+
+extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_inject_pointer(uint32_t route, int type, double x, double y, int button,
+                                                          int buttons, uint32_t mods) {
+    auto *state = state_for_route(route);
+    if (!state || !state->callbacks.pointer)
+        return;
+    nk::web::PointerEvent pointer{};
+    pointer.type = type == 1   ? nk::web::PointerEventType::down
+                   : type == 2 ? nk::web::PointerEventType::up
+                   : type == 3 ? nk::web::PointerEventType::enter
+                   : type == 4 ? nk::web::PointerEventType::leave
+                               : nk::web::PointerEventType::move;
+    pointer.button = button;
+    pointer.buttons = buttons;
+    pointer.modifiers = mods;
+    pointer.x = x;
+    pointer.y = y;
+    state->callbacks.pointer(pointer, state->user_data);
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_inject_key(uint32_t route, int down, int key_code, int location,
+                                                      uint32_t mods, int repeat) {
+    nk_web_host_text_input_key(route, key_code, location, mods, repeat, down);
+}
+
+// Typed or pasted text: a commit to the focused text field, else one character event for each code point.
+extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_inject_text(uint32_t route, const char *text) {
+    auto *state = state_for_route(route);
+    if (!state || !text)
+        return;
+    if (state->text_input_active) {
+        nk_web_host_text_input_event(route, static_cast<int>(nk::web::TextInputEventType::commit), text, 0, 0);
+        return;
+    }
+    if (!state->callbacks.key)
+        return;
+    const auto *bytes = reinterpret_cast<const unsigned char *>(text);
+    while (*bytes) {
+        uint32_t code = *bytes++;
+        const int extra = code >= 0xf0 ? 3 : code >= 0xe0 ? 2 : code >= 0xc0 ? 1 : 0;
+        if (extra)
+            code &= 0x3fu >> extra;
+        for (int index = 0; index < extra && (*bytes & 0xc0) == 0x80; ++index)
+            code = (code << 6) | (*bytes++ & 0x3fu);
+        nk::web::KeyEvent key{};
+        key.type = nk::web::KeyEventType::character;
+        key.char_code = code;
+        state->callbacks.key(key, state->user_data);
+    }
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_inject_resize(uint32_t route, int width, int height, double scale) {
+    auto *state = state_for_route(route);
+    if (!state || width <= 0 || height <= 0)
+        return;
+    state->requested_width = width;
+    state->requested_height = height;
+    state->injected_scale = scale > 0.0 ? scale : 1.0;
+    nk_web_host_canvas_resize(route);
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_inject_focus(uint32_t route, int focused) {
+    auto *state = state_for_route(route);
+    if (state && state->callbacks.focus)
+        state->callbacks.focus(focused != 0, state->user_data);
+}
+
+// clang-format off
+EM_JS(void, nk_web_install_worker_input, (int route), {
+    const send = (name, types, values) => {
+        ccall(name, null, ["number"].concat(types), [route].concat(values));
+        if (typeof Module["haxeonWake"] === "function")
+            Module["haxeonWake"]();
+    };
+    const six = ["number", "number", "number", "number", "number", "number"];
+    Module["nkInput"] = {
+        "pointer": (type, x, y, button, buttons, mods) =>
+            send("nk_web_inject_pointer", six, [type, x, y, button, buttons, mods]),
+        "wheel": (x, y, dx, dy, mode, mods) => send("nk_web_host_wheel", six, [x, y, dx, dy, mode, mods]),
+        "key": (down, code, location, mods, repeat) =>
+            send("nk_web_inject_key", ["number", "number", "number", "number", "number"],
+                 [down, code, location, mods, repeat]),
+        "text": value => send("nk_web_inject_text", ["string"], [value]),
+        "resize": (width, height, scale) =>
+            send("nk_web_inject_resize", ["number", "number", "number"], [width, height, scale]),
+        "focus": focused => send("nk_web_inject_focus", ["number"], [focused])
+    };
+});
+
+// What a worker host asks of its page: the cursor to show, and text to put on the clipboard.
+EM_JS(int, nk_web_tell_page, (const char *hook, const char *value), {
+    const callback = Module[UTF8ToString(hook)];
+    if (typeof callback !== "function")
+        return 0;
+    callback(UTF8ToString(value));
+    return 1;
+});
+// clang-format on
+
 extern "C" EMSCRIPTEN_KEEPALIVE void nk_web_host_canvas_resize(uint32_t route) {
     auto *state = state_for_route(route);
     if (!state)
@@ -3139,12 +3262,16 @@ const char *canvas_selector() noexcept {
 }
 
 bool create_canvas(const char *selector, bool owned, int32_t width, int32_t height) noexcept {
+    if (headless())
+        return selector && *selector && nk_web_adopt_worker_canvas(selector) != 0;
     if (!selector || !*selector || width <= 0 || height <= 0)
         return false;
     return nk_web_create_canvas(selector, width, height, owned ? 1 : 0) != 0;
 }
 
 void destroy_canvas(const char *selector, bool owned) noexcept {
+    if (headless())
+        return;
     if (selector && *selector)
         nk_web_destroy_canvas(selector, owned ? 1 : 0);
 }
@@ -3158,8 +3285,9 @@ bool canvas_size(const char *selector, CanvasSize *out_size) noexcept {
     // Only cache the CSS size when the browser will notify us about layout changes. The
     // device pixel ratio is read every time: it costs no layout, and a change of it alone
     // reaches neither the ResizeObserver nor, under DevTools emulation, the resolution query.
-    const double scale = std::max(1.0, emscripten_get_device_pixel_ratio());
     auto *state = state_for_selector(selector);
+    const double scale = std::max(1.0, headless() ? (state ? state->injected_scale : 1.0)
+                                                  : emscripten_get_device_pixel_ratio());
     if (state && state->measured_size.width > 0 &&
         state->measured_size.scale == static_cast<float>(scale)) {
         *out_size = state->measured_size;
@@ -3167,7 +3295,8 @@ bool canvas_size(const char *selector, CanvasSize *out_size) noexcept {
     }
     double width = 0.0;
     double height = 0.0;
-    if (emscripten_get_element_css_size(selector, &width, &height) != EMSCRIPTEN_RESULT_SUCCESS ||
+    // An OffscreenCanvas has no CSS box: its size is the one the page injected.
+    if (headless() || emscripten_get_element_css_size(selector, &width, &height) != EMSCRIPTEN_RESULT_SUCCESS ||
         width < 1.0 || height < 1.0) {
         width = state ? state->requested_width : 300;
         height = state ? state->requested_height : 150;
@@ -3187,6 +3316,9 @@ bool set_canvas_size(const char *selector, int32_t width, int32_t height) noexce
         return false;
     if (width <= 0 || height <= 0)
         return false;
+    // The page lays a worker host out; what the program asks for does not move it.
+    if (headless())
+        return true;
     if (auto *state = state_for_selector(selector)) {
         state->measured_size = {};
         state->requested_width = width;
@@ -3201,6 +3333,8 @@ bool set_canvas_size(const char *selector, int32_t width, int32_t height) noexce
 
 void set_canvas_size_limits(const char *selector, int32_t min_width, int32_t min_height,
                             int32_t max_width, int32_t max_height) noexcept {
+    if (headless())
+        return;
     if (auto *state = state_for_selector(selector))
         state->measured_size = {};
     nk_web_set_canvas_size_limits(selector, min_width, min_height, max_width, max_height);
@@ -3208,22 +3342,30 @@ void set_canvas_size_limits(const char *selector, int32_t min_width, int32_t min
 
 void set_canvas_aspect_ratio(const char *selector, int32_t numerator,
                              int32_t denominator) noexcept {
+    if (headless())
+        return;
     if (auto *state = state_for_selector(selector))
         state->measured_size = {};
     nk_web_set_canvas_aspect_ratio(selector, numerator, denominator);
 }
 
 void set_canvas_resizable(const char *selector, bool enabled) noexcept {
+    if (headless())
+        return;
     if (auto *state = state_for_selector(selector))
         state->measured_size = {};
     nk_web_set_canvas_resizable(selector, enabled ? 1 : 0);
 }
 
 void set_canvas_opacity(const char *selector, float opacity) noexcept {
+    if (headless())
+        return;
     nk_web_set_canvas_opacity(selector, opacity);
 }
 
 void set_canvas_mouse_passthrough(const char *selector, bool enabled) noexcept {
+    if (headless())
+        return;
     nk_web_set_canvas_mouse_passthrough(selector, enabled ? 1 : 0);
 }
 
@@ -3233,11 +3375,15 @@ bool set_canvas_framebuffer_size(const char *selector, const CanvasSize &size) n
 }
 
 bool set_canvas_visible(const char *selector, bool visible) noexcept {
+    if (headless())
+        return true;
     nk_web_set_canvas_visible(selector, visible ? 1 : 0);
     return true;
 }
 
 bool set_title(const char *title) noexcept {
+    if (headless())
+        return true;
     if (!title)
         return false;
     nk_web_set_document_title(title);
@@ -3247,16 +3393,25 @@ bool set_title(const char *title) noexcept {
 bool set_cursor(const char *selector, const char *cursor) noexcept {
     if (!selector || !cursor)
         return false;
+    if (headless())
+        return nk_web_tell_page("nkOnCursor", cursor) != 0;
     nk_web_set_canvas_cursor(selector, cursor);
     return true;
 }
 
 bool open_url(const char *url) noexcept {
+    if (headless())
+        return false;
     return url && nk_web_open_url(url) != 0;
 }
 
 void configure_text_input(const char *selector, uint32_t route,
                           const TextInputConfig &config) noexcept {
+    if (headless()) {
+        if (auto *state = state_for_route(route))
+            state->text_input_active = config.active;
+        return;
+    }
     nk_web_configure_text_input(
         selector, static_cast<int>(route), config.active ? 1 : 0, static_cast<int>(config.flags),
         static_cast<int>(config.input_type), static_cast<int>(config.action), config.text,
@@ -3277,6 +3432,8 @@ void set_accessibility_tree(const char *selector, uint32_t route, nk_handle surf
                             const std::vector<nk_accessibility_node_id> *removed,
                             const WebAccessibilityActionSpec *actions,
                             uint32_t action_count) noexcept {
+    if (headless())
+        return;
     nk_web_set_accessibility_tree(selector, static_cast<int>(route), static_cast<double>(surface),
                                   width, height, visible, focus, reset, nodes.data(), nodes.size(),
                                   order.data(), order.size(), removed ? removed->data() : nullptr,
@@ -3284,49 +3441,69 @@ void set_accessibility_tree(const char *selector, uint32_t route, nk_handle surf
 }
 
 void clear_accessibility_tree(nk_handle surface) noexcept {
+    if (headless())
+        return;
     nk_web_clear_accessibility_tree(static_cast<double>(surface));
 }
 
 void set_accessibility_visible(nk_handle surface, bool visible) noexcept {
+    if (headless())
+        return;
     nk_web_set_accessibility_visible(static_cast<double>(surface), visible ? 1 : 0);
 }
 
 bool set_clipboard_text(const char *text) noexcept {
+    if (headless())
+        return text && nk_web_tell_page("nkOnClipboard", text) != 0;
     return text && nk_web_set_clipboard_text(text) != 0;
 }
 
 bool set_clipboard_resources(const char *uris) noexcept {
+    if (headless())
+        return false;
     return uris && nk_web_set_clipboard_resources(uris) != 0;
 }
 
 bool set_clipboard_image(uint32_t width, uint32_t height, const uint8_t *pixels,
                          uint32_t pixel_bytes) noexcept {
+    if (headless())
+        return false;
     return pixels && nk_web_set_clipboard_image(width, height, pixels, pixel_bytes) != 0;
 }
 
 bool read_clipboard_text(nk_request_id request) noexcept {
+    if (headless())
+        return false;
     nk_web_read_clipboard_text(static_cast<double>(request));
     return true;
 }
 
 bool read_clipboard_resources(nk_request_id request) noexcept {
+    if (headless())
+        return false;
     nk_web_read_clipboard_resources(static_cast<double>(request));
     return true;
 }
 
 bool read_clipboard_image(nk_request_id request) noexcept {
+    if (headless())
+        return false;
     nk_web_read_clipboard_image(static_cast<double>(request), NK_CLIPBOARD_IMAGE_MAX_DIMENSION,
                                 NK_CLIPBOARD_IMAGE_MAX_PIXELS);
     return true;
 }
 
 bool share(const char *title, const char *text, const char *uris) noexcept {
+    if (headless())
+        return false;
     return title && text && uris && nk_web_share(title, text, uris) != 0;
 }
 
 bool pick_resources(const char *selector, uint32_t route, nk_request_id request, uint32_t kind,
                     bool multiple, const char *title, const char *accept,
                     const char *suggested_name) noexcept {
+    if (headless())
+        return false;
     if (!title || !accept || !suggested_name || request == NK_INVALID_REQUEST_ID)
         return false;
     nk_web_pick_resources(selector, static_cast<int>(route), static_cast<double>(request),
@@ -3338,6 +3515,8 @@ bool pick_resources(const char *selector, uint32_t route, nk_request_id request,
 
 bool show_notification(nk_request_id request, const char *title, const char *body, const char *icon,
                        bool silent) noexcept {
+    if (headless())
+        return false;
     if (!title || !body || !icon || request == NK_INVALID_REQUEST_ID)
         return false;
     return nk_web_show_notification(static_cast<double>(request), title, body, icon, silent ? 1 : 0,
@@ -3377,6 +3556,8 @@ bool has_resource_handle(const char *uri) noexcept {
 }
 
 bool write_resource(const char *uri, const void *data, uint32_t size) noexcept {
+    if (headless())
+        return false;
     if (!uri || (size && !data))
         return false;
     return nk_web_write_resource(uri, data, size) != 0;
@@ -3384,6 +3565,8 @@ bool write_resource(const char *uri, const void *data, uint32_t size) noexcept {
 
 bool commit_resource(const char *uri, const void *data, uint32_t size,
                      nk_request_id request) noexcept {
+    if (headless())
+        return false;
     return uri && (!size || data) && request != NK_INVALID_REQUEST_ID &&
            nk_web_commit_resource(uri, data, size, static_cast<double>(request)) != 0;
 }
@@ -3423,22 +3606,32 @@ bool make_context_current(EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context) noexcept {
 }
 
 bool request_fullscreen(const char *selector) noexcept {
+    if (headless())
+        return false;
     return emscripten_request_fullscreen(selector, EM_TRUE) == EMSCRIPTEN_RESULT_SUCCESS;
 }
 
 bool exit_fullscreen() noexcept {
+    if (headless())
+        return false;
     return emscripten_exit_fullscreen() == EMSCRIPTEN_RESULT_SUCCESS;
 }
 
 bool request_pointer_lock(const char *selector) noexcept {
+    if (headless())
+        return false;
     return emscripten_request_pointerlock(selector, EM_TRUE) == EMSCRIPTEN_RESULT_SUCCESS;
 }
 
 bool exit_pointer_lock() noexcept {
+    if (headless())
+        return false;
     return emscripten_exit_pointerlock() == EMSCRIPTEN_RESULT_SUCCESS;
 }
 
 bool set_pointer_capture(const char *selector, bool captured) noexcept {
+    if (headless())
+        return false;
     return nk_web_set_pointer_capture(selector, captured ? 1 : 0) != 0;
 }
 
@@ -3579,6 +3772,8 @@ bool keep_awake_supported() noexcept {
 }
 
 bool keep_awake_apply(bool enabled) noexcept {
+    if (headless())
+        return false;
     return nk_web_keep_awake_apply(enabled ? 1 : 0) != 0;
 }
 
@@ -3597,6 +3792,12 @@ bool install_callbacks(const char *selector, uint32_t route, const HostCallbacks
     host_states.emplace(route, std::move(state));
     host_states_by_selector.emplace(state_ptr->selector, state_ptr);
 
+    if (headless()) {
+        emscripten_set_webglcontextlost_callback(selector, state_ptr, EM_TRUE, context_callback);
+        emscripten_set_webglcontextrestored_callback(selector, state_ptr, EM_TRUE, context_callback);
+        nk_web_install_worker_input(static_cast<int>(route));
+        return true;
+    }
     if (!resize_callback_installed) {
         emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, EM_TRUE,
                                        resize_callback);
@@ -3645,6 +3846,8 @@ bool install_callbacks(const char *selector, uint32_t route, const HostCallbacks
 }
 
 void set_drop_handlers(const char *selector, uint32_t route, bool enabled) noexcept {
+    if (headless())
+        return;
     if (!selector || !*selector)
         return;
     nk::web_host_hooks::remove_drop_handlers = [](const char *target) noexcept {
@@ -3662,6 +3865,11 @@ void remove_callbacks(const char *selector, uint32_t route) noexcept {
         return;
     auto *state = found->second.get();
     const char *target = selector && *selector ? selector : state->selector.c_str();
+    if (headless()) {
+        host_states_by_selector.erase(state->selector);
+        host_states.erase(found);
+        return;
+    }
     emscripten_set_mousedown_callback(target, state, EM_TRUE, nullptr);
     emscripten_set_mouseup_callback(target, state, EM_TRUE, nullptr);
     emscripten_set_mousemove_callback(target, state, EM_TRUE, nullptr);
@@ -3750,6 +3958,8 @@ void stop_frame_loop() noexcept {
 bool webview_create(uint32_t id, const char *selector, int32_t x, int32_t y, int32_t width,
                     int32_t height, bool visible, nk_webview_flags flags,
                     const char *initial_url) noexcept {
+    if (headless())
+        return false;
     return nk_web_webview_create(id, selector ? selector : "", x, y, width, height, visible ? 1 : 0,
                                  flags, initial_url ? initial_url : "") != 0;
 }

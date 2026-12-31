@@ -126,6 +126,8 @@ struct PreparedTexture {
     PreparedImageFlags flags = PreparedImageFlags::None;
     uint32_t generation = 0;
     bool dirty = false;
+    // Nonzero: the pixels are empty, and the web page's source of this number holds them.
+    uint32_t web_source = 0;
     std::vector<uint8_t> pixels;
 };
 

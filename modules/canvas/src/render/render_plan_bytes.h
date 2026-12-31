@@ -121,7 +121,7 @@ class RenderPlanBytes {
     }
     void write(const PreparedVertex &v) { fields(v.x, v.y, v.u, v.v); }
     void write(const PreparedTexture &v) {
-        fields(v.token, v.type, v.width, v.height, v.flags, v.generation, v.dirty, v.pixels);
+        fields(v.token, v.type, v.width, v.height, v.flags, v.generation, v.dirty, v.web_source, v.pixels);
     }
     void write(const PreparedPathData &v) {
         fields(v.operations(), v.paths(), v.vertices(), v.textures());

@@ -100,6 +100,10 @@ struct ResourceSlot {
     nkcanvas_image_format image_format = NKCANVAS_IMAGE_FORMAT_INVALID;
     nkcanvas_image_filter image_filter = NKCANVAS_IMAGE_FILTER_LINEAR;
     std::vector<uint8_t> pixels;
+    // A web-source image: the page's source slot, zero for an image with pixels, and a count of
+    // invalidations.
+    uint32_t image_web_source = 0;
+    uint32_t image_revision = 1;
 
     /* The shared engine with this text layout resource's own layout and settings selected, so
      * every access goes through here. Null for a slot without one. */

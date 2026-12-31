@@ -89,6 +89,8 @@ void release_resource_slot(ResourceSlot &slot) {
     slot.gradient_end = {};
     slot.gradient_stops.clear();
     slot.pixels.clear();
+    slot.image_web_source = 0;
+    slot.image_revision = 1;
     slot.color = {};
     slot.image_width = 0;
     slot.image_height = 0;
@@ -664,6 +666,40 @@ nkcanvas_image_create_filtered(uint32_t width, uint32_t height, nkcanvas_image_f
     slot->image_height = height;
     slot->image_format = format;
     slot->image_filter = filter;
+    return NKCANVAS_OK;
+}
+
+extern "C" nkcanvas_result nkcanvas_image_create_web_source(uint32_t width, uint32_t height,
+                                                            uint32_t source,
+                                                            nkcanvas_resource *out_image) {
+    if (!out_image || !width || !height || !source)
+        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    out_image->id = 0;
+#if defined(__EMSCRIPTEN__)
+    std::lock_guard<std::mutex> lock(resources_mutex);
+    ResourceSlot *slot = nullptr;
+    const auto result = allocate_resource(nkcanvas::ResourceKind::Image, out_image, &slot);
+    if (result != NKCANVAS_OK)
+        return result;
+    slot->image_width = width;
+    slot->image_height = height;
+    slot->image_format = NKCANVAS_IMAGE_RGBA8;
+    slot->image_filter = NKCANVAS_IMAGE_FILTER_LINEAR;
+    slot->image_web_source = source;
+    return NKCANVAS_OK;
+#else
+    return NKCANVAS_ERROR_INVALID_ARGUMENT;
+#endif
+}
+
+extern "C" nkcanvas_result nkcanvas_image_invalidate(nkcanvas_resource image) {
+    std::lock_guard<std::mutex> lock(resources_mutex);
+    auto *slot = resolve_retained(image, nkcanvas::ResourceKind::Image);
+    if (!slot || !slot->externally_alive)
+        return NKCANVAS_ERROR_INVALID_HANDLE;
+    if (!slot->image_web_source)
+        return NKCANVAS_ERROR_INVALID_ARGUMENT;
+    ++slot->image_revision;
     return NKCANVAS_OK;
 }
 
