@@ -1,9 +1,11 @@
 #include "nativekit_gpu.h"
+#include "nativekit_graphics.h"
 
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -23,6 +25,13 @@ int run_once(uint8_t r_val, uint8_t g_val, uint8_t b_val) {
     nkgpu_result r = nkgpu_renderer_create_headless(&renderer);
     if (r != NKGPU_OK)
         return fail("nkgpu_renderer_create_headless", r);
+
+    // Headless renderers must report themselves as caller-owned (not render-thread-owned).
+    if (nkgpu_renderer_is_headless(renderer) != 1u || nkgpu_renderer_is_headless({}) != 0u) {
+        std::fprintf(stderr, "headless_smoke FAILED: nkgpu_renderer_is_headless mismatch\n");
+        nkgpu_renderer_destroy(renderer);
+        return 1;
+    }
 
     // Windowed begin_frame must cleanly refuse on a headless renderer.
     if (nkgpu_begin_frame(renderer) != NKGPU_ERROR_UNSUPPORTED) {
@@ -172,7 +181,94 @@ int run_once(uint8_t r_val, uint8_t g_val, uint8_t b_val) {
     return 0;
 }
 
-int main() {
+int run_graphics_image_churn(int iterations) {
+    nkgpu_renderer renderer{};
+    nkgpu_result r = nkgpu_renderer_create_headless(&renderer);
+    if (r != NKGPU_OK)
+        return fail("churn nkgpu_renderer_create_headless", r);
+
+    // Exceed the 4096-slot Sokol image pool to prove published headless graphics images are
+    // released inline instead of stalling in deferred_releases even with a dedicated render thread.
+    for (int i = 0; i < iterations; ++i) {
+        nkgpu_image_desc desc{};
+        desc.struct_size = sizeof(desc);
+        desc.type = NKGPU_IMAGETYPE_2D;
+        desc.format = NKGPU_IMAGEFORMAT_RGBA8;
+        desc.width = 16;
+        desc.height = 16;
+        desc.mip_count = 1;
+        desc.sample_count = 1;
+        desc.layer_count = 1;
+        desc.usage = NKGPU_IMAGE_RENDER_TARGET | NKGPU_IMAGE_SAMPLED;
+
+        nkgpu_image image{};
+        r = nkgpu_image_create_desc(renderer, &desc, &image);
+        if (r != NKGPU_OK) {
+            std::fprintf(stderr, "churn FAILED at iteration %d\n", i);
+            nkgpu_renderer_destroy(renderer);
+            return fail("churn nkgpu_image_create_desc", r);
+        }
+        nk_graphics_image exported{};
+        r = nkgpu_image_get_graphics_image(renderer, image, &exported);
+        if (r != NKGPU_OK || !exported.id) {
+            nkgpu_image_destroy(renderer, image);
+            nkgpu_renderer_destroy(renderer);
+            return fail("churn nkgpu_image_get_graphics_image", r);
+        }
+        if (nk_graphics_image_retain(exported) != NK_OK) {
+            nkgpu_image_destroy(renderer, image);
+            nkgpu_renderer_destroy(renderer);
+            return fail("churn nk_graphics_image_retain", NKGPU_ERROR_UNKNOWN);
+        }
+        if (i % 2 == 0) {
+            if (nkgpu_image_destroy(renderer, image) != NKGPU_OK) {
+                nk_graphics_image_release(exported);
+                nkgpu_renderer_destroy(renderer);
+                return fail("churn nkgpu_image_destroy", NKGPU_ERROR_UNKNOWN);
+            }
+            // Final release drops after nkgpu_image_destroy, matching Canvas/SceneRenderer teardown.
+            if (nk_graphics_image_release(exported) != NK_OK) {
+                nkgpu_renderer_destroy(renderer);
+                return fail("churn nk_graphics_image_release", NKGPU_ERROR_UNKNOWN);
+            }
+        } else {
+            if (nk_graphics_image_release(exported) != NK_OK) {
+                nkgpu_image_destroy(renderer, image);
+                nkgpu_renderer_destroy(renderer);
+                return fail("churn nk_graphics_image_release", NKGPU_ERROR_UNKNOWN);
+            }
+            // Final release drops inside nkgpu_image_destroy.
+            if (nkgpu_image_destroy(renderer, image) != NKGPU_OK) {
+                nkgpu_renderer_destroy(renderer);
+                return fail("churn nkgpu_image_destroy", NKGPU_ERROR_UNKNOWN);
+            }
+        }
+    }
+
+    if (nkgpu_renderer_destroy(renderer) != NKGPU_OK)
+        return fail("churn nkgpu_renderer_destroy", NKGPU_ERROR_UNKNOWN);
+    std::printf("nativekit_gpu_headless_smoke graphics-image churn passed (%d cycles)\n",
+                iterations);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    bool with_runtime = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--with-runtime") == 0)
+            with_runtime = true;
+    }
+    if (with_runtime) {
+        nk_init_options init{};
+        init.struct_size = sizeof(init);
+        init.api_version = NK_API_VERSION;
+        init.render_thread = NK_RENDER_THREAD_DEFAULT;
+        if (nk_init(&init) != NK_OK)
+            return fail("nk_init", NKGPU_ERROR_UNKNOWN);
+        const int rc = run_graphics_image_churn(4500);
+        nk_shutdown();
+        return rc;
+    }
     if (const int first = run_once(64, 160, 224); first != 0)
         return first;
     return run_once(220, 96, 48);

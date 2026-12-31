@@ -533,19 +533,30 @@ bool CanvasRendererImpl::readHeadlessRgba(uint8_t *out_rgba, uint32_t out_rgba_b
     nkgpu_readback_info info{};
     info.struct_size = sizeof(info);
     nkgpu_result status = NKGPU_OK;
-    for (int attempt = 0; attempt < 400; ++attempt) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    for (;;) {
         status = nkgpu_readback_query(state_->renderer, rb, &info);
-        if (status != NKGPU_OK || info.state != NKGPU_READBACK_PENDING)
+        if (status != NKGPU_OK || info.state != NKGPU_READBACK_PENDING ||
+            std::chrono::steady_clock::now() >= deadline)
             break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     if (!gpu_result(*state_, status)) {
         nkgpu_readback_destroy(state_->renderer, rb);
         return false;
     }
     if (info.state != NKGPU_READBACK_READY || info.size != out_rgba_bytes) {
+        const uint32_t final_state = info.state;
+        const uint32_t final_size = info.size;
         nkgpu_readback_destroy(state_->renderer, rb);
-        return fail(*state_, "headless image readback did not complete");
+        return fail(*state_,
+                    final_state == NKGPU_READBACK_PENDING
+                        ? "headless image readback timed out"
+                        : (final_state != NKGPU_READBACK_READY
+                               ? "headless image readback failed"
+                               : (final_size != out_rgba_bytes
+                                      ? "headless image readback size mismatch"
+                                      : "headless image readback did not complete")));
     }
     uint32_t read_bytes = 0;
     const bool read_ok =

@@ -25,6 +25,9 @@ NK_API nk_result NK_CALL nk_core_graphics_image_get_backend(nk_graphics_image im
 
 NK_API int NK_CALL nk_core_graphics_device_has_references(nk_graphics_device device);
 
+NK_API void NK_CALL nk_core_graphics_device_set_inline_release(nk_graphics_device device,
+                                                               int inline_release);
+
 #ifdef __cplusplus
 }
 #endif

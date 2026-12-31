@@ -591,8 +591,12 @@ extern "C" nkcanvas_result nkcanvas_renderer_read_headless_rgba(nkcanvas_rendere
         return NKCANVAS_ERROR_INVALID_HANDLE;
     if (!slot->headless || !slot->renderer || !slot->renderer->valid())
         return NKCANVAS_ERROR_RENDERING;
-    if (!slot->renderer->readHeadlessRgba(out_rgba, out_rgba_bytes))
+    if (!slot->renderer->readHeadlessRgba(out_rgba, out_rgba_bytes)) {
+        const char *msg = slot->renderer->lastError();
+        std::fprintf(stderr, "UIKit headless readback failed: %s\n",
+                     (msg && msg[0]) ? msg : "unknown renderer failure");
         return map_renderer_failure(slot->renderer.get());
+    }
     *out_written = out_rgba_bytes;
     return NKCANVAS_OK;
 }

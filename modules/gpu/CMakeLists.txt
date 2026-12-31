@@ -269,6 +269,12 @@ if(NK_BUILD_TESTS)
             LABELS "graphics;gpu;headless"
             TIMEOUT 60
             ENVIRONMENT "DISPLAY=;WAYLAND_DISPLAY=")
+        add_test(NAME nativekit_gpu_headless_graphics_image_churn
+            COMMAND $<TARGET_FILE:nativekit_gpu_headless_smoke_test> --with-runtime)
+        set_tests_properties(nativekit_gpu_headless_graphics_image_churn PROPERTIES
+            LABELS "graphics;gpu;headless"
+            TIMEOUT 60
+            ENVIRONMENT "DISPLAY=;WAYLAND_DISPLAY=")
     endif()
 
     if(APPLE AND NOT IOS)

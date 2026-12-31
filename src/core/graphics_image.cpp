@@ -10,6 +10,7 @@
 #include <mutex>
 #include <new>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -17,6 +18,7 @@ struct Slot {
     uint16_t generation = 1;
     uint32_t references = 0;
     bool releasing = false;
+    bool inline_release = false;
     nk_graphics_image_info info{};
     const void *runtime = nullptr;
     uint64_t backend_image = 0;
@@ -26,6 +28,9 @@ struct Slot {
 std::mutex registry_mutex;
 std::vector<Slot> registry;
 std::unordered_map<uint32_t, uint32_t> device_references;
+/* Headless devices are owned by the calling thread, not the dedicated render executor, so their
+ * final graphics-image releases must run inline instead of waiting on surface frame submissions. */
+std::unordered_set<uint32_t> inline_release_devices;
 
 nk_result require_graphics_executor() noexcept {
     if (nk_executor_is_current(NK_EXECUTOR_APP) || nk_executor_is_current(NK_EXECUTOR_RENDER))
@@ -150,6 +155,7 @@ extern "C" nk_result NK_CALL nk_core_graphics_image_register(
     Slot &slot = registry[index];
     slot.references = 1;
     slot.releasing = false;
+    slot.inline_release = inline_release_devices.count(device.id) != 0;
     slot.info = {sizeof(nk_graphics_image_info), api, device, width, height, {0, 0}};
     slot.runtime = runtime;
     slot.backend_image = backend_image;
@@ -177,6 +183,7 @@ extern "C" nk_result NK_CALL nk_graphics_image_release(nk_graphics_image image) 
     uint64_t backend_image = 0;
     nk_graphics_device device{};
     nk_graphics_api api = 0;
+    bool inline_release = false;
     {
         std::lock_guard<std::mutex> lock(registry_mutex);
         Slot *slot = resolve_locked(image);
@@ -188,14 +195,16 @@ extern "C" nk_result NK_CALL nk_graphics_image_release(nk_graphics_image image) 
         }
         slot->references = 0;
         slot->releasing = true;
+        inline_release = slot->inline_release;
         release = slot->release;
         api = slot->info.api;
         device = slot->info.device;
         runtime = slot->runtime;
         backend_image = slot->backend_image;
     }
-    /* A dedicated render thread owns the backend's context: the release waits for it. */
-    if (nk::core::render_executor_physical() && !nk_executor_is_current(NK_EXECUTOR_RENDER)) {
+    /* A dedicated render thread owns windowed contexts; headless devices release inline. */
+    if (!inline_release && nk::core::render_executor_physical() &&
+        !nk_executor_is_current(NK_EXECUTOR_RENDER)) {
         std::lock_guard<std::mutex> lock(deferred_mutex);
         deferred_releases.push_back({image, release, api, runtime, device, backend_image});
         return NK_OK;
@@ -261,6 +270,17 @@ extern "C" int NK_CALL nk_core_graphics_device_has_references(nk_graphics_device
         return 0;
     std::lock_guard<std::mutex> lock(registry_mutex);
     return device_references.find(device.id) != device_references.end();
+}
+
+extern "C" void NK_CALL nk_core_graphics_device_set_inline_release(nk_graphics_device device,
+                                                                   int inline_release) {
+    if (!device.id)
+        return;
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    if (inline_release)
+        inline_release_devices.insert(device.id);
+    else
+        inline_release_devices.erase(device.id);
 }
 
 namespace {

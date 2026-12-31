@@ -1669,6 +1669,13 @@ NKGPU_API nkgpu_result nkgpu_draw_indexed_indirect(nkgpu_renderer renderer, nkgp
                                                    uint32_t offset);
 
 /**
+ * Returns 1 when `renderer` is a caller-owned headless renderer created by
+ * nkgpu_renderer_create_headless() / nkgpu_renderer_create_headless_for_api(),
+ * 0 otherwise.
+ */
+NKGPU_API uint32_t nkgpu_renderer_is_headless(nkgpu_renderer renderer);
+
+/**
  * Returns 1 when nkgpu_multi_draw_indexed_indirect() is supported, 0 otherwise.
  * Currently this is desktop OpenGL 4.3 or later on Linux. The query never
  * reports a CPU loop over single draws as support.

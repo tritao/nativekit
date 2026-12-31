@@ -1054,9 +1054,23 @@ static int release_graphics_image(nk_graphics_api graphics_api, const void *runt
     auto *api = static_cast<const nk_sokol_api *>(runtime);
     if (!api || !api->external_image_release || !device.id || !backend_image)
         return 0;
-    if ((graphics_api == NK_GRAPHICS_OPENGL || graphics_api == NK_GRAPHICS_OPENGL_ES) &&
-        !nk_executor_is_current(NK_EXECUTOR_RENDER) && nk_surface_make_current(device.id) != NK_OK)
-        return 0;
+    if (graphics_api == NK_GRAPHICS_OPENGL || graphics_api == NK_GRAPHICS_OPENGL_ES) {
+        nk_gpu_headless_context *headless = nullptr;
+        for (const auto &slot : renderer_pool.slots) {
+            if (slot.active && slot.value.headless && slot.value.device.id == device.id) {
+                headless = slot.value.headless;
+                break;
+            }
+        }
+        if (headless) {
+            char err[256]{};
+            if (!nk_gpu_headless_make_current(headless, err, sizeof(err)))
+                return 0;
+        } else if (!nk_executor_is_current(NK_EXECUTOR_RENDER) &&
+                   nk_surface_make_current(device.id) != NK_OK) {
+            return 0;
+        }
+    }
     api->external_image_release(static_cast<uint32_t>(backend_image));
     return 1;
 }
@@ -2031,9 +2045,14 @@ nkgpu_result nkgpu_renderer_create_headless_for_api(nk_graphics_api graphics_api
         return fail(NKGPU_ERROR_UNSUPPORTED, "headless context: %s", err);
     }
 
-    static std::atomic<uint64_t> next_headless_device_id{0x8000000000000001ULL};
+    /* Keep the high bit set within uint32_t so synthetic headless device IDs never collide with
+     * real window surface handles. */
+    static std::atomic<uint32_t> next_headless_device_id{0x80000001u};
+    uint32_t headless_id = next_headless_device_id.fetch_add(1, std::memory_order_relaxed);
+    if ((headless_id & 0x7FFFFFFFu) == 0u)
+        headless_id |= 1u;
     nk_graphics_device device{};
-    device.id = next_headless_device_id.fetch_add(1, std::memory_order_relaxed);
+    device.id = headless_id | 0x80000000u;
 
     sg_desc desc{};
     const bool explicit_backend =
@@ -2085,6 +2104,7 @@ nkgpu_result nkgpu_renderer_create_headless_for_api(nk_graphics_api graphics_api
         nk_gpu_headless_destroy(headless);
         return fail(NKGPU_ERROR_UNKNOWN, "renderer pool full");
     }
+    nk_core_graphics_device_set_inline_release(device, 1);
     selected_renderer = h;
     selected_api = api;
     *out = h;
@@ -2463,10 +2483,12 @@ nkgpu_result nkgpu_renderer_destroy(nkgpu_renderer h) {
     destroy_owned(h, backend_available);
     renderer_pool.remove(*s);
     api->runtime_release();
-    if (headless)
+    if (headless) {
+        nk_core_graphics_device_set_inline_release(device, 0);
         nk_gpu_headless_destroy(headless);
-    else
+    } else {
         nk_graphics_device_release(device);
+    }
     if (selected_renderer == h) {
         selected_renderer = 0;
         selected_api = nullptr;
@@ -5331,6 +5353,10 @@ uint32_t nkgpu_supports_base_instance(nkgpu_renderer r) {
                    selected_api->query_features().draw_base_instance
                ? 1u
                : 0u;
+}
+uint32_t nkgpu_renderer_is_headless(nkgpu_renderer r) {
+    auto *rs = renderer_pool.get(r);
+    return rs && rs->value.headless ? 1u : 0u;
 }
 uint32_t nkgpu_supports_draw_indexed_indirect(nkgpu_renderer r) {
     auto *rs = renderer_pool.get(r);
