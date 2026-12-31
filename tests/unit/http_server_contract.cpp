@@ -895,6 +895,171 @@ void test_file_sendfile_edge_cases() {
                 "stalled destroy\n");
 }
 
+void test_sendfile_releases_dup_fd_on_idle_keepalive() {
+    const std::string file_path =
+        "/tmp/nk_http_sendfile_idle_fd_" + std::to_string(getpid()) + ".bin";
+    constexpr size_t k_file_size = 4u * 1024u * 1024u;
+    std::vector<uint8_t> content(k_file_size);
+    for (size_t i = 0; i < k_file_size; ++i)
+        content[i] = static_cast<uint8_t>((i * 53u + (i >> 7) + 11u) & 0xffu);
+    {
+        std::ofstream ofs(file_path, std::ios::binary);
+        ofs.write(reinterpret_cast<const char *>(content.data()),
+                  static_cast<std::streamsize>(content.size()));
+    }
+
+    nk_http_server_options opts{};
+    opts.struct_size = sizeof(opts);
+    opts.bind_host = "127.0.0.1";
+    opts.port = 0;
+    nk_http_server server = NK_INVALID_HANDLE;
+    assert(nk_http_server_create(&opts, &server) == NK_OK);
+    nk_http_server_info info{};
+    info.struct_size = sizeof(info);
+    assert(nk_http_server_info_get(server, &info) == NK_OK);
+
+    constexpr int k_conns = 8;
+    std::atomic<bool> done{false};
+    std::thread client([port = info.bound_port, server, &content, &done] {
+        std::vector<int> fds(k_conns, -1);
+        std::vector<std::string> carries(k_conns);
+
+        // 1) Open k_conns keep-alive connections and prime them with /ping so all server-side
+        //    Connection objects are live and idle before measuring the baseline FD count.
+        //    Use a 128 KiB SO_RCVBUF (>= 2x Linux loopback MSS so TCP does not stall in 200ms
+        //    zero-window probes, yet far smaller than the 4 MiB file so direct sendfile(2)
+        //    must hit EAGAIN and arm SendfilePoll with a dup()'d socket fd).
+        const std::string ping_req = "GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        for (int i = 0; i < k_conns; ++i) {
+            fds[i] = connect_tcp(port);
+            int rcvbuf = 131072;
+            setsockopt(fds[i], SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+            assert(send_all(fds[i], ping_req.data(), ping_req.size()));
+            const std::string resp = recv_http_response(fds[i], carries[i]);
+            assert(resp.find("HTTP/1.1 200 OK") == 0);
+            assert(resp.substr(resp.find("\r\n\r\n") + 4) == "pong");
+        }
+
+        nk_http_server_info sinfo{};
+        sinfo.struct_size = sizeof(sinfo);
+        assert(nk_http_server_info_get(server, &sinfo) == NK_OK);
+        assert(sinfo.active_connections == static_cast<uint32_t>(k_conns));
+
+#if defined(__linux__)
+        const int fds_idle_baseline = count_open_fds();
+        assert(fds_idle_baseline > 0);
+#endif
+
+        auto verify_file_response = [&](int fd, std::string &carry) {
+            const std::string resp = recv_http_response(fd, carry);
+            assert(resp.find("HTTP/1.1 200 OK") == 0);
+            assert(resp.find("Connection: keep-alive\r\n") != std::string::npos);
+            const size_t body_off = resp.find("\r\n\r\n") + 4;
+            assert(resp.size() - body_off == content.size());
+            assert(std::memcmp(resp.data() + body_off, content.data(), content.size()) == 0);
+        };
+
+        // 2) Start a 4 MiB file transfer on every keep-alive connection before draining, forcing
+        //    EAGAIN + SendfilePoll (file_fd + dup_fd) on all connections, then drain all of them
+        //    while keeping every keep-alive socket open.
+        const std::string file_req = "GET /file HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        for (int i = 0; i < k_conns; ++i)
+            assert(send_all(fds[i], file_req.data(), file_req.size()));
+
+#if defined(__linux__)
+        // Verify the test actually drove sendfile into EAGAIN + poll (opening file_fd + dup_fd).
+        int fds_in_flight = fds_idle_baseline;
+        for (int i = 0; i < 100; ++i) {
+            fds_in_flight = count_open_fds();
+            if (fds_in_flight >= fds_idle_baseline + 2 * k_conns)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        assert(fds_in_flight >= fds_idle_baseline + 2 * k_conns);
+#endif
+
+        for (int i = 0; i < k_conns; ++i)
+            verify_file_response(fds[i], carries[i]);
+
+        // Wait for async uv_close() callbacks on the I/O thread to release all dup'd FDs while
+        // every keep-alive connection stays open and idle.
+#if defined(__linux__)
+        int fds_after_first = -1;
+        for (int i = 0; i < 100; ++i) {
+            fds_after_first = count_open_fds();
+            if (fds_after_first <= fds_idle_baseline)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        assert(nk_http_server_info_get(server, &sinfo) == NK_OK);
+        assert(sinfo.active_connections == static_cast<uint32_t>(k_conns));
+        assert(fds_after_first <= fds_idle_baseline);
+#endif
+
+        // 3) Serve two back-to-back pipelined 4 MiB files on each open keep-alive connection
+        //    (exercising fresh SendfilePoll creation while the previous poll may still be closing)
+        //    followed by one more sequential file request.
+        const std::string pipelined_two = file_req + file_req;
+        for (int i = 0; i < k_conns; ++i)
+            assert(send_all(fds[i], pipelined_two.data(), pipelined_two.size()));
+        for (int i = 0; i < k_conns; ++i) {
+            verify_file_response(fds[i], carries[i]);
+            verify_file_response(fds[i], carries[i]);
+        }
+        for (int i = 0; i < k_conns; ++i) {
+            assert(send_all(fds[i], file_req.data(), file_req.size()));
+            verify_file_response(fds[i], carries[i]);
+        }
+
+#if defined(__linux__)
+        int fds_after_repeat = -1;
+        for (int i = 0; i < 100; ++i) {
+            fds_after_repeat = count_open_fds();
+            if (fds_after_repeat <= fds_idle_baseline)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        assert(nk_http_server_info_get(server, &sinfo) == NK_OK);
+        assert(sinfo.active_connections == static_cast<uint32_t>(k_conns));
+        assert(fds_after_repeat <= fds_idle_baseline);
+#endif
+
+        for (int fd : fds)
+            close(fd);
+        done.store(true, std::memory_order_release);
+    });
+
+    pump_until(done, [&](const nk_event &ev) {
+        if (ev.kind != NK_EVENT_HTTP_SERVER_REQUEST)
+            return;
+        nk_http_server_request_info req{};
+        req.struct_size = sizeof(req);
+        assert(nk_http_server_event_request(&ev, &req) == NK_OK);
+        const std::string_view path(req.path, req.path_size);
+        if (path == "/ping") {
+            nk_http_server_response resp{};
+            resp.struct_size = sizeof(resp);
+            resp.status_code = 200;
+            resp.body = "pong";
+            resp.body_size = 4;
+            assert(nk_http_server_respond(req.request, &resp) == NK_OK);
+            return;
+        }
+        nk_http_server_file_options fopts{};
+        fopts.struct_size = sizeof(fopts);
+        fopts.content_type = "application/octet-stream";
+        fopts.file_path = file_path.c_str();
+        fopts.length = NK_HTTP_CONTENT_LENGTH_UNKNOWN;
+        assert(nk_http_server_respond_file(req.request, &fopts) == NK_OK);
+    });
+
+    client.join();
+    std::remove(file_path.c_str());
+    assert(nk_http_server_destroy(server) == NK_OK);
+    std::printf(
+        "  [PASS] sendfile releases dup'd fd on idle keep-alive and serves back-to-back files\n");
+}
+
 void test_limits_and_malformed_isolation() {
     nk_http_server_options opts{};
     opts.struct_size = sizeof(opts);
@@ -2070,6 +2235,7 @@ int main() {
     test_sse_and_write_backpressure();
     test_file_response_and_range();
     test_file_sendfile_edge_cases();
+    test_sendfile_releases_dup_fd_on_idle_keepalive();
     test_limits_and_malformed_isolation();
     test_request_handles_are_recycled();
     test_headers_partial_writes_and_early_answers();

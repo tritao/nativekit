@@ -25,6 +25,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -334,14 +335,16 @@ struct WsConnection {
 };
 
 #if NK_HTTP_DIRECT_SENDFILE
-/* Writable-readiness watcher for non-blocking sendfile(2), lazily initialized on a duplicated
- * socket fd so it never collides with uv_tcp_t's own epoll/kqueue registration. */
+/* Self-owned writable-readiness watcher for non-blocking sendfile(2), created on demand on a
+ * duplicated socket fd so it never collides with uv_tcp_t's own epoll/kqueue registration.
+ * Detached and asynchronously closed via uv_close() when the file transfer ends so idle
+ * keep-alive connections hold zero extra FDs while rapid back-to-back file transfers can
+ * allocate a fresh watcher without racing the closing one. */
 struct SendfilePoll {
     uv_poll_t poll{};
+    Connection *conn = nullptr;
     int dup_fd = -1;
-    bool initialized = false;
     bool polling = false;
-    bool closing = false;
 };
 #endif
 
@@ -396,7 +399,7 @@ struct Connection {
     uint64_t file_remaining = 0;
     bool file_is_head = false;
 #if NK_HTTP_DIRECT_SENDFILE
-    std::unique_ptr<SendfilePoll> sendfile_poll;
+    SendfilePoll *sendfile_poll = nullptr;
 #endif
 #if defined(_WIN32)
     std::vector<char> win_file_slab;
@@ -968,33 +971,32 @@ void set_tcp_cork(Connection *conn, bool enable) noexcept {
 }
 
 #if NK_HTTP_DIRECT_SENDFILE
-void stop_sendfile_poll(Connection *conn) noexcept {
-    if (!conn || !conn->sendfile_poll || !conn->sendfile_poll->polling)
-        return;
-    conn->sendfile_poll->polling = false;
-    if (!conn->sendfile_poll->closing)
-        uv_poll_stop(&conn->sendfile_poll->poll);
-}
-
 void on_sendfile_poll_closed(uv_handle_t *handle) noexcept {
-    auto *conn = static_cast<Connection *>(handle->data);
-    if (!conn)
+    auto *sp = static_cast<SendfilePoll *>(handle->data);
+    if (!sp)
         return;
-    if (conn->sendfile_poll && conn->sendfile_poll->dup_fd >= 0) {
-        ::close(conn->sendfile_poll->dup_fd);
-        conn->sendfile_poll->dup_fd = -1;
+    Connection *conn = sp->conn;
+    if (sp->dup_fd >= 0) {
+        ::close(sp->dup_fd);
+        sp->dup_fd = -1;
     }
-    --conn->open_handles;
-    maybe_delete_connection(conn);
+    delete sp;
+    if (conn) {
+        --conn->open_handles;
+        maybe_delete_connection(conn);
+    }
 }
 
-void close_sendfile_poll(Connection *conn) noexcept {
-    if (!conn || !conn->sendfile_poll || !conn->sendfile_poll->initialized ||
-        conn->sendfile_poll->closing)
+void release_sendfile_poll(Connection *conn) noexcept {
+    if (!conn || !conn->sendfile_poll)
         return;
-    stop_sendfile_poll(conn);
-    conn->sendfile_poll->closing = true;
-    uv_close(reinterpret_cast<uv_handle_t *>(&conn->sendfile_poll->poll), on_sendfile_poll_closed);
+    SendfilePoll *sp = conn->sendfile_poll;
+    conn->sendfile_poll = nullptr;
+    if (sp->polling) {
+        sp->polling = false;
+        uv_poll_stop(&sp->poll);
+    }
+    uv_close(reinterpret_cast<uv_handle_t *>(&sp->poll), on_sendfile_poll_closed);
 }
 #endif
 
@@ -1007,7 +1009,7 @@ void begin_close(Connection *conn, nk_result close_result) noexcept {
     stop_timer(conn);
     stop_sse_timer(conn);
 #if NK_HTTP_DIRECT_SENDFILE
-    stop_sendfile_poll(conn);
+    release_sendfile_poll(conn);
 #endif
     set_tcp_cork(conn, false);
 
@@ -1058,9 +1060,6 @@ void begin_close(Connection *conn, nk_result close_result) noexcept {
         conn->sse_timer_closing = true;
         uv_close(reinterpret_cast<uv_handle_t *>(&conn->sse_timer), on_handle_closed);
     }
-#if NK_HTTP_DIRECT_SENDFILE
-    close_sendfile_poll(conn);
-#endif
     if (!conn->file_op_pending) {
         close_file_fd_sync(conn);
         close_tcp_handle(conn);
@@ -1649,7 +1648,7 @@ void finish_response(Connection *conn) noexcept {
 
     stop_sse_timer(conn);
 #if NK_HTTP_DIRECT_SENDFILE
-    stop_sendfile_poll(conn);
+    release_sendfile_poll(conn);
 #endif
     set_tcp_cork(conn, false);
     close_file_fd_sync(conn);
@@ -1875,12 +1874,14 @@ SendfileStep direct_sendfile_step(int sock_fd, int file_fd, uint64_t &offset,
 }
 
 void on_sendfile_writable(uv_poll_t *handle, int status, int) noexcept {
-    auto *conn = static_cast<Connection *>(handle->data);
-    if (!conn || conn->closing)
+    auto *sp = static_cast<SendfilePoll *>(handle->data);
+    if (!sp)
+        return;
+    Connection *conn = sp->conn;
+    if (!conn || conn->closing || conn->sendfile_poll != sp)
         return;
     if (status < 0) {
-        if (conn->sendfile_poll)
-            conn->sendfile_poll->polling = false;
+        release_sendfile_poll(conn);
         begin_close(conn, NK_HTTP_ERROR_CONNECTION);
         return;
     }
@@ -1888,28 +1889,35 @@ void on_sendfile_writable(uv_poll_t *handle, int status, int) noexcept {
 }
 
 bool arm_sendfile_poll(Connection *conn, int sock_fd) noexcept {
-    if (!conn->sendfile_poll)
-        conn->sendfile_poll = std::make_unique<SendfilePoll>();
-    SendfilePoll &sp = *conn->sendfile_poll;
-    if (sp.closing)
+    if (!conn || conn->closing)
         return false;
-    if (!sp.initialized) {
+    SendfilePoll *sp = conn->sendfile_poll;
+    if (!sp) {
         const int dup_fd = ::fcntl(sock_fd, F_DUPFD_CLOEXEC, 0);
         if (dup_fd < 0)
             return false;
-        sp.poll.data = conn;
-        if (uv_poll_init_socket(nk::io::IoLoop::instance().loop(), &sp.poll, dup_fd) != 0) {
+        sp = new (std::nothrow) SendfilePoll();
+        if (!sp) {
             ::close(dup_fd);
             return false;
         }
-        sp.dup_fd = dup_fd;
-        sp.initialized = true;
+        sp->conn = conn;
+        sp->dup_fd = dup_fd;
+        sp->poll.data = sp;
+        if (uv_poll_init_socket(nk::io::IoLoop::instance().loop(), &sp->poll, dup_fd) != 0) {
+            ::close(dup_fd);
+            delete sp;
+            return false;
+        }
+        conn->sendfile_poll = sp;
         ++conn->open_handles;
     }
-    if (!sp.polling) {
-        if (uv_poll_start(&sp.poll, UV_WRITABLE, on_sendfile_writable) != 0)
+    if (!sp->polling) {
+        if (uv_poll_start(&sp->poll, UV_WRITABLE, on_sendfile_writable) != 0) {
+            release_sendfile_poll(conn);
             return false;
-        sp.polling = true;
+        }
+        sp->polling = true;
     }
     return true;
 }
@@ -1952,7 +1960,7 @@ void pump_next_file_chunk(Connection *conn) noexcept {
             conn->file_use_fallback = true;
             set_tcp_cork(conn, false);
         } else if (step == SendfileStep::Fallback) {
-            stop_sendfile_poll(conn);
+            release_sendfile_poll(conn);
             conn->file_use_fallback = true;
             set_tcp_cork(conn, false);
         } else {
