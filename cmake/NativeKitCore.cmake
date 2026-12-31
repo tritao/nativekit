@@ -97,6 +97,12 @@ if(EMSCRIPTEN)
     target_sources(nativekit PRIVATE
         src/web/nativekit_web.cpp
         src/web/host.cpp
+        src/web/host_accessibility.cpp
+        src/web/host_canvas.cpp
+        src/web/host_input.cpp
+        src/web/host_resources.cpp
+        src/web/host_sensors.cpp
+        src/web/host_webview.cpp
         src/core/stub.cpp)
 elseif(ANDROID)
     target_sources(nativekit PRIVATE
