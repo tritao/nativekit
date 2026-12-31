@@ -2,6 +2,7 @@
 // surface meshes.
 
 #include "canvas_renderer_internal.h"
+#include "nativekit_gpu_web.h"
 
 #include <algorithm>
 #include <cmath>

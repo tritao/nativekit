@@ -1,4 +1,5 @@
 #include "nativekit_gpu.h"
+#include "nativekit_gpu_web.h"
 #include "shader_table_bindings.h"
 #include "shader_table_target.h"
 #if defined(__APPLE__)

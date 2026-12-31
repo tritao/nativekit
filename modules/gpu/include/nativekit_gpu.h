@@ -1512,16 +1512,6 @@ NKGPU_API nkgpu_result nkgpu_image_update(nkgpu_renderer renderer, nkgpu_image i
                                           uint32_t y, uint32_t width, uint32_t height,
                                           const uint8_t *pixels, uint32_t row_pitch);
 
-#if defined(__EMSCRIPTEN__)
-/**
- * Web only: replaces the pixels of an RGBA8 image with `Module.nkImageSources[source]`, an
- * ImageBitmap (or other TexImageSource) of the image's size, without a CPU copy. Does nothing when
- * the page holds no such source. The image keeps its texture.
- */
-NKGPU_API nkgpu_result nkgpu_image_update_web_source(nkgpu_renderer renderer, nkgpu_image image,
-                                                     uint32_t source);
-#endif
-
 /** Destroys an image and its texture view; the handle becomes invalid. */
 NKGPU_API nkgpu_result nkgpu_image_destroy(nkgpu_renderer renderer, nkgpu_image image);
 
