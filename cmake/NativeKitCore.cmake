@@ -96,6 +96,15 @@ endif()
 if(EMSCRIPTEN)
     target_sources(nativekit PRIVATE
         src/web/nativekit_web.cpp
+        src/web/web_accessibility.cpp
+        src/web/web_events.cpp
+        src/web/web_gamepad.cpp
+        src/web/web_input.cpp
+        src/web/web_platform.cpp
+        src/web/web_resources.cpp
+        src/web/web_surface.cpp
+        src/web/web_webview.cpp
+        src/web/web_window.cpp
         src/web/host.cpp
         src/web/host_accessibility.cpp
         src/web/host_canvas.cpp
