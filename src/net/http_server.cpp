@@ -22,7 +22,6 @@
 #include <cstring>
 #include <fcntl.h>
 #include <limits>
-#include <list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -166,11 +165,6 @@ struct HeaderSpan {
     uint32_t value_size = 0;
 };
 
-struct BodyChunk {
-    std::vector<uint8_t> data;
-    size_t read_offset = 0;
-};
-
 struct ServerConfig {
     std::string bind_host = "127.0.0.1";
     uint16_t port = 0;
@@ -212,7 +206,9 @@ struct RequestBridge final : nk::core::Resource {
 
     // Cross-thread state guarded by mutex.
     std::mutex mutex;
-    std::list<BodyChunk> body_chunks;
+    // The unread suffix survives partial pulls. Keep the allocation across drains so
+    // neither a socket read nor a small chunked frame needs its own heap objects.
+    std::vector<uint8_t> body;
     uint64_t buffered_bytes = 0;
     uint64_t received_bytes = 0;
     uint64_t content_length = NK_HTTP_CONTENT_LENGTH_UNKNOWN;
@@ -2377,7 +2373,15 @@ int cb_on_body(llhttp_t *parser, const char *at, size_t length) noexcept {
     {
         std::lock_guard lock(bridge->mutex);
         const auto *bytes = reinterpret_cast<const uint8_t *>(at);
-        bridge->body_chunks.push_back(BodyChunk{{bytes, bytes + length}, 0});
+        auto &body = bridge->body;
+        const size_t unread = static_cast<size_t>(bridge->buffered_bytes);
+        const size_t consumed = body.size() - unread;
+        // Compact before growing, moving at most as many bytes as were consumed.
+        if (length > body.capacity() - body.size() && consumed >= unread && consumed != 0) {
+            std::memmove(body.data(), body.data() + consumed, unread);
+            body.resize(unread);
+        }
+        body.insert(body.end(), bytes, bytes + length);
         bridge->buffered_bytes += length;
         bridge->received_bytes += length;
         if (!bridge->body_data_event_pending) {
@@ -2422,6 +2426,10 @@ int cb_on_message_complete(llhttp_t *parser) noexcept {
         {
             std::lock_guard lock(conn->current_bridge->mutex);
             conn->current_bridge->body_complete = true;
+            // A response can outlive its upload. Release storage when both sides
+            // are done, whichever of the final read and message completion wins.
+            if (conn->current_bridge->has_body && conn->current_bridge->body.empty())
+                std::vector<uint8_t>().swap(conn->current_bridge->body);
             if (conn->current_bridge->has_body && !conn->current_bridge->body_data_event_pending) {
                 conn->current_bridge->body_data_event_pending = true;
                 emit_eof = true;
@@ -3209,24 +3217,19 @@ nk_result NK_CALL nk_http_server_body_read(nk_http_server_request handle, uint8_
                 return NK_HTTP_ERROR_WOULD_BLOCK;
             }
 
-            uint8_t *dst = buffer;
-            while (size > 0 && !bridge->body_chunks.empty()) {
-                auto &chunk = bridge->body_chunks.front();
-                const uint64_t left = chunk.data.size() - chunk.read_offset;
-                const uint64_t amount = std::min(size, left);
-                std::memcpy(dst, chunk.data.data() + chunk.read_offset,
-                            static_cast<size_t>(amount));
-                dst += amount;
-                size -= amount;
-                *out_read += amount;
-                bridge->buffered_bytes -= amount;
-                if (amount == left)
-                    bridge->body_chunks.pop_front();
+            auto &body = bridge->body;
+            const size_t offset = body.size() - static_cast<size_t>(bridge->buffered_bytes);
+            const size_t amount = static_cast<size_t>(std::min(size, bridge->buffered_bytes));
+            std::memcpy(buffer, body.data() + offset, amount);
+            *out_read = amount;
+            bridge->buffered_bytes -= amount;
+            if (bridge->buffered_bytes == 0) {
+                if (bridge->body_complete)
+                    std::vector<uint8_t>().swap(body);
                 else
-                    chunk.read_offset += static_cast<size_t>(amount);
-            }
-            if (bridge->buffered_bytes == 0)
+                    body.clear();
                 bridge->body_data_event_pending = false;
+            }
 
             if (bridge->read_paused && !bridge->body_complete && !bridge->connection_closed &&
                 bridge->buffered_bytes <= bridge->body_buffer_limit / 2) {
