@@ -1,6 +1,7 @@
 #include "nativekit.h"
 #include "nativekit_accessibility.h"
 #include "nativekit_graphics.h"
+#include "nativekit_input.h"
 #include "nativekit_window.h"
 
 #include <assert.h>
@@ -377,10 +378,13 @@ int main(void) {
 #ifdef __EMSCRIPTEN__
     EM_ASM({
         const node = document.querySelector("[data-nativekit-accessibility-node='2']");
-        if (!node) {
+        const text = document.querySelector("[data-nativekit-accessibility-node='31']");
+        if (!node || !text) {
             document.documentElement.dataset.nativekitAccessibilityResult = "missing";
         } else {
             node.dispatchEvent(new MouseEvent("click", {bubbles : true}));
+            text.dispatchEvent(new KeyboardEvent(
+                "keydown", {key : "c", keyCode : 67, ctrlKey : true, bubbles : true, cancelable : true}));
         }
     });
 #endif
@@ -389,6 +393,7 @@ int main(void) {
     event.struct_size = sizeof(event);
     int focus_seen = 0;
     int action_seen = 0;
+    int copy_key_seen = 0;
     while (nk_poll_event(&event) == NK_OK && event.kind != NK_EVENT_NONE) {
         if (event.kind == NK_EVENT_ACCESSIBILITY_ACTION) {
             const nk_accessibility_action_event *action =
@@ -400,12 +405,21 @@ int main(void) {
                 assert(action->action == NK_ACCESSIBILITY_ACTION_ACTIVATE);
                 ++action_seen;
             }
+        } else if (event.kind == NK_EVENT_KEY) {
+            const nk_key_event *key = (const nk_key_event *)event.data;
+            if (key && key->action == NK_INPUT_PRESS && key->key == NK_KEY_C &&
+                (key->modifiers & NK_MOD_CONTROL) != 0) {
+                ++copy_key_seen;
+            }
         }
         nk_event_release(&event);
         event.struct_size = sizeof(event);
     }
     nk_event_release(&event);
     assert(focus_seen == 1 && action_seen == 1);
+#ifdef __EMSCRIPTEN__
+    assert(copy_key_seen == 1);
+#endif
 
 #ifdef __EMSCRIPTEN__
     EM_ASM({ document.documentElement.dataset.nativekitAccessibilityResult = "passed"; });

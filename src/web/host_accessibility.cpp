@@ -234,55 +234,93 @@ EM_JS(void, nk_web_set_accessibility_tree,
                       return;
                   }
               });
+              // The accessibility container is a sibling of the canvas, so canvas keyboard
+              // callbacks cannot see keys (such as Ctrl+C on selectable text, Escape, or global
+              // shortcuts) while a projected DOM node holds focus.
+              const emitKey = (event, down) => {
+                  const modifiers = (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) |
+                                    (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0);
+                  ccall("nk_web_host_text_input_key", null,
+                        ["number", "number", "number", "number", "number", "number"],
+                        [container._nkRoute || 0, event.keyCode, event.location, modifiers,
+                         event.repeat ? 1 : 0, down ? 1 : 0]);
+              };
+              const isFunctionKey = key =>
+                  new RegExp("^F[0-9]{1,2}" + String.fromCharCode(36)).test(key);
               container.addEventListener("keydown", event => {
-                  const tag = event.target && event.target.tagName;
-                  if (tag === "BUTTON" || tag === "A" || tag === "INPUT" || tag === "TEXTAREA")
+                  if (event.isComposing || event.keyCode === 229 || event.key === "Tab")
                       return;
-                  for (let element = event.target; element && element !== container; element = element.parentElement) {
-                      const currentNode = element._nkNode;
-                      if (!currentNode)
-                          continue;
-                      if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          let action = "activate";
-                          if ((currentNode.role === "checkbox" || currentNode.role === "switch") && can(currentNode, "toggle"))
-                              action = "toggle";
-                          else if (currentNode.role === "tree_item" && !currentNode.expanded && can(currentNode, "expand"))
-                              action = "expand";
-                          if (can(currentNode, action))
+                  const shortcut = event.ctrlKey || event.metaKey;
+                  const unmodified = !shortcut && !event.altKey;
+                  const tag = event.target && event.target.tagName;
+                  const textControl = tag === "INPUT" || tag === "TEXTAREA";
+                  const nativeControl = tag === "BUTTON" || tag === "A";
+                  const functionKey = isFunctionKey(event.key);
+                  const contextMenu = event.key === "ContextMenu" ||
+                                      (event.key === "F10" && event.shiftKey);
+                  if (textControl) {
+                      if (!shortcut && event.key !== "Escape" && !functionKey && !contextMenu)
+                          return;
+                      if (shortcut && !event.altKey && event.key.toLowerCase() === "v")
+                          return;
+                      emitKey(event, true);
+                      event.preventDefault();
+                      return;
+                  }
+                  if (nativeControl && unmodified && (event.key === "Enter" || event.key === " "))
+                      return;
+                  if (!nativeControl && unmodified && !event.shiftKey) {
+                      for (let element = event.target; element && element !== container; element = element.parentElement) {
+                          const currentNode = element._nkNode;
+                          if (!currentNode)
+                              continue;
+                          let action = null;
+                          if (event.key === "Enter" || event.key === " ") {
+                              action = "activate";
+                              if ((currentNode.role === "checkbox" || currentNode.role === "switch") && can(currentNode, "toggle"))
+                                  action = "toggle";
+                              else if (currentNode.role === "tree_item" && !currentNode.expanded && can(currentNode, "expand"))
+                                  action = "expand";
+                              if (!can(currentNode, action))
+                                  action = null;
+                          } else if (event.key === "ArrowUp" || event.key === "ArrowRight") {
+                              action = can(currentNode, "increment") ? "increment"
+                                     : can(currentNode, "scroll_backward") ? "scroll_backward" : null;
+                          } else if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
+                              action = can(currentNode, "decrement") ? "decrement"
+                                     : can(currentNode, "scroll_forward") ? "scroll_forward" : null;
+                          } else if (event.key === "PageDown") {
+                              action = can(currentNode, "scroll_forward") ? "scroll_forward" : null;
+                          } else if (event.key === "PageUp") {
+                              action = can(currentNode, "scroll_backward") ? "scroll_backward" : null;
+                          }
+                          if (action) {
+                              event.preventDefault();
+                              event.stopPropagation();
                               emit(currentNode, action, "", -1, -1, 0);
-                          return;
-                      } else if (event.key === "ArrowUp" || event.key === "ArrowRight") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          const action = can(currentNode, "increment") ? "increment"
-                                        : can(currentNode, "scroll_backward") ? "scroll_backward" : null;
-                          if (action)
-                              emit(currentNode, action, "", -1, -1, 0);
-                          return;
-                      } else if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          const action = can(currentNode, "decrement") ? "decrement"
-                                        : can(currentNode, "scroll_forward") ? "scroll_forward" : null;
-                          if (action)
-                              emit(currentNode, action, "", -1, -1, 0);
-                          return;
-                      } else if (event.key === "PageDown") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          if (can(currentNode, "scroll_forward"))
-                              emit(currentNode, "scroll_forward", "", -1, -1, 0);
-                          return;
-                      } else if (event.key === "PageUp") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          if (can(currentNode, "scroll_backward"))
-                              emit(currentNode, "scroll_backward", "", -1, -1, 0);
-                          return;
+                              return;
+                          }
                       }
                   }
+                  if (shortcut && !event.altKey && event.key.toLowerCase() === "v")
+                      return;
+                  emitKey(event, true);
+                  if (shortcut || contextMenu || functionKey || event.key === "Escape")
+                      event.preventDefault();
+              });
+              container.addEventListener("keyup", event => {
+                  if (event.isComposing || event.keyCode === 229 || event.key === "Tab")
+                      return;
+                  const tag = event.target && event.target.tagName;
+                  const shortcut = event.ctrlKey || event.metaKey;
+                  const functionKey = isFunctionKey(event.key);
+                  if ((tag === "INPUT" || tag === "TEXTAREA") &&
+                      !shortcut && event.key !== "Escape" && !functionKey)
+                      return;
+                  if ((tag === "BUTTON" || tag === "A") &&
+                      !shortcut && !event.altKey && (event.key === "Enter" || event.key === " "))
+                      return;
+                  emitKey(event, false);
               });
           }
 
@@ -293,6 +331,7 @@ EM_JS(void, nk_web_set_accessibility_tree,
           const resized = container._nkSurfaceWidth !== width || container._nkSurfaceHeight !== height;
           container._nkSurfaceWidth = width;
           container._nkSurfaceHeight = height;
+          container._nkRoute = route;
           container._nkActionIds = actionIds;
           container._nkActionBits = tree.bits || container._nkActionBits || {};
           container._nkFocus = focus;
