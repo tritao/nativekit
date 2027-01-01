@@ -974,31 +974,42 @@ bool prepare_composite_target_command(PlanPrepareContext &ctx, nkcanvas::RenderC
 }
 
 nkcanvas_result refresh_prepared_text_binds(PlanPrepareContext &ctx) {
-    for (auto &bind : ctx.owned_text_binds) {
-        if (!bind.layout->text()->prepared_glyphs_current(*bind.glyphs)) {
-            auto refreshed = std::make_shared<nkcanvas::PreparedGlyphs>();
-            const auto &old = *bind.glyphs;
-            if (!bind.layout->text()->prepare_glyphs_for_lines(
-                    old.first_line, old.end_line, old.origin_x, old.origin_y, old.pixel_scale,
-                    old.mode, *refreshed, bind.layout->text_paint_runs))
-                return text_resource_failure(NKCANVAS_ERROR_RENDERING);
-            tint_text_glyphs(*refreshed, bind.layout->text_color, bind.layout->text_paint_runs);
-            bind.glyphs = std::move(refreshed);
-            if (!ctx.frame_resources.bind_text(bind.id, *bind.glyphs, bind.content_generation))
-                return text_resource_failure(NKCANVAS_ERROR_RENDERING);
+    // Refreshing one text bind can expand or rebuild a shared glyph atlas page and stale
+    // an earlier bind in the same frame; iterate until every bind matches the settled atlas.
+    for (int pass = 0; pass < 4; ++pass) {
+        bool refreshed_any = false;
+        for (auto &bind : ctx.owned_text_binds) {
+            if (!bind.layout->text()->prepared_glyphs_current(*bind.glyphs)) {
+                auto refreshed = std::make_shared<nkcanvas::PreparedGlyphs>();
+                const auto &old = *bind.glyphs;
+                if (!bind.layout->text()->prepare_glyphs_for_lines(
+                        old.first_line, old.end_line, old.origin_x, old.origin_y, old.pixel_scale,
+                        old.mode, *refreshed, bind.layout->text_paint_runs))
+                    return text_resource_failure(NKCANVAS_ERROR_RENDERING);
+                tint_text_glyphs(*refreshed, bind.layout->text_color, bind.layout->text_paint_runs);
+                bind.glyphs = std::move(refreshed);
+                if (!ctx.frame_resources.bind_text(bind.id, *bind.glyphs, bind.content_generation))
+                    return text_resource_failure(NKCANVAS_ERROR_RENDERING);
+                refreshed_any = true;
+            }
         }
-    }
-    for (auto &bind : ctx.owned_row_binds) {
-        if (!bind.layout->text()->prepared_glyphs_current(*bind.glyphs)) {
-            bind.glyphs = bind.layout->text()->published_glyphs_for_line(
-                bind.layout->text()->active_layout_id(), bind.line_index, 0, 0, bind.pixel_scale,
-                nkcanvas::GlyphMode::Alpha, glyph_tint_from_color(bind.layout->text_color),
-                bind.layout->text_paint_runs, nkcanvas::GlyphPreparation::Rasterize, bind.window);
-            if (!bind.glyphs ||
-                !ctx.frame_resources.bind_text(bind.id, *bind.glyphs, bind.content_generation,
-                                               ctx.frame_resources.source_identity(bind.id)))
-                return NKCANVAS_ERROR_RENDERING;
+        for (auto &bind : ctx.owned_row_binds) {
+            if (!bind.layout->text()->prepared_glyphs_current(*bind.glyphs)) {
+                bind.glyphs = bind.layout->text()->published_glyphs_for_line(
+                    bind.layout->text()->active_layout_id(), bind.line_index, 0, 0, bind.pixel_scale,
+                    nkcanvas::GlyphMode::Alpha, glyph_tint_from_color(bind.layout->text_color),
+                    bind.layout->text_paint_runs, nkcanvas::GlyphPreparation::Rasterize, bind.window);
+                if (!bind.glyphs ||
+                    !ctx.frame_resources.bind_text(bind.id, *bind.glyphs, bind.content_generation,
+                                                   ctx.frame_resources.source_identity(bind.id)))
+                    return NKCANVAS_ERROR_RENDERING;
+                refreshed_any = true;
+            }
         }
+        if (!refreshed_any)
+            break;
+        if (pass == 3)
+            return text_resource_failure(NKCANVAS_ERROR_RENDERING);
     }
     for (auto &bind : ctx.owned_text_binds) {
         ctx.storage.text_owners.push_back(bind.glyphs);
