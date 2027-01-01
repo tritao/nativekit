@@ -48,7 +48,7 @@ EM_JS(int, nk_web_webview_create,
               });
           }
           const iframe = document.createElement("iframe");
-          iframe.dataset.nkWebviewId = String(id);
+          iframe.setAttribute("data-nk-webview-id", String(id));
           const disableScript = (flags & 8) !== 0;
           const sandboxed = (flags & 32) !== 0;
           if (sandboxed || disableScript)

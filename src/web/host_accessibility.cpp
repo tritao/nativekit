@@ -237,17 +237,8 @@ EM_JS(void, nk_web_set_accessibility_tree,
               // The accessibility container is a sibling of the canvas, so canvas keyboard
               // callbacks cannot see keys (such as Ctrl+C on selectable text, Escape, or global
               // shortcuts) while a projected DOM node holds focus.
-              const emitKey = (event, down) => {
-                  const modifiers = (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) |
-                                    (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0);
-                  ccall("nk_web_host_text_input_key", null,
-                        ["number", "number", "number", "number", "number", "number"],
-                        [container._nkRoute || 0, event.keyCode, event.location, modifiers,
-                         event.repeat ? 1 : 0, down ? 1 : 0]);
-              };
-              const isFunctionKey = key =>
-                  new RegExp("^F[0-9]{1,2}" + String.fromCharCode(36)).test(key);
               container.addEventListener("keydown", event => {
+                  const keyBridge = Module["__nkWebKey"];
                   if (event.isComposing || event.keyCode === 229 || event.key === "Tab")
                       return;
                   const shortcut = event.ctrlKey || event.metaKey;
@@ -255,15 +246,14 @@ EM_JS(void, nk_web_set_accessibility_tree,
                   const tag = event.target && event.target.tagName;
                   const textControl = tag === "INPUT" || tag === "TEXTAREA";
                   const nativeControl = tag === "BUTTON" || tag === "A";
-                  const functionKey = isFunctionKey(event.key);
-                  const contextMenu = event.key === "ContextMenu" ||
-                                      (event.key === "F10" && event.shiftKey);
+                  const functionKey = keyBridge && keyBridge["isFunctionKey"](event.key);
+                  const contextMenu = keyBridge && keyBridge["isContextMenu"](event);
                   if (textControl) {
-                      if (!shortcut && event.key !== "Escape" && !functionKey && !contextMenu)
+                      if (!keyBridge || (!shortcut && event.key !== "Escape" && !functionKey && !contextMenu))
                           return;
-                      if (shortcut && !event.altKey && event.key.toLowerCase() === "v")
+                      if (keyBridge["isPasteShortcut"](event))
                           return;
-                      emitKey(event, true);
+                      keyBridge["emit"](container._nkRoute || 0, event, true);
                       event.preventDefault();
                       return;
                   }
@@ -302,25 +292,26 @@ EM_JS(void, nk_web_set_accessibility_tree,
                           }
                       }
                   }
-                  if (shortcut && !event.altKey && event.key.toLowerCase() === "v")
+                  if (!keyBridge || keyBridge["isPasteShortcut"](event))
                       return;
-                  emitKey(event, true);
+                  keyBridge["emit"](container._nkRoute || 0, event, true);
                   if (shortcut || contextMenu || functionKey || event.key === "Escape")
                       event.preventDefault();
               });
               container.addEventListener("keyup", event => {
-                  if (event.isComposing || event.keyCode === 229 || event.key === "Tab")
+                  const keyBridge = Module["__nkWebKey"];
+                  if (!keyBridge || event.isComposing || event.keyCode === 229 || event.key === "Tab")
                       return;
                   const tag = event.target && event.target.tagName;
                   const shortcut = event.ctrlKey || event.metaKey;
-                  const functionKey = isFunctionKey(event.key);
+                  const functionKey = keyBridge["isFunctionKey"](event.key);
                   if ((tag === "INPUT" || tag === "TEXTAREA") &&
                       !shortcut && event.key !== "Escape" && !functionKey)
                       return;
                   if ((tag === "BUTTON" || tag === "A") &&
                       !shortcut && !event.altKey && (event.key === "Enter" || event.key === " "))
                       return;
-                  emitKey(event, false);
+                  keyBridge["emit"](container._nkRoute || 0, event, false);
               });
           }
 
@@ -383,11 +374,11 @@ EM_JS(void, nk_web_set_accessibility_tree,
                   element = template.cloneNode(false);
                   element._nkRole = node.role;
                   element._nkAttributes = Object.create(null);
-                  element.dataset.nativekitAccessibilityNode = key;
+                  element.setAttribute("data-nativekit-accessibility-node", key);
               }
               const previous = element._nkNode;
               if (!previous || previous.parent !== node.parent)
-                  element.dataset.nativekitAccessibilityParent = String(node.parent);
+                  element.setAttribute("data-nativekit-accessibility-parent", String(node.parent));
               element._nkNode = node;
               const tabIndex = node.focusable || can(node, "focus") ? 0 : -1;
               if ((previous ? element.tabIndex : -1) !== tabIndex)
@@ -651,10 +642,19 @@ EM_JS(void, nk_web_set_accessibility_tree,
           }
           if (focusElement && focusElement._nkRole === "text_field")
               focusElement.removeAttribute("aria-hidden");
-          if (focusElement && document.activeElement !== focusElement) {
+          // Only move DOM focus into the accessibility tree when this surface (or the document
+          // body) currently owns focus; never yank focus away from unrelated host-page elements
+          // such as page controls or an embedded preview IME bridge.
+          const surfaceOwnsFocus = target =>
+              !target || target === document.body || target === document.documentElement ||
+              target === canvas || container.contains(target) ||
+              (editor && target === editor && editor._nkRoute === route);
+          if (focusElement && document.activeElement !== focusElement &&
+              surfaceOwnsFocus(document.activeElement)) {
               const pendingFocus = focusElement;
               queueMicrotask(() => {
-                  if (!pendingFocus.isConnected || container._nkFocusedElement !== pendingFocus)
+                  if (!pendingFocus.isConnected || container._nkFocusedElement !== pendingFocus ||
+                      !surfaceOwnsFocus(document.activeElement))
                       return;
                   pendingFocus._nkSuppressFocus = true;
                   pendingFocus.focus({preventScroll: true});

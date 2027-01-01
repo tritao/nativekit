@@ -28,7 +28,7 @@ EM_JS_DEPS(nativekit_web_worker, "$specialHTMLTargets");
 // clang-format off
 EM_JS(void, nk_web_set_canvas_css_size, (const char *selector, int width, int height), {
     const canvas = document.querySelector(UTF8ToString(selector));
-    if (canvas && canvas.dataset.nativekitSizing === "native") {
+    if (canvas && canvas.getAttribute("data-nativekit-sizing") === "native") {
         canvas.style.width = width + "px";
         canvas.style.height = height + "px";
     }
@@ -42,16 +42,16 @@ EM_JS(int, nk_web_create_canvas, (const char *selector, int width, int height, i
         canvas = document.createElement("canvas");
         created = true;
         canvas.id = value.slice(1);
-        canvas.dataset.nativekitOwned = owned ? "1" : "0";
+        canvas.setAttribute("data-nativekit-owned", owned ? "1" : "0");
         (document.body || document.documentElement).appendChild(canvas);
     }
     if (!canvas || canvas.tagName !== "CANVAS")
         return 0;
     // Existing canvases belong to the embedding page's CSS layout. Hosts can
     // explicitly opt into NativeKit sizing with data-nativekit-sizing="native".
-    if (!canvas.dataset.nativekitSizing)
-        canvas.dataset.nativekitSizing = created ? "native" : "css";
-    if (canvas.dataset.nativekitSizing === "native") {
+    if (!canvas.getAttribute("data-nativekit-sizing"))
+        canvas.setAttribute("data-nativekit-sizing", created ? "native" : "css");
+    if (canvas.getAttribute("data-nativekit-sizing") === "native") {
         if (width > 0)
             canvas.style.width = width + "px";
         if (height > 0)
@@ -66,7 +66,7 @@ EM_JS(void, nk_web_destroy_canvas, (const char *selector, int owned), {
     if (!owned)
         return;
     const canvas = document.querySelector(UTF8ToString(selector));
-    if (canvas && canvas.dataset.nativekitOwned === "1")
+    if (canvas && canvas.getAttribute("data-nativekit-owned") === "1")
         canvas.remove();
 });
 

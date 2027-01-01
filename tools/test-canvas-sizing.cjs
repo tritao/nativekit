@@ -4,14 +4,22 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../src/web/host.cpp'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../src/web/host_canvas.cpp'), 'utf8');
 const canvases = new Map();
 const notifications = [], observers = [], queries = [];
 const context = vm.createContext({
   UTF8ToString: value => value,
   document: {
     querySelector: selector => canvases.get(selector),
-    createElement: () => ({tagName: 'CANVAS', dataset: {}, style: {}, setAttribute() {}, getAttribute() {}}),
+    createElement: () => {
+      const attrs = new Map();
+      return {
+        tagName: 'CANVAS',
+        style: {},
+        setAttribute(name, value) { attrs.set(name, String(value)); },
+        getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; }
+      };
+    },
     body: {appendChild: canvas => canvases.set('#' + canvas.id, canvas)}
   },
   ccall: (...args) => notifications.push(args),
@@ -44,17 +52,17 @@ assert.equal(create('#canvas', 800, 600, 0), 1);
 size('#canvas', 400, 300); // Window and surface sizing must preserve page CSS.
 assert.equal(embedded.style.width, '100%');
 assert.equal(embedded.style.height, '100vh');
-assert.equal(embedded.dataset.nativekitSizing, 'css');
-embedded.dataset.nativekitSizing = 'native';
+assert.equal(embedded.getAttribute('data-nativekit-sizing'), 'css');
+embedded.setAttribute('data-nativekit-sizing', 'native');
 create('#canvas', 800, 600, 0);
 size('#canvas', 400, 300);
 assert.equal(embedded.style.width, '400px');
 assert.equal(embedded.style.height, '300px');
 create('#auto-primary', 320, 240, 0);
-assert.equal(canvases.get('#auto-primary').dataset.nativekitSizing, 'native');
+assert.equal(canvases.get('#auto-primary').getAttribute('data-nativekit-sizing'), 'native');
 create('#nativekit-window-2', 640, 480, 1);
 assert.equal(canvases.get('#nativekit-window-2').style.width, '640px');
-assert.equal(canvases.get('#nativekit-window-2').dataset.nativekitSizing, 'native');
+assert.equal(canvases.get('#nativekit-window-2').getAttribute('data-nativekit-sizing'), 'native');
 observe('#canvas', 7);
 resizable('#canvas', 0, 7);
 assert.ok(!observers[0].disconnected, 'CSS layout must be observed even when user resizing is disabled');

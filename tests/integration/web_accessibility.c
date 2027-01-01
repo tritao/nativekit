@@ -419,9 +419,30 @@ int main(void) {
     assert(focus_seen == 1 && action_seen == 1);
 #ifdef __EMSCRIPTEN__
     assert(copy_key_seen == 1);
-#endif
 
-#ifdef __EMSCRIPTEN__
+    /* Accessibility updates must not yank DOM focus away from an unrelated external host element. */
+    EM_ASM({
+        const external = document.createElement("input");
+        external.id = "external-host-input";
+        document.body.appendChild(external);
+        external.focus();
+        window.nkExternalInput = external;
+    });
+    renamed.label = "Go external";
+    update.nodes = &renamed;
+    update.node_count = 1;
+    update.removed_nodes = NULL;
+    update.removed_node_count = 0;
+    assert(nk_surface_accessibility_update(surface, &update) == NK_OK);
+    // clang-format off
+    assert(EM_ASM_INT({
+        const kept = document.activeElement === window.nkExternalInput;
+        window.nkExternalInput.remove();
+        delete window.nkExternalInput;
+        return kept ? 1 : 0;
+    }) == 1);
+    // clang-format on
+
     EM_ASM({ document.documentElement.dataset.nativekitAccessibilityResult = "passed"; });
 #endif
 

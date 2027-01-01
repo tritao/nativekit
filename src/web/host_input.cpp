@@ -239,39 +239,29 @@ EM_JS(void, nk_web_configure_text_input,
               // The input is a sibling of the canvas, so canvas keyboard
               // callbacks cannot see its shortcuts. Text still goes through
               // input/composition events; forwarding keypress would insert it twice.
-              const emitKey = (event, down) => {
-                  const modifiers = (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) |
-                                    (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0);
-                  ccall("nk_web_host_text_input_key", null,
-                        ["number", "number", "number", "number", "number", "number"],
-                        [input._nkRoute || 0, event.keyCode, event.location, modifiers,
-                         event.repeat ? 1 : 0, down ? 1 : 0]);
-              };
               input.addEventListener("keydown", event => {
-                  if (!input._nkActive || event.isComposing || event.keyCode === 229)
+                  const keyBridge = Module["__nkWebKey"];
+                  if (!keyBridge || !input._nkActive || event.isComposing || event.keyCode === 229)
                       return;
                   input._nkIgnoreInput = false;
                   const shortcut = event.ctrlKey || event.metaKey;
                   // Let the browser deliver clipboard data in the trusted paste event.
-                  if (shortcut && !event.altKey && event.key.toLowerCase() === "v")
+                  if (keyBridge["isPasteShortcut"](event))
                       return;
-                  emitKey(event, true);
-                  const contextMenu = event.key === "ContextMenu" ||
-                                      (event.key === "F10" && event.shiftKey);
+                  keyBridge["emit"](input._nkRoute || 0, event, true);
                   const editing = ["Backspace", "Delete", "Enter", "Tab", "Escape", "ArrowLeft",
                                    "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End",
                                    "PageUp", "PageDown"].includes(event.key);
                   // Function keys run application commands, not the browser's (F5 would reload the page).
-                  // A dollar sign is only portable inside a string here, so the pattern is not a literal.
-                  const functionKey =
-                      new RegExp("^F[0-9]{1,2}" + String.fromCharCode(36)).test(event.key);
-                  if (shortcut || editing || contextMenu || functionKey)
+                  if (shortcut || editing || keyBridge["isContextMenu"](event) ||
+                      keyBridge["isFunctionKey"](event.key))
                       event.preventDefault();
               });
               input.addEventListener("keyup", event => {
-                  if (event.isComposing || event.keyCode === 229)
+                  const keyBridge = Module["__nkWebKey"];
+                  if (!keyBridge || event.isComposing || event.keyCode === 229)
                       return;
-                  emitKey(event, false);
+                  keyBridge["emit"](input._nkRoute || 0, event, false);
               });
               input._nkCodePointToUtf16 = codePointToUtf16;
               canvas.parentElement.appendChild(input);
@@ -700,9 +690,40 @@ EM_BOOL focus_callback(int event_type, const EmscriptenFocusEvent *, void *) {
 
 } // namespace
 
+// Shared keyboard forwarding helpers for sibling DOM hosts (IME input and accessibility tree).
+// Property names are quoted so Closure Compiler preserves them across EM_JS blocks.
+// clang-format off
+EM_JS(void, nk_web_install_key_bridge, (), {
+    if (Module["__nkWebKey"])
+        return;
+    // A dollar sign is only portable inside a string here, so the pattern is not a literal.
+    const functionKeyPattern = new RegExp("^F[0-9]{1,2}" + String.fromCharCode(36));
+    const emit = (route, event, down) => {
+        const modifiers = (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) |
+                          (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0);
+        ccall("nk_web_host_text_input_key", null,
+              ["number", "number", "number", "number", "number", "number"],
+              [route || 0, event.keyCode, event.location, modifiers,
+               event.repeat ? 1 : 0, down ? 1 : 0]);
+    };
+    const isFunctionKey = key => functionKeyPattern.test(key);
+    const isContextMenu = event =>
+        event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
+    const isPasteShortcut = event =>
+        (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "v";
+    Module["__nkWebKey"] = {
+        "emit": emit,
+        "isFunctionKey": isFunctionKey,
+        "isContextMenu": isContextMenu,
+        "isPasteShortcut": isPasteShortcut
+    };
+});
+// clang-format on
+
 namespace nk::web::detail {
 
 void install_input_handlers(HostState &state, const char *selector) noexcept {
+    nk_web_install_key_bridge();
     emscripten_set_mousedown_callback(selector, &state, EM_TRUE, mouse_callback);
     emscripten_set_mouseup_callback(selector, &state, EM_TRUE, mouse_callback);
     emscripten_set_mousemove_callback(selector, &state, EM_TRUE, mouse_callback);
