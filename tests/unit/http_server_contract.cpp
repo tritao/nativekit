@@ -223,6 +223,27 @@ void test_basic_keepalive_and_pipelining() {
         assert(req.remote_address_size > 0);
         assert(req.remote_port != 0);
 
+        // A copy of the payload says what the decoded view does, which bindings read it by.
+        const std::vector<uint8_t> copy(static_cast<const uint8_t *>(ev.data),
+                                        static_cast<const uint8_t *>(ev.data) + ev.data_size);
+        nk_http_server_request_head head{};
+        assert(copy.size() >= sizeof(head));
+        std::memcpy(&head, copy.data(), sizeof(head));
+        const char *base = reinterpret_cast<const char *>(copy.data());
+        assert(head.magic == NK_HTTP_SERVER_REQUEST_HEAD_MAGIC);
+        assert(head.version == NK_HTTP_SERVER_REQUEST_HEAD_VERSION);
+        assert(head.request == req.request && head.method == req.method && head.flags == req.flags);
+        assert(head.header_count == req.header_count && head.content_length == req.content_length);
+        assert(std::string_view(base + head.target_offset, head.target_size) ==
+               std::string_view(req.target, req.target_size));
+        assert(head.path_size == req.path_size);
+        assert(std::string_view(base + head.remote_address_offset, head.remote_address_size) ==
+               std::string_view(req.remote_address, req.remote_address_size));
+        assert(head.remote_port == req.remote_port);
+        assert(head.headers_size == req.headers_size &&
+               head.headers_offset + head.headers_size <= copy.size() &&
+               std::memcmp(base + head.headers_offset, req.headers, head.headers_size) == 0);
+
         nk_http_header custom{};
         std::string hdr_val = "none";
         if (nk_http_server_request_find_header(&req, "x-custom", &custom) == NK_OK)

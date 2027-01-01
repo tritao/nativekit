@@ -56,8 +56,8 @@
 
 namespace {
 
-constexpr uint32_t k_wire_magic = 0x4e4b4853u; // "NKHS"
-constexpr uint32_t k_wire_version = 1u;
+constexpr uint32_t k_wire_magic = NK_HTTP_SERVER_REQUEST_HEAD_MAGIC;
+constexpr uint32_t k_wire_version = NK_HTTP_SERVER_REQUEST_HEAD_VERSION;
 
 constexpr uint32_t k_default_backlog = 512u;
 constexpr uint32_t k_default_max_connections = 4096u;
@@ -103,29 +103,15 @@ constexpr uint64_t k_stat_ifmt = S_IFMT;
 constexpr uint64_t k_stat_ifreg = S_IFREG;
 #endif
 
-struct WireRequest {
-    uint32_t magic;
-    uint32_t version;
-    nk_http_server_request request;
-    nk_http_method method;
-    nk_http_server_request_flags flags;
-    uint16_t http_major;
-    uint16_t http_minor;
-    uint32_t header_count;
-    uint64_t content_length;
-    uint64_t target_offset;
-    uint32_t target_size;
-    uint32_t path_size;
-    uint64_t query_offset;
-    uint32_t query_size;
-    uint32_t remote_address_size;
-    uint64_t remote_address_offset;
-    uint16_t remote_port;
-    uint16_t reserved0;
-    uint32_t reserved1;
-    uint64_t headers_offset;
-    uint64_t headers_size;
-};
+using WireRequest = nk_http_server_request_head;
+// Bindings read these offsets out of a copy of the payload.
+static_assert(offsetof(WireRequest, request) == 8 && offsetof(WireRequest, flags) == 16 &&
+              offsetof(WireRequest, header_count) == 24 && offsetof(WireRequest, content_length) == 32 &&
+              offsetof(WireRequest, target_offset) == 40 && offsetof(WireRequest, path_size) == 52 &&
+              offsetof(WireRequest, remote_address_size) == 68 &&
+              offsetof(WireRequest, remote_address_offset) == 72 &&
+              offsetof(WireRequest, remote_port) == 80 && offsetof(WireRequest, headers_offset) == 88 &&
+              sizeof(WireRequest) == 104);
 
 struct WireHeader {
     uint64_t name_offset;

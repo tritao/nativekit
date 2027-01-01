@@ -197,6 +197,47 @@ typedef struct nk_http_server_request_info {
     uint64_t reserved[2];
 } nk_http_server_request_info;
 
+/** The first word of an NK_EVENT_HTTP_SERVER_REQUEST payload: "NKHS". */
+#define NK_HTTP_SERVER_REQUEST_HEAD_MAGIC 0x4e4b4853u
+/** The layout of nk_http_server_request_head. */
+#define NK_HTTP_SERVER_REQUEST_HEAD_VERSION 1u
+
+/**
+ * What the payload of NK_EVENT_HTTP_SERVER_REQUEST starts with, in native byte order. The payload is
+ * one block: this record, then the target, the client's address and the header table of
+ * nk_http_server_request_info. Offsets are from its first byte and every part lies inside
+ * event->data_size bytes.
+ *
+ * nk_http_server_event_request() reads it into borrowed pointers. A binding can instead copy the
+ * whole payload once and read what it needs from the copy, which stays valid after the event is
+ * released and needs no further call.
+ */
+typedef struct nk_http_server_request_head {
+    uint32_t magic;
+    uint32_t version;
+    nk_http_server_request request;
+    nk_http_method method;
+    nk_http_server_request_flags flags;
+    uint16_t http_major;
+    uint16_t http_minor;
+    uint32_t header_count;
+    uint32_t reserved0;
+    uint64_t content_length;
+    uint64_t target_offset;
+    uint32_t target_size;
+    /** The path is the first path_size bytes of the target. */
+    uint32_t path_size;
+    uint64_t query_offset;
+    uint32_t query_size;
+    uint32_t remote_address_size;
+    uint64_t remote_address_offset;
+    uint16_t remote_port;
+    uint16_t reserved1;
+    uint32_t reserved2;
+    uint64_t headers_offset;
+    uint64_t headers_size;
+} nk_http_server_request_head;
+
 /** Pull-stream state for an incoming request body. */
 typedef struct nk_http_server_body_info {
     uint32_t struct_size NK_STRUCT_SIZE;
