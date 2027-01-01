@@ -459,8 +459,9 @@ bool CanvasRendererImpl::prepareCommands(const RenderPlan &plan, const FrameReso
             draw.image = mesh.image;
             if (mesh.atlas.texture.value) {
                 if (mesh.atlas_epoch != state_->atlas_epoch) {
-                    const auto atlas = state_->atlases.find(mesh.atlas);
-                    if (atlas == state_->atlases.end())
+                    const auto atlas = state_->atlases.find(mesh.atlas.texture.value);
+                    if (atlas == state_->atlases.end() ||
+                        atlas->second.generation != mesh.atlas.generation)
                         return false;
                     mesh.atlas_image = atlas->second.image;
                     mesh.atlas_epoch = state_->atlas_epoch;

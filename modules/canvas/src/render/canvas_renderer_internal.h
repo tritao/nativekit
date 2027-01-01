@@ -509,7 +509,9 @@ struct CanvasRendererImpl::State {
     UiStreamBufferConfig stream_config{};
     uint64_t stream_bytes = 0;
     bool resource_limited = false;
-    std::unordered_map<AtlasTextureKey, AtlasImage, AtlasTextureKeyHash> atlases;
+    // Keyed by AtlasTextureId::value: in-place growth updates the image while preserving
+    // retained GPU geometry whose texel UVs and content generation remain valid.
+    std::unordered_map<uint64_t, AtlasImage> atlases;
     /* Moves whenever an atlas image comes or goes, so what was looked up in `atlases` before is
      * known to be stale. */
     uint64_t atlas_epoch = 1;

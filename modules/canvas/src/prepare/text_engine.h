@@ -332,7 +332,8 @@ class NKCANVAS_INTERNAL_API TextEngine {
     bool valid() const;
     bool resource_limited() const;
     TextLayoutMutability layout_mutability() const;
-    /** Changes when atlas pages are created or their glyph coordinates change. */
+    /** Changes when atlas pages are created, rebuilt or evicted (in-place growth preserves texel
+     * UVs and leaves this key unchanged). */
     uint64_t atlas_generation_key() const;
     /** Rasterize a layout, or one line, without publishing geometry or UVs. */
     bool prepare_glyph_atlas(TextLayoutId id, int32_t line_index, float pixel_scale,

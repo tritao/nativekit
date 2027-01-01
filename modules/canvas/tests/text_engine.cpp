@@ -600,6 +600,47 @@ int main() {
             replay() != restored)
             return 447;
     }
+    // In-place atlas page growth (256x256 -> >=512x256) preserves every existing glyph's texel
+    // coordinates, so previously prepared glyphs stay current and atlas_generation_key() stays
+    // unchanged while true band eviction/rebuild above still invalidates them.
+    {
+        auto fonts = std::make_shared<FontCollection>();
+        if (!fonts->add_font(NKCANVAS_TEST_FONT_PATH)) return 460;
+        TextEngine engine(fonts);
+        if (!engine.layout_utf8("Stay", 500, 18.0f)) return 461;
+        const auto original =
+            engine.published_glyphs(engine.active_layout_id(), 0, 0, 1.0f, GlyphMode::Alpha);
+        if (!original || original->batches.size() != 1) return 462;
+        const auto initial_uploads = engine.atlas_uploads(true);
+        if (initial_uploads.size() != 1 || initial_uploads.front().texture_width != 256 ||
+            initial_uploads.front().texture_height != 256)
+            return 463;
+        const auto initial_atlas_id = original->batches.front().atlas.value;
+        const auto initial_key = engine.atlas_generation_key();
+        const auto initial_vertices = original->vertices;
+        static constexpr char kExpandGlyphs[] =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{}|;:',.<>?/";
+        bool grew = false;
+        for (const float size : {20.0f, 24.0f, 28.0f, 32.0f}) {
+            PreparedGlyphs extra;
+            if (!engine.layout_utf8(kExpandGlyphs, 2000.0f, size) ||
+                !engine.prepare_glyphs(0, 0, 1.0f, GlyphMode::Alpha, extra))
+                return 464;
+            for (const auto &upload : engine.atlas_uploads(true))
+                if (upload.texture.value == initial_atlas_id &&
+                    (upload.texture_width > 256 || upload.texture_height > 256))
+                    grew = true;
+            if (grew)
+                break;
+        }
+        if (!grew) return 465;
+        if (!engine.prepared_glyphs_current(*original)) return 466;
+        if (engine.atlas_generation_key() != initial_key) return 467;
+        for (size_t i = 0; i < original->vertices.size(); ++i)
+            if (original->vertices[i].u != initial_vertices[i].u ||
+                original->vertices[i].v != initial_vertices[i].v)
+                return 468;
+    }
     // Fractional zoom can exhaust the page budget inside a single size band.
     // Force real packer growth, then verify the next frame releases that backing.
     {
@@ -796,8 +837,8 @@ int main() {
                     const auto &a = glyphs.vertices[batch.first_vertex + i];
                     const auto &b = glyphs.vertices[batch.first_vertex + i + 1];
                     const auto &d = glyphs.vertices[batch.first_vertex + i + 3];
-                    if (std::abs((b.x - a.x) * scale - (b.u - a.u) * atlas->texture_width) >= kGlyphTexelTolerance ||
-                        std::abs((d.y - a.y) * scale - (d.v - a.v) * atlas->texture_height) >= kGlyphTexelTolerance)
+                    if (std::abs((b.x - a.x) * scale - (b.u - a.u)) >= kGlyphTexelTolerance ||
+                        std::abs((d.y - a.y) * scale - (d.v - a.v)) >= kGlyphTexelTolerance)
                         return 224;
                 }
             }

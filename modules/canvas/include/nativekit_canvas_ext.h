@@ -145,6 +145,11 @@ public:
     nkcanvas_renderer_stats &stats() const;
     // Empty when the handle is stale.
     DisplayListView display_list(nkcanvas_display_list handle) const;
+    // Pre-warms every text layout referenced by `plan` into its shared glyph atlas without
+    // publishing geometry or UVs, so a subsequent layout compile sees a settled atlas.
+    void settle_plan_text_atlases(const nkcanvas::RenderPlan &plan,
+                                  const std::array<float, 6> &device_transform,
+                                  const nkcanvas_frame_info &frame_info) const;
     nkcanvas_result prepare_plan(nkcanvas::RenderPlan &plan, const nkcanvas_frame_info &frame_info,
                                  nkcanvas::FrameResources &frame_resources,
                                  nkcanvas::OwnedFrameResources &owned_resources,

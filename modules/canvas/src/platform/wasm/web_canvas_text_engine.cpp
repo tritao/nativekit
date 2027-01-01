@@ -2345,7 +2345,6 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
         snapshot->line_revision = layout->line_revisions[static_cast<std::size_t>(line_index)];
 
     const auto &t = layout->text;
-    const float inv = 1.0f / static_cast<float>(kAtlasSize);
     const bool draws_quads = paint_runs_draw_quads(ranges);
     // Copy the solid block slice by value so page recycling in emit_run cannot leave a dangling
     // pointer into run_cache; append_solid re-fetches it if its page was recycled.
@@ -2395,8 +2394,8 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
             if (!has_solid)
                 return;
         }
-        const float u = (static_cast<float>(solid_slice.x) + kSolidBlock * 0.5f) * inv;
-        const float v = (static_cast<float>(solid_slice.y) + kSolidBlock * 0.5f) * inv;
+        const float u = static_cast<float>(solid_slice.x) + kSolidBlock * 0.5f;
+        const float v = static_cast<float>(solid_slice.y) + kSolidBlock * 0.5f;
         x += origin_x;
         y += origin_y;
         append_quad(state_->atlas.pages[solid_slice.page_index],
@@ -2437,10 +2436,10 @@ TextEngine::publish_glyphs(TextLayoutId id, int32_t line_index, float origin_x, 
                 const int32_t to = std::min(right, slice.column + slice.w);
                 if (from >= to && !(left == right && from == left))
                     continue;
-                const float v_top = static_cast<float>(slice.y) * inv;
-                const float v_bot = static_cast<float>(slice.y + raster->h) * inv;
+                const float v_top = static_cast<float>(slice.y);
+                const float v_bot = static_cast<float>(slice.y + raster->h);
                 const auto u_at = [&](int32_t column) {
-                    return static_cast<float>(slice.x + column - slice.column) * inv;
+                    return static_cast<float>(slice.x + column - slice.column);
                 };
                 append_quad(state_->atlas.pages[slice.page_index],
                             {GlyphVertex{x_at(from), y0, u_at(from), v_top, 255, 255, 255, 255},

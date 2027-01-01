@@ -42,14 +42,13 @@ AtlasTextureFormat atlas_format(skb_image_atlas_texture_format_t format) {
     }
 }
 
-void append_quad(const skb_quad_t &quad, const skb_image_t &atlas, PreparedGlyphs &output) {
-    const float u0 =
-        (quad.texture.x + quad.pattern.x * quad.texture.width) / static_cast<float>(atlas.width);
-    const float v0 =
-        (quad.texture.y + quad.pattern.y * quad.texture.height) / static_cast<float>(atlas.height);
-    const float u1 = u0 + quad.pattern.width * quad.texture.width / static_cast<float>(atlas.width);
-    const float v1 =
-        v0 + quad.pattern.height * quad.texture.height / static_cast<float>(atlas.height);
+void append_quad(const skb_quad_t &quad, PreparedGlyphs &output) {
+    // Store texel coordinates so in-place atlas page growth keeps existing UVs and GPU meshes valid.
+    // The glyph fragment shader normalizes by the live texture dimensions.
+    const float u0 = quad.texture.x + quad.pattern.x * quad.texture.width;
+    const float v0 = quad.texture.y + quad.pattern.y * quad.texture.height;
+    const float u1 = u0 + quad.pattern.width * quad.texture.width;
+    const float v1 = v0 + quad.pattern.height * quad.texture.height;
     const uint32_t base = static_cast<uint32_t>(output.vertices.size());
     // A color glyph keeps its own colors: its tint is only an opacity, premultiplied like its
     // texels.
@@ -108,6 +107,11 @@ skb_quad_t solid_pattern_quad(skb_image_atlas_t *atlas, float pixel_scale, Glyph
         raster_mode(mode));
 }
 
+// A native Skribidi AtlasTextureId only ever grows in place, preserving all existing glyph texel
+// coordinates; its content generation stays 1 for the lifetime of the page ID. True eviction or
+// rebuild allocates a fresh AtlasTextureId.
+constexpr uint32_t kNativeAtlasContentGeneration = 1;
+
 // The batch a quad is drawn in: the last one when it shares its atlas page and mode.
 // Caller must hold the collection atlas mutex.
 GlyphBatch *batch_for_quad(RenderGlyphContext &render, const skb_quad_t &quad) {
@@ -120,9 +124,9 @@ GlyphBatch *batch_for_quad(RenderGlyphContext &render, const skb_quad_t &quad) {
         return nullptr;
     if (render.output->batches.empty() ||
         render.output->batches.back().atlas.value != atlas_id.value ||
-        render.output->batches.back().atlas_generation != quad.texture_generation ||
+        render.output->batches.back().atlas_generation != kNativeAtlasContentGeneration ||
         render.output->batches.back().mode != actual_mode) {
-        render.output->batches.push_back({atlas_id, quad.texture_generation, actual_mode,
+        render.output->batches.push_back({atlas_id, kNativeAtlasContentGeneration, actual_mode,
                                           static_cast<uint32_t>(render.output->vertices.size()), 0,
                                           static_cast<uint32_t>(render.output->indices.size()), 0});
     }
@@ -146,10 +150,8 @@ bool append_solid_quad(RenderGlyphContext &render, float x, float y, float width
     const skb_image_t *atlas = skb_image_atlas_get_texture(shared_atlas, solid.texture_idx);
     if (!batch || !atlas)
         return false;
-    const float u =
-        (solid.texture.x + solid.texture.width * 0.5f) / static_cast<float>(atlas->width);
-    const float v =
-        (solid.texture.y + solid.texture.height * 0.5f) / static_cast<float>(atlas->height);
+    const float u = solid.texture.x + solid.texture.width * 0.5f;
+    const float v = solid.texture.y + solid.texture.height * 0.5f;
     const uint32_t base = static_cast<uint32_t>(render.output->vertices.size());
     render.output->source_ranges.push_back({base, 4, start, end, kind});
     const float left = render.origin_x + x;
@@ -316,7 +318,7 @@ bool append_render_glyph(const skb_layout_render_glyph_t *glyph, void *context) 
         return false;
     render.output->source_ranges.push_back({static_cast<uint32_t>(render.output->vertices.size()),
                                             4, glyph->text_range.start, glyph->text_range.end});
-    append_quad(quad, *atlas, *render.output);
+    append_quad(quad, *render.output);
     batch->vertex_count += 4;
     batch->index_count += 6;
     return true;
@@ -903,9 +905,10 @@ bool TextEngine::prepared_glyphs_current(const PreparedGlyphs &glyphs) const {
             for (size_t i = 0; i < group->texture_ids.size(); ++i) {
                 if (group->texture_ids[i].value != batch.atlas.value)
                     continue;
-                if (shared.needs_rebuild(*group) ||
-                    skb_image_atlas_get_texture_generation(group->atlas, static_cast<int>(i)) !=
-                        batch.atlas_generation)
+                // Skribidi only bumps texture generation on in-place page expansion, which
+                // preserves every existing glyph's texel coordinates. True eviction/rebuild
+                // replaces the AtlasTextureId.
+                if (shared.needs_rebuild(*group))
                     return false;
                 group->last_use = ++shared.clock;
                 found = true;
@@ -947,8 +950,6 @@ uint64_t TextEngine::atlas_generation_key() const {
             if (static_cast<std::size_t>(index) >= group->texture_ids.size())
                 continue;
             key = key * UINT64_C(1099511628211) ^ group->texture_ids[index].value;
-            key = key * UINT64_C(1099511628211) ^
-                  skb_image_atlas_get_texture_generation(group->atlas, index);
         }
     }
     return key;
@@ -1011,7 +1012,7 @@ std::vector<AtlasUpload> TextEngine::atlas_uploads(bool include_clean) const {
                                is_dirty ? dirty.x : 0, is_dirty ? dirty.y : 0,
                                is_dirty ? dirty.width : snapshot.width,
                                is_dirty ? dirty.height : snapshot.height, snapshot.pixels, is_dirty,
-                               snapshot.texture_generation, snapshot.epoch, group});
+                               kNativeAtlasContentGeneration, snapshot.epoch, group});
         }
     }
     // Several engines in one submission can upload the same collection.

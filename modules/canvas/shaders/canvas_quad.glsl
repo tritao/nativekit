@@ -89,7 +89,8 @@ layout(location=4) in vec2 placed;
 layout(location=0) out vec4 frag_color;
 
 void main() {
-    vec4 texel = texture(sampler2D(tex, smp), uv);
+    vec2 atlas_size = vec2(textureSize(sampler2D(tex, smp), 0));
+    vec4 texel = texture(sampler2D(tex, smp), uv / atlas_size);
     float distance_width = max(fwidth(texel.x), 0.001);
     vec4 paint;
     if (paint_params.z > -3.5) {

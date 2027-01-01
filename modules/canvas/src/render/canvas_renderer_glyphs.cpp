@@ -13,10 +13,6 @@ using namespace canvas_renderer_detail;
 
 namespace {
 
-AtlasTextureKey atlas_key(AtlasTextureId texture, uint32_t generation) {
-    return {texture, generation};
-}
-
 void copy_atlas_pixels(CanvasRendererImpl::State::AtlasImage &target, const AtlasUpload &upload,
                        bool full);
 
@@ -42,13 +38,15 @@ bool create_atlas_image(CanvasRendererImpl::State &state,
     return true;
 }
 
-// Retained geometry bakes glyph UVs for one atlas page: once the page is gone those versions can
-// never be drawn.
+// Retained geometry bakes texel UVs for one atlas page: drop entries only once the page is gone
+// or recycled (not when it grows in place preserving existing texel coordinates).
 void drop_geometry_for_missing_atlases(CanvasRendererImpl::State &state) {
     if (!state.geometry)
         return;
-    state.geometry->drop_stale_atlases(
-        [&state](const AtlasTextureKey &key) { return state.atlases.contains(key); });
+    state.geometry->drop_stale_atlases([&state](const AtlasTextureKey &key) {
+        const auto found = state.atlases.find(key.texture.value);
+        return found != state.atlases.end() && found->second.generation == key.generation;
+    });
 }
 
 void copy_atlas_pixels(CanvasRendererImpl::State::AtlasImage &target, const AtlasUpload &upload,
@@ -78,27 +76,9 @@ bool valid_atlas_upload(const AtlasUpload &upload) {
     return true;
 }
 
-void retire_atlas_generations(CanvasRendererImpl::State &state, AtlasTextureId texture,
-                              uint32_t generation) {
-    const uint64_t epoch = state.atlas_epoch;
-    for (auto iterator = state.atlases.begin(); iterator != state.atlases.end();) {
-        if (iterator->first.texture.value != texture.value ||
-            iterator->second.generation == generation) {
-            ++iterator;
-            continue;
-        }
-        nkgpu_image_destroy(state.renderer, iterator->second.image);
-        iterator = state.atlases.erase(iterator);
-        ++state.atlas_epoch;
-    }
-    if (state.atlas_epoch != epoch)
-        drop_geometry_for_missing_atlases(state);
-}
-
-void align_native_alpha_glyph(std::array<GlyphVertex, 4> &corners, int atlas_width,
-                              int atlas_height, float raster_scale) {
-    const float texel_width = (corners[1].u - corners[0].u) * atlas_width;
-    const float texel_height = (corners[3].v - corners[0].v) * atlas_height;
+void align_native_alpha_glyph(std::array<GlyphVertex, 4> &corners, float raster_scale) {
+    const float texel_width = corners[1].u - corners[0].u;
+    const float texel_height = corners[3].v - corners[0].v;
     if (std::abs(corners[1].x - corners[0].x - texel_width) >=
             glyph_texel_tolerance(texel_width, raster_scale) ||
         std::abs(corners[3].y - corners[0].y - texel_height) >=
@@ -147,38 +127,43 @@ bool CanvasRendererImpl::uploadAtlases(TextEngine &engine, bool include_clean) {
         return fail(*state_, "glyph atlas identity capacity exhausted");
     }
     for (const auto &upload : engine.atlas_uploads(true)) {
-        const auto key = atlas_key(upload.texture, upload.generation);
-        auto found = state_->atlases.find(key);
-        if (!include_clean && !upload.dirty && found != state_->atlases.end())
+        auto found = state_->atlases.find(upload.texture.value);
+        if (!include_clean && !upload.dirty && found != state_->atlases.end() &&
+            found->second.generation == upload.generation &&
+            found->second.width == upload.texture_width &&
+            found->second.height == upload.texture_height)
             continue;
         if (!valid_atlas_upload(upload))
             return fail(*state_, "invalid atlas upload region");
-        bool replacing_generation = false;
-        if (found == state_->atlases.end()) {
-            for (const auto &[existing_key, existing_atlas] : state_->atlases) {
-                (void)existing_atlas;
-                if (existing_key.texture.value == upload.texture.value) {
-                    replacing_generation = true;
-                    break;
-                }
-            }
+        const bool new_atlas = found == state_->atlases.end();
+        bool grew = false;
+        bool recycled = false;
+        if (!new_atlas) {
+            if (found->second.format != upload.format ||
+                found->second.bytes_per_pixel != upload.bytes_per_pixel)
+                return fail(*state_, "atlas format changed");
+            if (upload.texture_width < found->second.width ||
+                upload.texture_height < found->second.height)
+                return fail(*state_, "atlas generation shrunk dimensions");
+            grew = upload.texture_width > found->second.width ||
+                   upload.texture_height > found->second.height;
+            recycled = !grew && found->second.generation != upload.generation;
         }
-        const bool new_generation = found == state_->atlases.end();
-        if (new_generation) {
+        const bool recreate_image = new_atlas || grew || recycled;
+        if (recreate_image) {
             State::AtlasImage atlas;
             if (!create_atlas_image(*state_, atlas, upload))
                 return false;
-            found = state_->atlases.emplace(key, std::move(atlas)).first;
-            ++state_->atlas_epoch;
-            ++state_->stats.gpu_resources;
-            ++state_->stats.atlas_rebuilds;
-            if (replacing_generation)
+            if (new_atlas) {
+                found = state_->atlases.emplace(upload.texture.value, std::move(atlas)).first;
+                ++state_->stats.gpu_resources;
+            } else {
+                nkgpu_image_destroy(state_->renderer, found->second.image);
+                found->second = std::move(atlas);
                 ++state_->stats.atlas_reallocations;
-        } else if (found->second.width != upload.texture_width ||
-                   found->second.height != upload.texture_height ||
-                   found->second.format != upload.format ||
-                   found->second.bytes_per_pixel != upload.bytes_per_pixel) {
-            return fail(*state_, "atlas generation changed dimensions");
+            }
+            ++state_->atlas_epoch;
+            ++state_->stats.atlas_rebuilds;
         }
         const uint64_t dirty_bytes = upload.dirty ? static_cast<uint64_t>(upload.width) *
                                                         upload.height * upload.bytes_per_pixel
@@ -193,7 +178,7 @@ bool CanvasRendererImpl::uploadAtlases(TextEngine &engine, bool include_clean) {
         // contract. Later dirty updates upload only the dirty subrect so GL/WebGL
         // can update the texture in place via glTexSubImage2D without recreating it.
         bool partial_upload = false;
-        if (!new_generation) {
+        if (!recreate_image) {
             const uint32_t row_pitch =
                 static_cast<uint32_t>(found->second.width) * found->second.bytes_per_pixel;
             if (upload.dirty) {
@@ -235,8 +220,8 @@ bool CanvasRendererImpl::uploadAtlases(TextEngine &engine, bool include_clean) {
         state_->stats.atlas_uploaded_bytes += uploaded_bytes;
         if (upload.dirty && !engine.acknowledge_atlas_upload(upload.texture, upload.dirty_epoch))
             return fail(*state_, "atlas upload acknowledgement failed");
-        if (new_generation)
-            retire_atlas_generations(*state_, upload.texture, upload.generation);
+        if (recycled)
+            drop_geometry_for_missing_atlases(*state_);
     }
     const TextEngineStats current = engine.stats();
     auto &previous = state_->text_stats[&engine];
@@ -274,7 +259,7 @@ bool CanvasRendererImpl::drawGlyphs(const PreparedGlyphs &glyphs, const float tr
     const bool axis_aligned =
         transform[1] == 0.0f && transform[2] == 0.0f && transform[0] > 0.0f && transform[3] > 0.0f;
     for (const auto &batch : glyphs.batches) {
-        const auto atlas = state_->atlases.find(atlas_key(batch.atlas, batch.atlas_generation));
+        const auto atlas = state_->atlases.find(batch.atlas.value);
         if (atlas == state_->atlases.end())
             return fail(*state_, "glyph atlas was not uploaded");
         if (batch.atlas_generation != atlas->second.generation)
@@ -334,8 +319,7 @@ bool CanvasRendererImpl::drawGlyphs(const PreparedGlyphs &glyphs, const float tr
             // Only native-size alpha bitmaps snap. Scaled, rotated, color and
             // SDF glyphs retain interpolated placement regardless of zoom.
             if (batch.mode == GlyphMode::Alpha && axis_aligned)
-                align_native_alpha_glyph(corners, atlas->second.width, atlas->second.height,
-                                         glyphs.pixel_scale);
+                align_native_alpha_glyph(corners, glyphs.pixel_scale);
             for (const auto &vertex : corners) {
                 left = std::min(left, vertex.x);
                 top = std::min(top, vertex.y);

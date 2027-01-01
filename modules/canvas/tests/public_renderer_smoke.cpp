@@ -1139,6 +1139,122 @@ static int run_renderer_tests(nk_surface surface, nk_graphics_api api, bool stre
         nkcanvas_display_list_destroy(wrapped_list);
         nkcanvas_resource_destroy(wrapped_text);
     }
+    if (!result) {
+        // In-place glyph atlas growth (256x256 -> >=512x256) must draw identical pixels for text
+        // prepared against the initial page size, because texel UVs are normalized by the live
+        // texture dimensions in the glyph shader.
+        nkcanvas_resource grow_fonts{}, small_text{}, grow_text{};
+        nkcanvas_display_list small_list{}, grow_list{};
+        if (nkcanvas_font_collection_create(&grow_fonts) != NKCANVAS_OK ||
+            nkcanvas_font_collection_add(grow_fonts, NKCANVAS_TEST_FONT_PATH,
+                                         NKCANVAS_FONT_FAMILY_DEFAULT) != NKCANVAS_OK ||
+            nkcanvas_text_layout_create(grow_fonts, "Atlas UV", 200.0f, 18.0f,
+                                        &small_text) != NKCANVAS_OK ||
+            nkcanvas_display_list_create(&small_list) != NKCANVAS_OK ||
+            nkcanvas_display_list_create(&grow_list) != NKCANVAS_OK) {
+            result = 30;
+        } else {
+            const nkcanvas_frame_info frame{sizeof(frame), static_cast<float>(width),
+                                            static_cast<float>(height), width, height, 1.0f};
+            const nkcanvas_draw_rect_command draw_small{
+                {NKCANVAS_COMMAND_DRAW_TEXT_LAYOUT, NKCANVAS_COMMAND_VERSION, sizeof(draw_small)},
+                small_text, 16.0f, 24.0f, 0.0f, 0.0f};
+            std::vector<uint8_t> before_pixels(static_cast<size_t>(width) * height * 4);
+            std::vector<uint8_t> after_pixels(static_cast<size_t>(width) * height * 4);
+            if (nkcanvas_display_list_submit(small_list,
+                                             reinterpret_cast<const uint8_t *>(&draw_small),
+                                             sizeof(draw_small)) != NKCANVAS_OK ||
+                nkcanvas_renderer_render_frame(renderer, small_list, surface, &frame) !=
+                    NKCANVAS_OK) {
+                result = 31;
+            } else {
+                glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, before_pixels.data());
+                static constexpr char kExpandGlyphs[] =
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{}|;:',.<>?/";
+                for (const float size : {20.0f, 24.0f, 28.0f, 32.0f}) {
+                    if (nkcanvas_text_layout_create(grow_fonts, kExpandGlyphs, 2000.0f, size,
+                                                    &grow_text) != NKCANVAS_OK) {
+                        result = 32;
+                        break;
+                    }
+                    const nkcanvas_draw_rect_command draw_grow{
+                        {NKCANVAS_COMMAND_DRAW_TEXT_LAYOUT, NKCANVAS_COMMAND_VERSION,
+                         sizeof(draw_grow)},
+                        grow_text, 0.0f, 0.0f, 0.0f, 0.0f};
+                    if (nkcanvas_display_list_submit(grow_list,
+                                                     reinterpret_cast<const uint8_t *>(&draw_grow),
+                                                     sizeof(draw_grow)) != NKCANVAS_OK ||
+                        nkcanvas_renderer_render_frame(renderer, grow_list, surface, &frame) !=
+                            NKCANVAS_OK) {
+                        result = 32;
+                        break;
+                    }
+                    nkcanvas_resource_destroy(grow_text);
+                    grow_text = {};
+                }
+                if (!result) {
+                    if (nkcanvas_renderer_render_frame(renderer, small_list, surface, &frame) !=
+                        NKCANVAS_OK) {
+                        result = 33;
+                    } else {
+                        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
+                                     after_pixels.data());
+                        size_t bright = 0;
+                        for (size_t index = 0; index < before_pixels.size(); index += 4)
+                            bright += before_pixels[index] > 80 && before_pixels[index + 1] > 80 &&
+                                      before_pixels[index + 2] > 80;
+                        if (bright < 10 || before_pixels != after_pixels)
+                            result = 34;
+                    }
+                }
+                // Evicting/rebuilding a cold band via high-size churn must still restore identical pixels.
+                if (!result) {
+                    for (int size = 56; size <= 224; size += 8) {
+                        if (nkcanvas_text_layout_create(grow_fonts, size % 16 ? "AW" : "Bg", 600.0f,
+                                                        static_cast<float>(size),
+                                                        &grow_text) != NKCANVAS_OK) {
+                            result = 35;
+                            break;
+                        }
+                        const nkcanvas_draw_rect_command draw_grow{
+                            {NKCANVAS_COMMAND_DRAW_TEXT_LAYOUT, NKCANVAS_COMMAND_VERSION,
+                             sizeof(draw_grow)},
+                            grow_text, 0.0f, 0.0f, 0.0f, 0.0f};
+                        if (nkcanvas_display_list_submit(
+                                grow_list, reinterpret_cast<const uint8_t *>(&draw_grow),
+                                sizeof(draw_grow)) != NKCANVAS_OK ||
+                            nkcanvas_renderer_render_frame(renderer, grow_list, surface, &frame) !=
+                                NKCANVAS_OK) {
+                            result = 35;
+                            break;
+                        }
+                        nkcanvas_resource_destroy(grow_text);
+                        grow_text = {};
+                    }
+                    if (!result &&
+                        nkcanvas_renderer_render_frame(renderer, small_list, surface, &frame) !=
+                            NKCANVAS_OK) {
+                        result = 36;
+                    } else if (!result) {
+                        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
+                                     after_pixels.data());
+                        if (before_pixels != after_pixels)
+                            result = 37;
+                    }
+                }
+            }
+        }
+        if (grow_text.id)
+            nkcanvas_resource_destroy(grow_text);
+        if (grow_list.id)
+            nkcanvas_display_list_destroy(grow_list);
+        if (small_list.id)
+            nkcanvas_display_list_destroy(small_list);
+        if (small_text.id)
+            nkcanvas_resource_destroy(small_text);
+        if (grow_fonts.id)
+            nkcanvas_resource_destroy(grow_fonts);
+    }
     if (nkcanvas_renderer_destroy(renderer) != NKCANVAS_OK)
         result = 9;
     else if (nkcanvas_renderer_destroy(renderer) != NKCANVAS_ERROR_INVALID_HANDLE)

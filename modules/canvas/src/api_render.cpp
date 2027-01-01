@@ -7,6 +7,7 @@
 
 #include "core/executor.hpp"
 #include "core/frame_backend.hpp"
+#include "prepare/text_raster.h"
 #include "render/render_cost.h"
 #include "render/render_plan_executor.h"
 
@@ -457,6 +458,42 @@ DisplayListView FrameScope::display_list(nkcanvas_display_list handle) const {
     if (!slot)
         return {};
     return {slot->list.get(), slot->revision, slot->content_hash};
+}
+
+void FrameScope::settle_plan_text_atlases(const nkcanvas::RenderPlan &plan,
+                                          const std::array<float, 6> &outer_transform,
+                                          const nkcanvas_frame_info &frame_info) const {
+    const auto compose = [](const std::array<float, 6> &outer,
+                            const std::array<float, 6> &inner) -> std::array<float, 6> {
+        return {outer[0] * inner[0] + outer[2] * inner[1],
+                outer[1] * inner[0] + outer[3] * inner[1],
+                outer[0] * inner[2] + outer[2] * inner[3],
+                outer[1] * inner[2] + outer[3] * inner[3],
+                outer[0] * inner[4] + outer[2] * inner[5] + outer[4],
+                outer[1] * inner[4] + outer[3] * inner[5] + outer[5]};
+    };
+    for (const auto &pass : plan.passes) {
+        nkcanvas::visit_commands(
+            pass, [&](const nkcanvas::RenderCommand &command, const std::array<float, 2> &) {
+                if (command.kind != nkcanvas::RenderCommandKind::GlyphBatch)
+                    return true;
+                auto *layout = resolve_retained(nkcanvas_resource{command.resource.value},
+                                                nkcanvas::ResourceKind::TextLayout);
+                if (!layout || !layout->shared_text)
+                    return true;
+                const auto transform = compose(outer_transform, command.transform);
+                const auto scale = nkcanvas::text_raster_scale_for_transform(transform.data());
+                if (!scale.key)
+                    return true;
+                const auto visible = visible_text_line_range(*layout, command, transform,
+                                                             frame_info, pass.target_descriptor);
+                const auto id = layout->text()->active_layout_id();
+                for (uint32_t row = visible.first; row < visible.second; ++row)
+                    layout->text()->prepare_glyph_atlas(id, static_cast<int32_t>(row), scale.value,
+                                                        nkcanvas::GlyphMode::Alpha);
+                return true;
+            });
+    }
 }
 
 nkcanvas_result FrameScope::prepare_plan(nkcanvas::RenderPlan &plan,
