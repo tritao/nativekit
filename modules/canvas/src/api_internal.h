@@ -21,7 +21,6 @@
 #include <array>
 #include <cstdint>
 #include <deque>
-#include <initializer_list>
 #include <list>
 #include <map>
 #include <memory>
@@ -212,25 +211,6 @@ struct RendererSlot {
     uint16_t generation = 1;
 };
 
-struct RenderSubmission {
-    nkcanvas_renderer renderer{};
-    nk_surface surface = NK_INVALID_HANDLE;
-    nk_surface_frame frame = NK_INVALID_HANDLE;
-    nk_surface_frame_target frame_target{};
-    std::shared_ptr<const nkcanvas::SealedRenderPlan> plan;
-    std::vector<nkcanvas::TextEngine *> text_engines;
-    std::vector<std::shared_ptr<nkcanvas::TextEngine>> text_engine_owners;
-    std::shared_ptr<void> upload_owner;
-    std::mutex *upload_mutex = nullptr;
-    uint64_t acquired_at_ns = 0;
-    uint64_t enqueued_at_ns = 0;
-    uint64_t build_time_ns = 0;
-    bool render_failed = false;
-    /* Counted in its renderer's steps_to_run until it has run, or is released without running. */
-    bool counted = false;
-    std::vector<std::shared_ptr<const void>> atlas_pins{};
-};
-
 extern std::mutex lists_mutex;
 extern std::vector<DisplayListSlot> &lists;
 extern std::mutex resources_mutex;
@@ -298,18 +278,9 @@ void tint_text_glyphs(nkcanvas::PreparedGlyphs &glyphs, const nkcanvas_color &co
 nkcanvas::GlyphTint glyph_tint_from_color(const nkcanvas_color &color);
 // api_render.cpp
 nkcanvas_result map_surface_status(nk_result status);
-void discard_stale_renderer(RendererSlot &slot, const nk_surface_frame_target &target);
-nkcanvas_result register_custom_effects(RendererSlot &slot);
 void retain_text_engine(const std::shared_ptr<nkcanvas::TextEngine> &engine,
                         std::vector<nkcanvas::TextEngine *> &engines,
                         std::vector<std::shared_ptr<nkcanvas::TextEngine>> &owners);
-// Hands a built frame to the render thread: registers it as `out_step`, or without one queues it as
-// a standalone frame. Releases `locks`, which hold the renderer's slot, before doing either.
-nkcanvas_result dispatch_render_submission(
-    std::unique_ptr<RenderSubmission> submission, RendererSlot &renderer_slot,
-    uint64_t acquired_at_ns, uint64_t build_started_at_ns,
-    std::initializer_list<std::unique_lock<std::mutex> *> locks, AcquiredFrameGuard &frame_guard,
-    nk_surface_frame_step *out_step);
 
 // api_frame_prepare.cpp
 nkcanvas_result text_resource_failure(nkcanvas_result fallback);
@@ -338,12 +309,6 @@ PreparedPathCacheEntry *prepare_cached_path(RendererSlot &renderer, nkcanvas_res
                                             const nkcanvas::RenderCommand &command);
 nkcanvas::PreparedPaint paint_color(ResourceSlot *paint, const std::array<float, 6> &tessellation);
 
-// The backend renderer for a frame built and executed on this thread. A headless frame needs the
-// slot to already have one.
-nkcanvas_result ensure_inline_renderer(
-    RendererSlot &slot, nk_surface surface, const nk_surface_frame_target *acquired_target,
-    const nk_surface_frame_target &frame_target, bool headless);
-nkcanvas_result ensure_inline_renderer_ready(RendererSlot &slot);
 nkcanvas_result prepare_plan_resources(
     RendererSlot &renderer_slot, nkcanvas::RenderPlan &plan, const nkcanvas_frame_info &frame_info,
     nkcanvas::FrameResources &frame_resources, nkcanvas::OwnedFrameResources &owned_resources,

@@ -15,6 +15,7 @@
 #include "prepare/text_engine.h"
 #include "render/canvas_renderer.h"
 #include "render/frame_resources.h"
+#include "render/render_plan_executor.h"
 #include "render/sealed_render_plan.h"
 
 #include <array>
@@ -123,10 +124,11 @@ struct DisplayListView {
     explicit operator bool() const { return list != nullptr; }
 };
 
-// Holds Canvas's renderers, display lists and resources, and the caller's own state, locked together
-// while a frame is built. submit() releases them all.
+// Holds Canvas's renderers, display lists and resources, with the caller's own state when given,
+// locked together while a frame is built. submit() releases them all.
 class NKCANVAS_INTERNAL_API FrameScope {
 public:
+    FrameScope();
     explicit FrameScope(std::mutex &client_mutex);
     FrameScope(const FrameScope &) = delete;
     FrameScope &operator=(const FrameScope &) = delete;
@@ -142,6 +144,7 @@ public:
     nkcanvas_result ensure_inline_renderer_ready();
     // Null until one of the two above made it.
     nkcanvas::CanvasRenderer *backend() const;
+    nkcanvas::Compositor &compositor() const;
     nkcanvas_renderer_stats &stats() const;
     // Empty when the handle is stale.
     DisplayListView display_list(nkcanvas_display_list handle) const;
@@ -155,6 +158,13 @@ public:
                                  nkcanvas::OwnedFrameResources &owned_resources,
                                  const PlanResourcePrepareOptions &options,
                                  PlanResourceStorage &storage);
+    // Ensures the inline backend is ready, uploads glyph atlases for `text_engines`, and executes
+    // `plan` on the calling thread.
+    nkcanvas_result execute_inline(const nkcanvas::RenderPlan &plan,
+                                   const nkcanvas::FrameResources &resources,
+                                   const nkcanvas::WindowTarget &window,
+                                   const std::vector<nkcanvas::TextEngine *> &text_engines,
+                                   nkcanvas::RenderExecutionError *error = nullptr);
     // Hands the frame to the render thread: registers it as `out_step`, or without one queues it as
     // a standalone frame. Unlocks the scope before doing either, so nothing of it is usable after.
     nkcanvas_result submit(FrameSubmission &&submission, uint64_t acquired_at_ns,

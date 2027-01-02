@@ -1,13 +1,11 @@
 // Frames built from a display list: nkcanvas_renderer_render_frame,
 // nkcanvas_frame_step_display_list, nkcanvas_renderer_render.
 
-#include "api_internal.h"
+#include "nativekit_canvas_ext.h"
 
 #include "nativekit_time.h"
 
 #include "core/executor.hpp"
-#include "core/frame_backend.hpp"
-#include "render/render_plan_executor.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,29 +34,24 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer,
     if (acquire_result != NKCANVAS_OK)
         return acquire_result;
     const uint64_t build_started_at_ns = nk_time_now_ns();
-    std::unique_lock<std::mutex> renderer_lock(renderers_mutex, std::defer_lock);
-    std::unique_lock<std::mutex> lists_lock(lists_mutex, std::defer_lock);
-    std::unique_lock<std::mutex> resources_lock(resources_mutex, std::defer_lock);
-    std::lock(renderer_lock, lists_lock, resources_lock);
-    std::unique_lock<std::mutex> cpu_lock(renderer_cpu_mutex);
-    auto *renderer_slot = resolve(renderer);
-    auto *list_slot = resolve(list);
-    if (!renderer_slot || !list_slot)
+    FrameScope scope;
+    const DisplayListView list_view = scope.display_list(list);
+    if (!scope.bind_renderer(renderer) || !list_view)
         return NKCANVAS_ERROR_INVALID_HANDLE;
     if (!threaded) {
-        const nkcanvas_result renderer_result = ensure_inline_renderer(
-            *renderer_slot, surface, acquired_target, frame_target, headless);
+        const nkcanvas_result renderer_result =
+            scope.ensure_inline_renderer(surface, acquired_target, frame_target, headless);
         if (renderer_result != NKCANVAS_OK)
             return renderer_result;
     }
     const nkcanvas::ResourceId main_target =
         nkcanvas::make_resource_id(nkcanvas::ResourceKind::RenderTarget, 1, 1);
-    const bool has_backdrop = list_slot->list->has_backdrop_effects();
+    const bool has_backdrop = list_view.list->has_backdrop_effects();
     const nkcanvas::ResourceId compile_target = has_backdrop ? backdrop_root_target() : main_target;
     nkcanvas::RenderPlan plan;
-    if (!renderer_slot->compositor.compile(*list_slot->list, compile_target, plan))
+    if (!scope.compositor().compile(*list_view.list, compile_target, plan))
         return NKCANVAS_ERROR_INVALID_TRANSACTION;
-    accumulate_render_plan_stats(renderer_slot->stats, plan);
+    accumulate_render_plan_stats(scope.stats(), plan);
     // Compositor geometry is expressed in logical pixels. Resolve bounded
     // transient targets to physical dimensions only at the frame boundary,
     // where the device pixel ratio is known.
@@ -80,10 +73,10 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer,
     if (!finalize_frame_plan(plan, compile_target, main_target, load_existing,
                              frame_info->pixel_scale))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
-    ++renderer_slot->stats.compositor.display_list_count;
-    renderer_slot->stats.compositor.display_list_bytes += list_slot->list->size();
+    ++scope.stats().compositor.display_list_count;
+    scope.stats().compositor.display_list_bytes += list_view.list->size();
     for (const auto &pass : plan.passes)
-        renderer_slot->stats.compositor.render_plan_commands += pass.commands.size();
+        scope.stats().compositor.render_plan_commands += pass.commands.size();
     if (load_existing && !plan.passes.empty())
         plan.passes.front().load_existing = true;
 
@@ -98,58 +91,35 @@ static nkcanvas_result renderer_render_frame_impl(nkcanvas_renderer renderer,
     prepare_options.promote_row_rasters = false;
     prepare_options.always_use_row_path = false;
     PlanResourceStorage prepared;
-    const nkcanvas_result prepare_result =
-        prepare_plan_resources(*renderer_slot, plan, *frame_info, frame_resources, owned_resources,
-                               prepare_options, prepared);
+    const nkcanvas_result prepare_result = scope.prepare_plan(
+        plan, *frame_info, frame_resources, owned_resources, prepare_options, prepared);
     if (prepare_result != NKCANVAS_OK)
         return prepare_result;
-    const bool sealable = prepared.sealable;
-    if (!sealable && threaded)
-        return NKCANVAS_ERROR_RENDERING;
-    if (!threaded) {
-        const nkcanvas_result ready_result = ensure_inline_renderer_ready(*renderer_slot);
-        if (ready_result != NKCANVAS_OK)
-            return ready_result;
-        for (auto *engine : prepared.text_engines) {
-            if (!renderer_slot->renderer->uploadAtlases(*engine))
-                return map_renderer_failure(renderer_slot->renderer.get());
-        }
-    }
-    if (sealable) {
+    if (threaded) {
+        if (!prepared.sealable)
+            return NKCANVAS_ERROR_RENDERING;
         nkcanvas::RenderPlanSealError seal_error;
         auto sealed = nkcanvas::SealedRenderPlan::seal(std::move(plan), std::move(owned_resources),
                                                        &seal_error);
         if (!sealed)
             return NKCANVAS_ERROR_OUT_OF_MEMORY;
-        if (threaded) {
-            auto submission = std::make_unique<RenderSubmission>(
-                RenderSubmission{renderer,
-                                 surface,
-                                 frame,
-                                 frame_target,
-                                 std::move(sealed),
-                                 std::move(prepared.text_engines),
-                                 std::move(prepared.text_engine_owners),
-                                 {}});
-            return dispatch_render_submission(
-                std::move(submission), *renderer_slot, frame_acquired_at_ns, build_started_at_ns,
-                {&renderer_lock, &lists_lock, &resources_lock, &cpu_lock}, frame_guard, out_step);
-        }
-        const bool sealed_executed = nkcanvas::execute_render_plan(
-            *renderer_slot->renderer, *sealed, {main_target, frame_target});
-        return sealed_executed ? NKCANVAS_OK : map_renderer_failure(renderer_slot->renderer.get());
+        return scope.submit({renderer, surface, frame, frame_target, std::move(sealed),
+                             std::move(prepared.text_engines),
+                             std::move(prepared.text_engine_owners), {}, nullptr},
+                            frame_acquired_at_ns, build_started_at_ns, frame_guard, out_step);
     }
     /* Frames that composite a live surface producer keep the borrowed path. */
+    const nkcanvas::FrameResources &exec_resources =
+        prepared.sealable ? static_cast<const nkcanvas::FrameResources &>(owned_resources)
+                          : frame_resources;
     nkcanvas::RenderExecutionError execution_error{};
-    const bool executed =
-        nkcanvas::execute_render_plan(*renderer_slot->renderer, plan, frame_resources,
-                                      {main_target, frame_target}, &execution_error);
-    if (!executed)
+    const nkcanvas_result executed = scope.execute_inline(
+        plan, exec_resources, {main_target, frame_target}, prepared.text_engines, &execution_error);
+    if (executed != NKCANVAS_OK && execution_error.message)
         std::fprintf(stderr, "UIKit render execution failed: pass %u command %u: %s\n",
                      execution_error.pass_index, execution_error.command_index,
-                     execution_error.message ? execution_error.message
-                                             : "unknown renderer failure");
-    return executed ? NKCANVAS_OK : map_renderer_failure(renderer_slot->renderer.get());
+                     execution_error.message);
+    return executed;
 }
 
 extern "C" nkcanvas_result nkcanvas_renderer_render_frame(nkcanvas_renderer renderer,

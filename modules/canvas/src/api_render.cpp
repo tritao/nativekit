@@ -49,6 +49,49 @@ nkcanvas_result map_renderer_failure(const nkcanvas::CanvasRenderer *renderer) {
                : NKCANVAS_ERROR_RENDERING;
 }
 
+void retain_text_engine(const std::shared_ptr<nkcanvas::TextEngine> &engine,
+                        std::vector<nkcanvas::TextEngine *> &engines,
+                        std::vector<std::shared_ptr<nkcanvas::TextEngine>> &owners) {
+    if (!engine || std::find(engines.begin(), engines.end(), engine.get()) != engines.end())
+        return;
+    engines.push_back(engine.get());
+    owners.push_back(engine);
+}
+
+} // namespace nkcanvas_api
+
+namespace {
+
+struct RenderSubmission {
+    nkcanvas_renderer renderer{};
+    nk_surface surface = NK_INVALID_HANDLE;
+    nk_surface_frame frame = NK_INVALID_HANDLE;
+    nk_surface_frame_target frame_target{};
+    std::shared_ptr<const nkcanvas::SealedRenderPlan> plan;
+    std::vector<nkcanvas::TextEngine *> text_engines;
+    std::vector<std::shared_ptr<nkcanvas::TextEngine>> text_engine_owners;
+    std::shared_ptr<void> upload_owner;
+    std::mutex *upload_mutex = nullptr;
+    uint64_t acquired_at_ns = 0;
+    uint64_t enqueued_at_ns = 0;
+    uint64_t build_time_ns = 0;
+    bool render_failed = false;
+    /* Counted in its renderer's steps_to_run until it has run, or is released without running. */
+    bool counted = false;
+    std::vector<std::shared_ptr<const void>> atlas_pins{};
+};
+
+void attach_renderer_backend(RendererSlot &slot,
+                             std::unique_ptr<nkcanvas::CanvasRenderer> renderer,
+                             const nk_surface_frame_target &target) {
+    slot.renderer = std::move(renderer);
+    slot.backend_api = target.api;
+    slot.backend_device = target.device;
+    slot.backend_native_device = target.native_device;
+    slot.backend_native_context = target.native_context;
+    slot.backend_context_generation = target.reserved[0];
+}
+
 void discard_stale_renderer(RendererSlot &slot, const nk_surface_frame_target &target) {
     if (!slot.renderer)
         return;
@@ -104,19 +147,6 @@ nkcanvas_result register_custom_effects(RendererSlot &slot) {
     }
     return NKCANVAS_OK;
 }
-
-void retain_text_engine(const std::shared_ptr<nkcanvas::TextEngine> &engine,
-                        std::vector<nkcanvas::TextEngine *> &engines,
-                        std::vector<std::shared_ptr<nkcanvas::TextEngine>> &owners) {
-    if (!engine || std::find(engines.begin(), engines.end(), engine.get()) != engines.end())
-        return;
-    engines.push_back(engine.get());
-    owners.push_back(engine);
-}
-
-} // namespace nkcanvas_api
-
-namespace {
 
 void finish_counted_step(RenderSubmission &submission) noexcept {
     if (!submission.counted)
@@ -217,13 +247,11 @@ bool render_sealed_submission(RenderSubmission &submission, bool target_bound = 
                     discard_stale_renderer(*slot, submission.frame_target);
                 }
                 if (!slot->renderer) {
-                    slot->renderer = nkcanvas::create_canvas_renderer(submission.surface,
-                                                                      &submission.frame_target);
-                    slot->backend_api = submission.frame_target.api;
-                    slot->backend_device = submission.frame_target.device;
-                    slot->backend_native_device = submission.frame_target.native_device;
-                    slot->backend_native_context = submission.frame_target.native_context;
-                    slot->backend_context_generation = submission.frame_target.reserved[0];
+                    attach_renderer_backend(
+                        *slot,
+                        nkcanvas::create_canvas_renderer(submission.surface,
+                                                         &submission.frame_target),
+                        submission.frame_target);
                 }
                 if (slot->renderer) {
                     new_backend = !slot->renderer->valid();
@@ -401,27 +429,11 @@ static bool submit_standalone_frame(std::unique_ptr<RenderSubmission> submission
     return status == NK_OK;
 }
 
-nkcanvas_result dispatch_render_submission(
-    std::unique_ptr<RenderSubmission> submission, RendererSlot &renderer_slot,
-    uint64_t acquired_at_ns, uint64_t build_started_at_ns,
-    std::initializer_list<std::unique_lock<std::mutex> *> locks, AcquiredFrameGuard &frame_guard,
-    nk_surface_frame_step *out_step) {
-    submission->acquired_at_ns = acquired_at_ns;
-    submission->build_time_ns = elapsed_ns(build_started_at_ns, nk_time_now_ns());
-    if (out_step) {
-        ++renderer_slot.steps_to_run;
-        submission->counted = true;
-    }
-    for (auto *engine : submission->text_engines)
-        submission->atlas_pins.push_back(engine->pin_atlas());
-    for (auto *lock : locks)
-        lock->unlock();
-    if (out_step)
-        return register_canvas_frame_step(std::move(submission), out_step);
-    if (!submit_standalone_frame(std::move(submission)))
-        return NKCANVAS_ERROR_RENDERING;
-    frame_guard.handed_off = true;
-    return NKCANVAS_OK;
+FrameScope::FrameScope()
+    : renderer_lock_(renderers_mutex, std::defer_lock), lists_lock_(lists_mutex, std::defer_lock),
+      resources_lock_(resources_mutex, std::defer_lock) {
+    std::lock(renderer_lock_, lists_lock_, resources_lock_);
+    cpu_lock_ = std::unique_lock<std::mutex>(renderer_cpu_mutex);
 }
 
 FrameScope::FrameScope(std::mutex &client_mutex)
@@ -441,15 +453,33 @@ nkcanvas_result FrameScope::ensure_inline_renderer(nk_surface surface,
                                                    const nk_surface_frame_target *acquired_target,
                                                    const nk_surface_frame_target &frame_target,
                                                    bool headless) {
-    return nkcanvas_api::ensure_inline_renderer(*renderer_, surface, acquired_target, frame_target,
-                                                headless);
+    if (headless)
+        return renderer_->headless && renderer_->renderer ? NKCANVAS_OK : NKCANVAS_ERROR_RENDERING;
+    discard_stale_renderer(*renderer_, frame_target);
+    if (!renderer_->renderer) {
+        auto ui_renderer = nkcanvas::create_canvas_renderer(surface, acquired_target);
+        if (!ui_renderer)
+            return NKCANVAS_ERROR_RENDERING;
+        attach_renderer_backend(*renderer_, std::move(ui_renderer), frame_target);
+    }
+    return NKCANVAS_OK;
 }
 
 nkcanvas_result FrameScope::ensure_inline_renderer_ready() {
-    return nkcanvas_api::ensure_inline_renderer_ready(*renderer_);
+    const bool new_backend = !renderer_->renderer->valid();
+    if (new_backend && !renderer_->renderer->initialize())
+        return map_renderer_failure(renderer_->renderer.get());
+    if (new_backend) {
+        const nkcanvas_result effects_result = register_custom_effects(*renderer_);
+        if (effects_result != NKCANVAS_OK)
+            return effects_result;
+    }
+    return NKCANVAS_OK;
 }
 
 nkcanvas::CanvasRenderer *FrameScope::backend() const { return renderer_->renderer.get(); }
+
+nkcanvas::Compositor &FrameScope::compositor() const { return renderer_->compositor; }
 
 nkcanvas_renderer_stats &FrameScope::stats() const { return renderer_->stats; }
 
@@ -506,6 +536,23 @@ nkcanvas_result FrameScope::prepare_plan(nkcanvas::RenderPlan &plan,
                                   options, storage);
 }
 
+nkcanvas_result FrameScope::execute_inline(const nkcanvas::RenderPlan &plan,
+                                           const nkcanvas::FrameResources &resources,
+                                           const nkcanvas::WindowTarget &window,
+                                           const std::vector<nkcanvas::TextEngine *> &text_engines,
+                                           nkcanvas::RenderExecutionError *error) {
+    const nkcanvas_result ready_result = ensure_inline_renderer_ready();
+    if (ready_result != NKCANVAS_OK)
+        return ready_result;
+    for (auto *engine : text_engines) {
+        if (!renderer_->renderer->uploadAtlases(*engine))
+            return map_renderer_failure(renderer_->renderer.get());
+    }
+    const bool executed =
+        nkcanvas::execute_render_plan(*renderer_->renderer, plan, resources, window, error);
+    return executed ? NKCANVAS_OK : map_renderer_failure(renderer_->renderer.get());
+}
+
 nkcanvas_result FrameScope::submit(FrameSubmission &&frame, uint64_t acquired_at_ns,
                                    uint64_t build_started_at_ns, AcquiredFrameGuard &frame_guard,
                                    nk_surface_frame_step *out_step) {
@@ -513,10 +560,26 @@ nkcanvas_result FrameScope::submit(FrameSubmission &&frame, uint64_t acquired_at
         frame.renderer, frame.surface, frame.frame, frame.frame_target, std::move(frame.plan),
         std::move(frame.text_engines), std::move(frame.text_engine_owners),
         std::move(frame.upload_owner), frame.upload_mutex});
-    return dispatch_render_submission(
-        std::move(submission), *renderer_, acquired_at_ns, build_started_at_ns,
-        {&renderer_lock_, &lists_lock_, &resources_lock_, &client_lock_, &cpu_lock_}, frame_guard,
-        out_step);
+    submission->acquired_at_ns = acquired_at_ns;
+    submission->build_time_ns = elapsed_ns(build_started_at_ns, nk_time_now_ns());
+    if (out_step) {
+        ++renderer_->steps_to_run;
+        submission->counted = true;
+    }
+    for (auto *engine : submission->text_engines)
+        submission->atlas_pins.push_back(engine->pin_atlas());
+    cpu_lock_.unlock();
+    if (client_lock_.owns_lock())
+        client_lock_.unlock();
+    resources_lock_.unlock();
+    lists_lock_.unlock();
+    renderer_lock_.unlock();
+    if (out_step)
+        return register_canvas_frame_step(std::move(submission), out_step);
+    if (!submit_standalone_frame(std::move(submission)))
+        return NKCANVAS_ERROR_RENDERING;
+    frame_guard.handed_off = true;
+    return NKCANVAS_OK;
 }
 
 } // namespace nkcanvas_api
@@ -581,14 +644,10 @@ extern "C" nkcanvas_result nkcanvas_renderer_prepare(nkcanvas_renderer renderer,
         return NKCANVAS_ERROR_INVALID_HANDLE;
     discard_stale_renderer(*slot, target);
     if (!slot->renderer) {
-        slot->renderer = nkcanvas::create_canvas_renderer(surface);
-        if (!slot->renderer)
+        auto renderer_impl = nkcanvas::create_canvas_renderer(surface);
+        if (!renderer_impl)
             return NKCANVAS_ERROR_RENDERING;
-        slot->backend_api = target.api;
-        slot->backend_device = target.device;
-        slot->backend_native_device = target.native_device;
-        slot->backend_native_context = target.native_context;
-        slot->backend_context_generation = target.reserved[0];
+        attach_renderer_backend(*slot, std::move(renderer_impl), target);
     }
     if (!slot->renderer->valid() && !slot->renderer->initialize())
         return map_renderer_failure(slot->renderer.get());

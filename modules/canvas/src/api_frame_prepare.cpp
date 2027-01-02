@@ -440,39 +440,6 @@ nkcanvas_result acquire_render_surface(nk_surface surface, const nkcanvas_frame_
     return NKCANVAS_OK;
 }
 
-nkcanvas_result ensure_inline_renderer(RendererSlot &slot, nk_surface surface,
-                                       const nk_surface_frame_target *acquired_target,
-                                       const nk_surface_frame_target &frame_target,
-                                       bool headless) {
-    if (headless)
-        return slot.headless && slot.renderer ? NKCANVAS_OK : NKCANVAS_ERROR_RENDERING;
-    discard_stale_renderer(slot, frame_target);
-    if (!slot.renderer) {
-        auto ui_renderer = nkcanvas::create_canvas_renderer(surface, acquired_target);
-        if (!ui_renderer)
-            return NKCANVAS_ERROR_RENDERING;
-        slot.renderer = std::move(ui_renderer);
-        slot.backend_api = frame_target.api;
-        slot.backend_device = frame_target.device;
-        slot.backend_native_device = frame_target.native_device;
-        slot.backend_native_context = frame_target.native_context;
-        slot.backend_context_generation = frame_target.reserved[0];
-    }
-    return NKCANVAS_OK;
-}
-
-nkcanvas_result ensure_inline_renderer_ready(RendererSlot &slot) {
-    const bool new_backend = !slot.renderer->valid();
-    if (new_backend && !slot.renderer->initialize())
-        return map_renderer_failure(slot.renderer.get());
-    if (new_backend) {
-        const nkcanvas_result effects_result = register_custom_effects(slot);
-        if (effects_result != NKCANVAS_OK)
-            return effects_result;
-    }
-    return NKCANVAS_OK;
-}
-
 nkcanvas_result resolve_frame_step_ticket(nk_surface_frame frame, nk_bool load_existing,
                                           nk_surface_frame_step *out_step, nk_surface &out_surface,
                                           nk_surface_frame_target &out_target) {
