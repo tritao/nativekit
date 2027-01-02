@@ -421,11 +421,33 @@ extern "C" nkcanvas_result nkcanvas_font_collection_create(nkcanvas_resource *ou
     return NKCANVAS_OK;
 }
 
+namespace {
+
+bool font_family_from_api(nkcanvas_font_family family, nkcanvas::FontFamily &out) {
+    switch (family) {
+    case NKCANVAS_FONT_FAMILY_DEFAULT:
+        out = nkcanvas::FontFamily::Default;
+        return true;
+    case NKCANVAS_FONT_FAMILY_EMOJI:
+        out = nkcanvas::FontFamily::Emoji;
+        return true;
+    case NKCANVAS_FONT_FAMILY_MONOSPACE:
+        out = nkcanvas::FontFamily::Monospace;
+        return true;
+    case NKCANVAS_FONT_FAMILY_SERIF:
+        out = nkcanvas::FontFamily::Serif;
+        return true;
+    default:
+        return false;
+    }
+}
+
+} // namespace
+
 extern "C" nkcanvas_result nkcanvas_font_collection_add(nkcanvas_resource fonts, const char *path,
                                                         nkcanvas_font_family family) {
-    if (!path || !*path ||
-        (family != NKCANVAS_FONT_FAMILY_DEFAULT && family != NKCANVAS_FONT_FAMILY_EMOJI &&
-         family != NKCANVAS_FONT_FAMILY_MONOSPACE))
+    nkcanvas::FontFamily mapped = nkcanvas::FontFamily::Default;
+    if (!path || !*path || !font_family_from_api(family, mapped))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(fonts, nkcanvas::ResourceKind::FontCollection);
@@ -435,10 +457,7 @@ extern "C" nkcanvas_result nkcanvas_font_collection_add(nkcanvas_resource fonts,
     if (mutable_result != NKCANVAS_OK)
         return mutable_result;
     {
-        slot->fonts.push_back(
-            {path, family == NKCANVAS_FONT_FAMILY_MONOSPACE ? nkcanvas::FontFamily::Monospace
-                   : family == NKCANVAS_FONT_FAMILY_EMOJI   ? nkcanvas::FontFamily::Emoji
-                                                            : nkcanvas::FontFamily::Default});
+        slot->fonts.push_back({path, mapped});
         const auto &entry = slot->fonts.back();
         if (!slot->font_collection->add_font(entry.path.c_str(), entry.family)) {
             slot->fonts.pop_back();
@@ -453,9 +472,8 @@ extern "C" nkcanvas_result nkcanvas_font_collection_add_data(nkcanvas_resource f
                                                              const uint8_t *font_data,
                                                              uint32_t font_bytes,
                                                              nkcanvas_font_family family) {
-    if (!name || !*name || !font_data || !font_bytes ||
-        (family != NKCANVAS_FONT_FAMILY_DEFAULT && family != NKCANVAS_FONT_FAMILY_EMOJI &&
-         family != NKCANVAS_FONT_FAMILY_MONOSPACE))
+    nkcanvas::FontFamily mapped = nkcanvas::FontFamily::Default;
+    if (!name || !*name || !font_data || !font_bytes || !font_family_from_api(family, mapped))
         return NKCANVAS_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(resources_mutex);
     auto *slot = resolve(fonts, nkcanvas::ResourceKind::FontCollection);
@@ -466,12 +484,7 @@ extern "C" nkcanvas_result nkcanvas_font_collection_add_data(nkcanvas_resource f
         return mutable_result;
     {
         auto data = std::make_shared<std::vector<uint8_t>>(font_data, font_data + font_bytes);
-        slot->fonts.push_back(
-            {name,
-             family == NKCANVAS_FONT_FAMILY_MONOSPACE ? nkcanvas::FontFamily::Monospace
-             : family == NKCANVAS_FONT_FAMILY_EMOJI   ? nkcanvas::FontFamily::Emoji
-                                                      : nkcanvas::FontFamily::Default,
-             std::move(data)});
+        slot->fonts.push_back({name, mapped, std::move(data)});
         const auto &entry = slot->fonts.back();
         if (!slot->font_collection->add_font_from_shared_data(entry.path.c_str(), entry.data,
                                                               entry.family)) {

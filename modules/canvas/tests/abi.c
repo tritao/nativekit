@@ -81,9 +81,10 @@ int main(void) {
     nkcanvas_text_style text_style = {sizeof(text_style), NKCANVAS_FONT_FAMILY_DEFAULT, 24.0f, -0.25f, 400, NKCANVAS_FONT_STYLE_NORMAL};
     nkcanvas_paragraph_style paragraph_style = {sizeof(paragraph_style), 0.0f,
                                             NKCANVAS_TEXT_WRAP_WORD_CHARACTER, NKCANVAS_TEXT_ALIGN_CENTER,
-                                            NKCANVAS_TEXT_DIRECTION_AUTO};
+                                            NKCANVAS_TEXT_DIRECTION_AUTO, 0, 0.0f};
     if (nkcanvas_font_collection_create(&fonts) != NKCANVAS_OK ||
-        nkcanvas_font_collection_add(fonts, NKCANVAS_TEST_FONT_PATH, NKCANVAS_FONT_FAMILY_DEFAULT) != NKCANVAS_OK)
+        nkcanvas_font_collection_add(fonts, NKCANVAS_TEST_FONT_PATH, NKCANVAS_FONT_FAMILY_DEFAULT) != NKCANVAS_OK ||
+        nkcanvas_font_collection_add(fonts, NKCANVAS_TEST_FONT_PATH, NKCANVAS_FONT_FAMILY_SERIF) != NKCANVAS_OK)
         return 7;
     /* Layout resources above slot 4095 must shape normally, including reuse. */
     nkcanvas_resource held[4100] = {{0}};
@@ -134,6 +135,19 @@ int main(void) {
     if (nkcanvas_text_layout_create_styled(fonts, "NativeKit مرحبا", 300.0f, &text_style,
                                        &invalid_paragraph_style,
                                        &layout) != NKCANVAS_ERROR_INVALID_ARGUMENT)
+        return 15;
+    nkcanvas_text_style serif_style = text_style;
+    serif_style.family = NKCANVAS_FONT_FAMILY_SERIF;
+    nkcanvas_paragraph_style indented_style = paragraph_style;
+    indented_style.alignment = NKCANVAS_TEXT_ALIGN_START;
+    indented_style.first_line_indent = 24.0f;
+    nkcanvas_resource serif_layout = {0};
+    nkcanvas_text_caret serif_caret = {0};
+    if (nkcanvas_text_layout_create_styled(fonts, "Serif indented", 300.0f, &serif_style,
+                                           &indented_style, &serif_layout) != NKCANVAS_OK ||
+        nkcanvas_text_layout_caret(serif_layout, (nkcanvas_text_position){0, 0}, &serif_caret) != NKCANVAS_OK ||
+        serif_caret.x < 23.9f || serif_caret.x > 24.1f ||
+        nkcanvas_resource_destroy(serif_layout) != NKCANVAS_OK)
         return 15;
     if (nkcanvas_text_layout_create_styled(fonts, "NativeKit مرحبا", 300.0f, &text_style,
                                        &paragraph_style, &layout) != NKCANVAS_OK)

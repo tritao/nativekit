@@ -1037,6 +1037,8 @@ struct FontCollection::State {
         switch (family) {
         case FontFamily::Monospace:
             return "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+        case FontFamily::Serif:
+            return "Georgia, \"Times New Roman\", Times, serif";
         case FontFamily::Emoji:
             return "\"Apple Color Emoji\", \"Segoe UI Emoji\", \"Noto Color Emoji\", sans-serif";
         case FontFamily::Default:
@@ -1051,10 +1053,10 @@ struct FontCollection::State {
         for (const auto *face : fallback(family))
             out += "\"" + face->name + "\", ";
         out += system_fonts(family);
-        if (family == FontFamily::Monospace) {
-            // Past the system's monospace font, text the app's other faces cover still finds them.
+        if (family == FontFamily::Monospace || family == FontFamily::Serif) {
+            // Past the system's role font, text the app's other faces cover still finds them.
             for (const auto &face : faces)
-                if (face.family != FontFamily::Monospace)
+                if (face.family != family)
                     out += ", \"" + face.name + "\"";
         }
         return out;
@@ -1100,7 +1102,8 @@ bool FontCollection::add_font_from_shared_data(const char *name,
     if (!state_ || !data || data->empty())
         return false;
     (void)name;
-    const FontFamily role = family == FontFamily::Emoji || family == FontFamily::Monospace
+    const FontFamily role = family == FontFamily::Emoji || family == FontFamily::Monospace ||
+                                    family == FontFamily::Serif
                                 ? family
                                 : FontFamily::Default;
     // The faces of one family share one CSS family, told apart by their weight and style
@@ -1211,6 +1214,7 @@ struct LineRecord {
     float baseline = 0.0f;
     float ascent = 0.0f;
     float descent = 0.0f;
+    bool first_in_paragraph = false;
     std::vector<VisualRun> runs;
     // Each grapheme's extent from the line's left edge, in visual order, measured on first use.
     mutable std::vector<GraphemeEdge> edges;
@@ -1748,7 +1752,7 @@ struct TextEngine::State {
         const auto width_of = [&](int32_t s, int32_t e) {
             return range_width(t, layout.spans, s, e, tabs);
         };
-        auto push_line = [&](int32_t s, int32_t e, int32_t raw_e, float w) {
+        auto push_line = [&](int32_t s, int32_t e, int32_t raw_e, float w, bool first_in_para) {
             const auto metrics = range_metrics(t, layout.spans, s, e);
             const float natural_h = std::max(1.0f, metrics.ascent + metrics.descent);
             const float line_h = layout.options.line_height > 0.0f ? layout.options.line_height
@@ -1762,12 +1766,13 @@ struct TextEngine::State {
             rec.ascent = metrics.ascent;
             rec.descent = metrics.descent;
             rec.baseline = metrics.ascent + (line_h - natural_h) * 0.5f;
+            rec.first_in_paragraph = first_in_para;
             layout.lines.push_back(rec);
         };
 
         int32_t pos = 0;
         if (total == 0) {
-            push_line(0, 0, 0, 0.0f);
+            push_line(0, 0, 0, 0.0f, true);
         } else {
             while (pos < total) {
                 int32_t para_end = pos;
@@ -1785,21 +1790,26 @@ struct TextEngine::State {
                 }
 
                 if (para_end == pos) {
-                    push_line(pos, pos, next_pos, 0.0f);
+                    push_line(pos, pos, next_pos, 0.0f, true);
                 } else {
                     int32_t line_start = pos;
+                    bool para_first = true;
                     while (line_start < para_end) {
+                        const float line_max_w =
+                            para_first && layout.options.first_line_indent != 0.0f
+                                ? std::max(1.0f, max_w - layout.options.first_line_indent)
+                                : max_w;
                         const float full_w = width_of(line_start, para_end);
-                        if (!wrap || full_w <= max_w) {
-                            push_line(line_start, para_end, next_pos, full_w);
+                        if (!wrap || full_w <= line_max_w) {
+                            push_line(line_start, para_end, next_pos, full_w, para_first);
                             line_start = para_end;
                             break;
                         }
-                        // Binary search largest prefix <= max_w.
+                        // Binary search largest prefix <= line_max_w.
                         int32_t lo = line_start + 1, hi = para_end;
                         while (lo < hi) {
                             const int32_t mid = lo + ((hi - lo + 1) >> 1);
-                            if (width_of(line_start, mid) <= max_w)
+                            if (width_of(line_start, mid) <= line_max_w)
                                 lo = mid;
                             else
                                 hi = mid - 1;
@@ -1822,36 +1832,46 @@ struct TextEngine::State {
                             --vis_end;
                         const float lw = width_of(line_start, vis_end);
                         push_line(line_start, vis_end, break_at == para_end ? next_pos : break_at,
-                                  lw);
+                                  lw, para_first);
+                        para_first = false;
                         line_start = break_at;
                     }
                 }
                 pos = next_pos;
                 if (pos == total && total > 0 &&
                     is_hard_break_cp(t.codepoints[static_cast<std::size_t>(total - 1)]))
-                    push_line(total, total, total, 0.0f);
+                    push_line(total, total, total, 0.0f, true);
             }
         }
 
         resolve_runs(layout);
 
         float max_line_w = 0.0f;
-        for (const auto &l : layout.lines)
-            max_line_w = std::max(max_line_w, l.width);
+        for (const auto &l : layout.lines) {
+            const float indent = l.first_in_paragraph && layout.options.first_line_indent > 0.0f
+                                     ? layout.options.first_line_indent
+                                     : 0.0f;
+            max_line_w = std::max(max_line_w, l.width + indent);
+        }
         const float box_w = std::isfinite(layout.layout_width) && layout.layout_width > 0.0f
                                 ? layout.layout_width
                                 : max_line_w;
 
         float y = 0.0f, left = 0.0f, right = 0.0f;
         for (auto &l : layout.lines) {
+            const float indent =
+                l.first_in_paragraph ? layout.options.first_line_indent : 0.0f;
+            const float positive_indent = std::max(0.0f, indent);
+            const float line_box_w = std::max(0.0f, box_w - positive_indent);
+            const float start_indent = layout.rtl ? 0.0f : indent;
             // Start and end follow the layout's direction.
             const bool to_right = layout.options.alignment == TextAlignment::End     ? !layout.rtl
                                   : layout.options.alignment == TextAlignment::Start ? layout.rtl
                                                                                      : false;
             if (layout.options.alignment == TextAlignment::Center)
-                l.x = (box_w - l.width) * 0.5f;
+                l.x = start_indent + (line_box_w - l.width) * 0.5f;
             else
-                l.x = to_right ? box_w - l.width : 0.0f;
+                l.x = start_indent + (to_right ? line_box_w - l.width : 0.0f);
             l.y = y;
             y += l.height;
             // The bounds hold every line where it is placed, as Skribidi's do.
@@ -1959,8 +1979,10 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
         if (first_line)
             baseline = metrics.ascent + (line_h - natural_h) * 0.5f;
         first_line = false;
-        max_w = std::max(max_w, w);
-        last_w = w;
+        const float indented_w =
+            w + (options.first_line_indent > 0.0f ? options.first_line_indent : 0.0f);
+        max_w = std::max(max_w, indented_w);
+        last_w = indented_w;
         height += line_h;
         if (end >= n)
             break;
@@ -2021,6 +2043,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
                                 (static_cast<uint32_t>(options.font_weight) << 20);
         key.append(reinterpret_cast<const char *>(&packed), sizeof(packed));
         key.append(reinterpret_cast<const char *>(&options.tab_width), sizeof(options.tab_width));
+        key.append(reinterpret_cast<const char *>(&options.first_line_indent),
+                   sizeof(options.first_line_indent));
         for (const TextShapingRun &run : runs) {
             const int32_t range[] = {run.start, run.end};
             const float sizes[] = {run.font_size, run.letter_spacing, run.object_width,

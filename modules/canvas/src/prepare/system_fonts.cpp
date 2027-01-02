@@ -105,22 +105,23 @@ bool supports_skribidi_color(const std::string &path) {
 }
 
 void append_unique(std::vector<SystemFontFallback> &fonts, const std::string &path, bool emoji,
-                   uint32_t script_tag) {
+                   uint32_t script_tag, bool serif = false) {
     if (path.empty())
         return;
     const auto found = std::find_if(fonts.begin(), fonts.end(), [&](const auto &font) {
-        return font.path == path && font.emoji == emoji && font.script_tag == script_tag;
+        return font.path == path && font.emoji == emoji && font.script_tag == script_tag &&
+               font.serif == serif;
     });
     const bool color = emoji && supports_skribidi_color(path);
     if (found == fonts.end())
-        fonts.push_back({path, emoji, script_tag, color});
+        fonts.push_back({path, emoji, script_tag, color, serif});
     else if (color)
         found->color = true;
 }
 
 #if defined(NKCANVAS_HAS_FONTCONFIG)
 void append_fontconfig_match(std::vector<SystemFontFallback> &fonts, const char *query, bool emoji,
-                             uint32_t script_tag) {
+                             uint32_t script_tag, bool serif = false) {
     FcPattern *pattern = FcNameParse(reinterpret_cast<const FcChar8 *>(query));
     if (!pattern)
         return;
@@ -131,7 +132,7 @@ void append_fontconfig_match(std::vector<SystemFontFallback> &fonts, const char 
     if (match) {
         FcChar8 *file = nullptr;
         if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file)
-            append_unique(fonts, reinterpret_cast<const char *>(file), emoji, script_tag);
+            append_unique(fonts, reinterpret_cast<const char *>(file), emoji, script_tag, serif);
         FcPatternDestroy(match);
     }
     FcPatternDestroy(pattern);
@@ -179,13 +180,20 @@ void append_fontconfig_emoji_matches(std::vector<SystemFontFallback> &fonts) {
 
 #if defined(__APPLE__)
 void append_core_text_match(std::vector<SystemFontFallback> &fonts, const char *sample, bool emoji,
-                            uint32_t script_tag, bool monospace = false) {
+                            uint32_t script_tag, bool monospace = false, bool serif = false) {
     CFStringRef text = CFStringCreateWithCString(nullptr, sample, kCFStringEncodingUTF8);
     if (!text)
         return;
-    CTFontRef current_font = monospace
-                                 ? CTFontCreateWithName(CFSTR("Menlo"), 14, nullptr)
-                                 : CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 14, nullptr);
+    CTFontRef current_font = nullptr;
+    if (monospace) {
+        current_font = CTFontCreateWithName(CFSTR("Menlo"), 14, nullptr);
+    } else if (serif) {
+        current_font = CTFontCreateWithName(CFSTR("Georgia"), 14, nullptr);
+        if (!current_font)
+            current_font = CTFontCreateWithName(CFSTR("Times"), 14, nullptr);
+    } else {
+        current_font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 14, nullptr);
+    }
     if (!current_font) {
         CFRelease(text);
         return;
@@ -198,7 +206,7 @@ void append_core_text_match(std::vector<SystemFontFallback> &fonts, const char *
             char path[PATH_MAX] = {};
             if (CFURLGetFileSystemRepresentation(reinterpret_cast<CFURLRef>(value), true,
                                                  reinterpret_cast<UInt8 *>(path), sizeof(path)))
-                append_unique(fonts, path, emoji, script_tag);
+                append_unique(fonts, path, emoji, script_tag, serif);
         }
         if (value)
             CFRelease(value);
@@ -283,7 +291,14 @@ void append_windows_registry_fonts(std::vector<SystemFontFallback> &fonts, HKEY 
             path = font_directory + path;
 
         const bool emoji = family.find(L"emoji") != std::wstring::npos;
-        const bool useful = emoji || family.find(L"segoe") != std::wstring::npos ||
+        const bool serif = !emoji && (family.find(L"georgia") != std::wstring::npos ||
+                                      family.find(L"times") != std::wstring::npos ||
+                                      family.find(L"cambria") != std::wstring::npos ||
+                                      family.find(L"palatino") != std::wstring::npos ||
+                                      family.find(L"garamond") != std::wstring::npos ||
+                                      family.find(L"constantia") != std::wstring::npos ||
+                                      family.find(L"serif") != std::wstring::npos);
+        const bool useful = emoji || serif || family.find(L"segoe") != std::wstring::npos ||
                             family.find(L"arial") != std::wstring::npos ||
                             family.find(L"tahoma") != std::wstring::npos ||
                             family.find(L"verdana") != std::wstring::npos ||
@@ -305,7 +320,7 @@ void append_windows_registry_fonts(std::vector<SystemFontFallback> &fonts, HKEY 
                             family.find(L"cjk") != std::wstring::npos ||
                             family.find(L"unicode") != std::wstring::npos;
         if (useful)
-            append_unique(fonts, utf8_from_wide(path), emoji, 0);
+            append_unique(fonts, utf8_from_wide(path), emoji, 0, serif);
     }
     RegCloseKey(key);
 }
@@ -316,6 +331,22 @@ void append_windows_fonts(std::vector<SystemFontFallback> &fonts) {
     for (HKEY root : roots)
         for (REGSAM view : views)
             append_windows_registry_fonts(fonts, root, view, root == HKEY_CURRENT_USER);
+    const auto serif_rank = [](const SystemFontFallback &font) {
+        if (!font.serif)
+            return 0;
+        std::string lower = font.path;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lower.find("georgia") != std::string::npos)
+            return 1;
+        if (lower.find("times") != std::string::npos)
+            return 2;
+        return 3;
+    };
+    std::stable_sort(fonts.begin(), fonts.end(),
+                     [&](const SystemFontFallback &a, const SystemFontFallback &b) {
+                         return serif_rank(a) < serif_rank(b);
+                     });
 }
 #endif
 
@@ -344,6 +375,12 @@ void append_android_fonts(std::vector<SystemFontFallback> &fonts) {
         if (stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode))
             append_unique(fonts, path, false, 0);
     }
+    for (const char *name : {"NotoSerif-Regular.ttf", "DroidSerif-Regular.ttf"}) {
+        const std::string path = std::string("/system/fonts/") + name;
+        struct stat info {};
+        if (stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode))
+            append_unique(fonts, path, false, 0, true);
+    }
     // Android 13+ keeps its bitmap emoji beside the vector one as NotoColorEmojiLegacy.
     for (const char *name : {"NotoColorEmoji.ttf", "NotoColorEmojiLegacy.ttf"}) {
         const std::string path = std::string("/system/fonts/") + name;
@@ -364,6 +401,8 @@ std::vector<SystemFontFallback> discover_system_font_fallbacks() {
 #if defined(NKCANVAS_HAS_FONTCONFIG)
     if (FcInit()) {
         append_fontconfig_match(fonts, ":lang=en", false, SKB_TAG_STR("Latn"));
+        append_fontconfig_match(fonts, "serif:lang=en", false, SKB_TAG_STR("Latn"), true);
+        append_fontconfig_match(fonts, "serif", false, 0, true);
         append_fontconfig_match(fonts, ":lang=ar", false, SKB_TAG_STR("Arab"));
         append_fontconfig_match(fonts, ":lang=he", false, SKB_TAG_STR("Hebr"));
         append_fontconfig_match(fonts, ":lang=ja", false, SKB_TAG_STR("Hani"));
@@ -377,6 +416,7 @@ std::vector<SystemFontFallback> discover_system_font_fallbacks() {
         append_fontconfig_emoji_matches(fonts);
     }
 #elif defined(__APPLE__)
+    append_core_text_match(fonts, "A", false, SKB_TAG_STR("Latn"), false, true);
     append_core_text_match(fonts, "مرحبا", false, SKB_TAG_STR("Arab"));
     append_core_text_match(fonts, "שלום", false, SKB_TAG_STR("Hebr"));
     append_core_text_match(fonts, "こんにちは", false, SKB_TAG_STR("Hira"));
@@ -543,7 +583,8 @@ const std::vector<SystemFontFallback> &system_font_fallbacks() {
 }
 
 std::vector<SystemFontFallback> system_font_fallbacks_for_codepoint(uint32_t codepoint,
-                                                                    bool monospace, bool emoji) {
+                                                                    bool monospace, bool emoji,
+                                                                    bool serif) {
     std::vector<SystemFontFallback> fonts;
     if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff))
         return fonts;
@@ -562,8 +603,9 @@ std::vector<SystemFontFallback> system_font_fallbacks_for_codepoint(uint32_t cod
     FcCharSetAddChar(charset, codepoint);
     FcPatternAddCharSet(pattern, FC_CHARSET, charset);
     FcCharSetDestroy(charset);
-    FcPatternAddString(pattern, FC_FAMILY,
-                       reinterpret_cast<const FcChar8 *>(monospace ? "monospace" : "sans-serif"));
+    FcPatternAddString(
+        pattern, FC_FAMILY,
+        reinterpret_cast<const FcChar8 *>(monospace ? "monospace" : serif ? "serif" : "sans-serif"));
     FcPatternAddBool(pattern, FC_SCALABLE, FcTrue);
     FcConfigSubstitute(nullptr, pattern, FcMatchPattern);
     FcDefaultSubstitute(pattern);
@@ -587,7 +629,7 @@ std::vector<SystemFontFallback> system_font_fallbacks_for_codepoint(uint32_t cod
                                  has_sfnt_table(path, SKB_TAG_STR("CFF2"));
             if (!outline && !(emoji && supports_skribidi_color(path)))
                 continue;
-            append_unique(fonts, path, emoji, 0);
+            append_unique(fonts, path, emoji, 0, serif);
         }
         FcFontSetDestroy(matches);
     }
@@ -608,22 +650,29 @@ std::vector<SystemFontFallback> system_font_fallbacks_for_codepoint(uint32_t cod
         for (int index = count - 2; index >= 0; --index)
             sample.push_back(static_cast<char>(0x80 | ((codepoint >> (6 * index)) & 0x3f)));
     }
-    append_core_text_match(fonts, sample.c_str(), emoji, 0, monospace);
+    append_core_text_match(fonts, sample.c_str(), emoji, 0, monospace, serif);
 #elif defined(_WIN32)
     // The registry supplies candidates; the caller verifies the loaded cmap.
     (void)monospace;
     for (const auto &font : system_font_fallbacks())
         if (font.emoji == emoji)
             fonts.push_back(font);
+    if (!emoji)
+        std::stable_partition(fonts.begin(), fonts.end(),
+                              [serif](const auto &font) { return font.serif == serif; });
 #elif defined(__ANDROID__)
     // The candidates are the fixed list above; the caller verifies the loaded cmap.
     (void)monospace;
     for (const auto &font : system_font_fallbacks())
         if (font.emoji == emoji)
             fonts.push_back(font);
+    if (!emoji)
+        std::stable_partition(fonts.begin(), fonts.end(),
+                              [serif](const auto &font) { return font.serif == serif; });
 #else
     (void)monospace;
     (void)emoji;
+    (void)serif;
 #endif
     return fonts;
 }

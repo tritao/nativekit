@@ -43,10 +43,22 @@ bool text_options_from_api(const nkcanvas_text_style *text_style,
     if (!text_style || !paragraph_style || text_style->struct_size < sizeof(*text_style) ||
         paragraph_style->struct_size < offsetof(nkcanvas_paragraph_style, tab_width))
         return false;
+    const uint32_t tab_width =
+        paragraph_style->struct_size >=
+                offsetof(nkcanvas_paragraph_style, tab_width) + sizeof(paragraph_style->tab_width)
+            ? paragraph_style->tab_width
+            : 0;
+    const float first_line_indent =
+        paragraph_style->struct_size >=
+                offsetof(nkcanvas_paragraph_style, first_line_indent) +
+                    sizeof(paragraph_style->first_line_indent)
+            ? paragraph_style->first_line_indent
+            : 0.0f;
     if (text_style->family < NKCANVAS_FONT_FAMILY_DEFAULT ||
         (text_style->family != NKCANVAS_FONT_FAMILY_DEFAULT &&
          text_style->family != NKCANVAS_FONT_FAMILY_EMOJI &&
-         text_style->family != NKCANVAS_FONT_FAMILY_MONOSPACE) ||
+         text_style->family != NKCANVAS_FONT_FAMILY_MONOSPACE &&
+         text_style->family != NKCANVAS_FONT_FAMILY_SERIF) ||
         paragraph_style->wrap < NKCANVAS_TEXT_WRAP_NONE ||
         paragraph_style->wrap > NKCANVAS_TEXT_WRAP_WORD_CHARACTER ||
         paragraph_style->alignment < NKCANVAS_TEXT_ALIGN_START ||
@@ -56,7 +68,8 @@ bool text_options_from_api(const nkcanvas_text_style *text_style,
         !std::isfinite(text_style->font_size) || text_style->font_size <= 0.0f ||
         !std::isfinite(text_style->letter_spacing) || text_style->font_weight < 100 ||
         text_style->font_weight > 900 || text_style->font_style > NKCANVAS_FONT_STYLE_ITALIC ||
-        !std::isfinite(paragraph_style->line_height) || paragraph_style->line_height < 0.0f)
+        !std::isfinite(paragraph_style->line_height) || paragraph_style->line_height < 0.0f ||
+        !std::isfinite(first_line_indent))
         return false;
     out.family = static_cast<nkcanvas::FontFamily>(text_style->family);
     out.font_size = text_style->font_size;
@@ -64,11 +77,11 @@ bool text_options_from_api(const nkcanvas_text_style *text_style,
     out.font_weight = static_cast<uint16_t>(text_style->font_weight);
     out.font_style = static_cast<nkcanvas::FontStyle>(text_style->font_style);
     out.line_height = paragraph_style->line_height;
-    out.tab_width =
-        paragraph_style->struct_size >= sizeof(*paragraph_style) ? paragraph_style->tab_width : 0;
+    out.tab_width = tab_width;
     out.wrap = static_cast<nkcanvas::TextWrapMode>(paragraph_style->wrap);
     out.alignment = static_cast<nkcanvas::TextAlignment>(paragraph_style->alignment);
     out.direction = static_cast<nkcanvas::TextDirection>(paragraph_style->direction);
+    out.first_line_indent = first_line_indent;
     return true;
 }
 

@@ -177,6 +177,7 @@ struct TextEngine::State {
         mix(&options.font_weight, sizeof(options.font_weight));
         mix(&options.font_style, sizeof(options.font_style));
         mix(&options.direction, sizeof(options.direction));
+        mix(&options.first_line_indent, sizeof(options.first_line_indent));
         for (const TextShapingRun &run : runs) {
             mix(&run.start, sizeof(run.start));
             mix(&run.end, sizeof(run.end));
@@ -300,6 +301,21 @@ inline bool is_line_break_glyph(const skb_layout_t *layout,
         if (!is_hard_line_break(skb_layout_get_text_at(layout, offset)))
             return false;
     return true;
+}
+
+// Maps NativeKit's FontFamily values to Skribidi's SKB_FONT_FAMILY_* constants.
+inline uint8_t skribidi_font_family(FontFamily family) {
+    switch (family) {
+    case FontFamily::Monospace:
+        return SKB_FONT_FAMILY_MONOSPACE;
+    case FontFamily::Emoji:
+        return SKB_FONT_FAMILY_EMOJI;
+    case FontFamily::Serif:
+        return SKB_FONT_FAMILY_SERIF;
+    case FontFamily::Default:
+    default:
+        return SKB_FONT_FAMILY_DEFAULT;
+    }
 }
 
 // Records an atlas page's identity when Skribidi creates it; defined in text_engine_glyphs.cpp.

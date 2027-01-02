@@ -625,7 +625,9 @@ enum NK_ENUM(nkcanvas_font_family) {
     /** Font intended to provide emoji glyphs. */
     NKCANVAS_FONT_FAMILY_EMOJI = 1,
     /** Fixed-width text, independent of general-purpose UI fonts. */
-    NKCANVAS_FONT_FAMILY_MONOSPACE = 4
+    NKCANVAS_FONT_FAMILY_MONOSPACE = 4,
+    /** Serif text, independent of general-purpose UI fonts. */
+    NKCANVAS_FONT_FAMILY_SERIF = 5
 };
 
 /** Slant of the face a text style asks for; the family's nearest face is used. */
@@ -700,6 +702,8 @@ typedef struct nkcanvas_paragraph_style {
     nkcanvas_text_direction direction;
     /** Tab-stop interval in space advances; zero preserves default shaping. */
     uint32_t tab_width;
+    /** Horizontal indentation of the first visual line of each paragraph, in logical pixels. */
+    float first_line_indent;
 } nkcanvas_paragraph_style;
 
 /** Bounding rectangle returned for a text layout. */

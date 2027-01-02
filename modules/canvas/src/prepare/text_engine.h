@@ -54,6 +54,7 @@ struct TextLayoutOptions {
     TextWrapMode wrap = TextWrapMode::WordCharacter;
     TextAlignment alignment = TextAlignment::Start;
     TextDirection direction = TextDirection::Auto;
+    float first_line_indent = 0.0f;
 };
 
 /**

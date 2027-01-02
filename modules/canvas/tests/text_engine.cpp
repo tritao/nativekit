@@ -2095,5 +2095,34 @@ int main() {
             moved_once->vertices.size() != below->vertices.size())
             return 241;
     }
+    // FontFamily::Serif selects serif-registered fonts independently from Default, and
+    // first_line_indent indents and narrows the first visual line of each paragraph.
+    {
+        auto serif_fonts = std::make_shared<FontCollection>();
+        if (!serif_fonts->add_font(NKCANVAS_TEST_FONT_PATH, FontFamily::Default) ||
+            !serif_fonts->add_font(NKCANVAS_TEST_MONO_FONT_PATH, FontFamily::Serif))
+            return 242;
+        TextEngine serif_engine(serif_fonts);
+        TextLayoutOptions default_opts, serif_opts;
+        default_opts.family = FontFamily::Default;
+        serif_opts.family = FontFamily::Serif;
+        TextIntrinsicMetrics def_m, ser_m;
+        if (!serif_engine.measure_intrinsic_utf8("iiii", default_opts, &def_m) ||
+            !serif_engine.measure_intrinsic_utf8("iiii", serif_opts, &ser_m) ||
+            !(ser_m.advance_x > def_m.advance_x))
+            return 243;
+
+        TextLayoutOptions indent_opts;
+        indent_opts.wrap = TextWrapMode::Word;
+        indent_opts.first_line_indent = 24.0f;
+        TextLayoutResult multi;
+        if (!serif_engine.layout_utf8("First\nSecond", 300.0f, indent_opts, &multi) ||
+            multi.lines.size() != 2 ||
+            std::abs(multi.lines[0].bounds.x - 24.0f) > 0.01f ||
+            std::abs(multi.lines[1].bounds.x - 24.0f) > 0.01f ||
+            std::abs(serif_engine.caret({0, 0}).x - 24.0f) > 0.01f ||
+            std::abs(serif_engine.caret({6, 0}).x - 24.0f) > 0.01f)
+            return 244;
+    }
     return glyphs.vertices.size() % 4 == 0 && glyphs.indices.size() % 6 == 0 ? 0 : 41;
 }

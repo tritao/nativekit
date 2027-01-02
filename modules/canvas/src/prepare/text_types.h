@@ -11,6 +11,7 @@ enum class FontFamily : uint8_t {
     Default = 0,
     Emoji = 1,
     Monospace = 4,
+    Serif = 5,
 };
 
 enum class FontStyle : uint8_t {
@@ -52,6 +53,7 @@ struct ParagraphStyle {
     float line_height = 0.0f;
     uint32_t tab_width = 0;
     TextDirection direction = TextDirection::Auto;
+    float first_line_indent = 0.0f;
 };
 
 using TextLayoutId = uint64_t;

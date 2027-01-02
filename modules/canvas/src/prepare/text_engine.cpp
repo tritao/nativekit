@@ -220,7 +220,8 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
                                         TextIntrinsicMetrics *result) {
     if (!valid() || !text || !std::isfinite(given_options.font_size) ||
         given_options.font_size <= 0.0f || !std::isfinite(given_options.letter_spacing) ||
-        !std::isfinite(given_options.line_height) || given_options.line_height < 0.0f)
+        !std::isfinite(given_options.line_height) || given_options.line_height < 0.0f ||
+        !std::isfinite(given_options.first_line_indent))
         return false;
     TextLayoutOptions options = given_options;
     TextShapingRuns runs = given_runs;
@@ -235,7 +236,8 @@ bool TextEngine::measure_intrinsic_utf8(const char *text, const TextLayoutOption
     }
     std::string cache_key(text);
     cache_key.push_back('\0');
-    const float key_floats[] = {options.font_size, options.letter_spacing, options.line_height};
+    const float key_floats[] = {options.font_size, options.letter_spacing, options.line_height,
+                                options.first_line_indent};
     cache_key.append(reinterpret_cast<const char *>(key_floats), sizeof(key_floats));
     cache_key.append(reinterpret_cast<const char *>(&options.tab_width), sizeof(options.tab_width));
     const uint32_t key_face[] = {static_cast<uint32_t>(options.family), options.font_weight,
@@ -309,7 +311,7 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     if (!valid() || !text || !std::isfinite(width) || width <= 0.0f ||
         !std::isfinite(given_options.font_size) || given_options.font_size <= 0.0f ||
         !std::isfinite(given_options.letter_spacing) || !std::isfinite(given_options.line_height) ||
-        given_options.line_height < 0.0f)
+        given_options.line_height < 0.0f || !std::isfinite(given_options.first_line_indent))
         return false;
     TextLayoutOptions options = given_options;
     TextShapingRuns runs = given_runs;
@@ -340,7 +342,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
             cached.options.family == options.family &&
             cached.options.font_weight == options.font_weight &&
             cached.options.font_style == options.font_style &&
-            cached.options.direction == options.direction && cached.runs == runs;
+            cached.options.direction == options.direction &&
+            cached.options.first_line_indent == options.first_line_indent && cached.runs == runs;
         if (same_shaping && !reflow_source)
             reflow_source = cached.layout;
         const bool same_placement = cached.width == width && cached.options.wrap == options.wrap &&
@@ -389,7 +392,7 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     const auto run_attributes = [&](float font_size, FontFamily family, uint16_t weight,
                                     FontStyle style, float letter_spacing) {
         return RunAttributes{skb_attribute_make_font_size(font_size),
-                             skb_attribute_make_font_family(static_cast<uint8_t>(family)),
+                             skb_attribute_make_font_family(skribidi_font_family(family)),
                              skb_attribute_make_font_weight(skribidi_weight(weight)),
                              skb_attribute_make_font_style(
                                  style == FontStyle::Italic ? SKB_STYLE_ITALIC : SKB_STYLE_NORMAL),
@@ -404,7 +407,8 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     const skb_attribute_t layout_attributes[] = {
         skb_attribute_make_text_wrap(wrap), skb_attribute_make_horizontal_align(align),
         skb_attribute_make_text_base_direction(base_direction),
-        skb_attribute_make_tab_stop_increment(tab_increment)};
+        skb_attribute_make_tab_stop_increment(tab_increment),
+        skb_attribute_make_indent_increment(0.0f, options.first_line_indent)};
     // Every layout keeps its shaping, so a later width, wrap mode or alignment reflows it instead
     // of shaping again.
     skb_layout_params_t params{};
@@ -507,7 +511,7 @@ bool TextEngine::layout_utf8(const char *text, float width, const TextLayoutOpti
     // loses reuse.
     retained->fits_any_width =
         options.alignment == TextAlignment::Start && lines_count == hard_lines &&
-        !(has_tab && options.tab_width > 0) &&
+        options.first_line_indent == 0.0f && !(has_tab && options.tab_width > 0) &&
         skb_layout_get_resolved_direction(retained->layout.get()) == SKB_DIRECTION_LTR;
     for (const TextLayoutLine &line : layout_result.lines)
         retained->widest_line = std::max(retained->widest_line, line.bounds.width);

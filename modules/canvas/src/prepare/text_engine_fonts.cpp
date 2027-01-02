@@ -42,6 +42,7 @@ bool system_font_fallback(skb_font_collection_t *font_collection, const char *, 
     auto &state = *static_cast<SystemFontFallbackState *>(context);
     const uint32_t script_tag = skb_script_to_iso15924_tag(script);
     const bool emoji = font_family == SKB_FONT_FAMILY_EMOJI;
+    const bool serif = font_family == SKB_FONT_FAMILY_SERIF;
     if (debug_glyphs())
         std::fprintf(stderr, "fallback request %c%c%c%c family=%u\n",
                      static_cast<char>(script_tag >> 24), static_cast<char>(script_tag >> 16),
@@ -52,6 +53,8 @@ bool system_font_fallback(skb_font_collection_t *font_collection, const char *, 
     for (int pass = 0; pass < 2 && !added; ++pass) {
         for (const auto &font : fallbacks) {
             if (emoji && ((pass == 0) != font.color))
+                continue;
+            if (!emoji && pass == 0 && font.serif != serif)
                 continue;
             if (font.emoji != emoji ||
                 (!emoji && font.script_tag != 0 && font.script_tag != script_tag))
@@ -84,7 +87,8 @@ skb_font_handle_t system_codepoint_fallback(skb_font_collection_t *fonts, const 
     if (previous != state.codepoints.end())
         return previous->second;
     const auto candidates = system_font_fallbacks_for_codepoint(
-        codepoint, family == SKB_FONT_FAMILY_MONOSPACE, family == SKB_FONT_FAMILY_EMOJI);
+        codepoint, family == SKB_FONT_FAMILY_MONOSPACE, family == SKB_FONT_FAMILY_EMOJI,
+        family == SKB_FONT_FAMILY_SERIF);
     skb_font_handle_t resolved = 0;
     for (const auto &font : candidates) {
         const auto handle = load_system_font(fonts, font.path, family, state);
@@ -118,9 +122,7 @@ bool FontCollection::valid() const {
 }
 
 bool FontCollection::add_font(const char *path, FontFamily family) {
-    const uint8_t skb_family = family == FontFamily::Monospace ? SKB_FONT_FAMILY_MONOSPACE
-                               : family == FontFamily::Emoji   ? SKB_FONT_FAMILY_EMOJI
-                                                               : SKB_FONT_FAMILY_DEFAULT;
+    const uint8_t skb_family = skribidi_font_family(family);
     if (!path || !skb_font_collection_add_font(state_->fonts, path, skb_family, nullptr))
         return false;
     ++state_->font_load_count;
@@ -131,9 +133,7 @@ bool FontCollection::add_font(const char *path, FontFamily family) {
 bool FontCollection::add_font_from_shared_data(const char *name,
                                                const std::shared_ptr<std::vector<uint8_t>> &data,
                                                FontFamily family) {
-    const uint8_t skb_family = family == FontFamily::Monospace ? SKB_FONT_FAMILY_MONOSPACE
-                               : family == FontFamily::Emoji   ? SKB_FONT_FAMILY_EMOJI
-                                                               : SKB_FONT_FAMILY_DEFAULT;
+    const uint8_t skb_family = skribidi_font_family(family);
     if (!name || !*name || !data || data->empty() || !valid() ||
         !skb_font_collection_add_font_from_data(state_->fonts, name, data->data(), data->size(),
                                                 nullptr, nullptr, skb_family, nullptr))
