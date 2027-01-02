@@ -55,8 +55,13 @@ class AutomationSignals final : public IUIAutomationPropertyChangedEventHandler,
 
     HRESULT STDMETHODCALLTYPE HandlePropertyChangedEvent(IUIAutomationElement *,
                                                          PROPERTYID property, VARIANT) override {
-        if (property == UIA_NamePropertyId)
+        if (property == UIA_NamePropertyId) {
+            if (HANDLE gate = name_gate.load(std::memory_order_acquire)) {
+                WaitForSingleObject(gate, 5000);
+                blocked_name_completed.store(true, std::memory_order_release);
+            }
             name_changed.store(true, std::memory_order_release);
+        }
         if (property == UIA_HasKeyboardFocusPropertyId)
             focus_property_changed.store(true, std::memory_order_release);
         if (property == UIA_ValueValuePropertyId)
@@ -81,6 +86,8 @@ class AutomationSignals final : public IUIAutomationPropertyChangedEventHandler,
     std::atomic<bool> value_changed{false};
     std::atomic<bool> focus_changed{false};
     std::atomic<bool> structure_changed{false};
+    std::atomic<HANDLE> name_gate{nullptr};
+    std::atomic<bool> blocked_name_completed{false};
 
   private:
     ~AutomationSignals() = default;
@@ -436,6 +443,27 @@ int main() {
     IUIAutomationElement *removed_descendant =
         find_named(automation, root, L"Show labels setting detail");
     assert(removed_descendant == nullptr);
+
+    // Regression: slow/blocked UIA clients must not stall nk_surface_accessibility_update on the
+    // UI thread (AppHangXProcB1).
+    HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    assert(gate != nullptr);
+    signals->blocked_name_completed.store(false, std::memory_order_release);
+    signals->name_gate.store(gate, std::memory_order_release);
+    nodes[1].label = "Open Inspector";
+    nk_accessibility_update label_update{};
+    label_update.struct_size = sizeof(label_update);
+    label_update.nodes = &nodes[1];
+    label_update.node_count = 1;
+    const ULONGLONG before_update = GetTickCount64();
+    assert(nk_surface_accessibility_update(surface, &label_update) == NK_OK);
+    const ULONGLONG elapsed_ms = GetTickCount64() - before_update;
+    assert(elapsed_ms < 500);
+    assert(SetEvent(gate));
+    assert(
+        wait_for([&] { return signals->blocked_name_completed.load(std::memory_order_acquire); }));
+    signals->name_gate.store(nullptr, std::memory_order_release);
+    CloseHandle(gate);
 
     const UINT dpi = window_dpi(child);
     assert(nk_surface_set_bounds(surface, 8, 10, 360, 240) == NK_OK);

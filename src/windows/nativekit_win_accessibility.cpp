@@ -5,18 +5,22 @@
 #include "core/boundary.hpp"
 #include "core/error.hpp"
 #include "core/runtime.hpp"
+#include "core/thread_name.hpp"
 
 // UIAutomationCore's forward declarations need COM headers omitted by WIN32_LEAN_AND_MEAN.
 #include <Unknwn.h>
 #include <UIAutomation.h>
+#include <objbase.h>
 
 #include <algorithm>
 #include <atomic>
 #include <climits>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -1544,6 +1548,90 @@ void notify_update(const std::shared_ptr<AccessibilityHost> &host,
     }
 }
 
+struct NotificationJob {
+    std::shared_ptr<AccessibilityHost> host;
+    std::unordered_map<nk_accessibility_node_id, SemanticNode> before;
+    std::unordered_map<nk_accessibility_node_id, SemanticNode> after;
+    bool structure_changed = false;
+    nk_accessibility_node_id old_focus = NK_ACCESSIBILITY_ROOT;
+    bool old_focus_shown = false;
+    nk_accessibility_node_id new_focus = NK_ACCESSIBILITY_ROOT;
+    bool new_focus_shown = false;
+};
+
+struct NotificationQueue {
+    static constexpr size_t max_pending = 64;
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::deque<NotificationJob> pending;
+    bool started = false;
+};
+
+NotificationQueue &notification_queue() noexcept {
+    // Heap-allocated and intentionally never destroyed: the detached UIA worker may still be
+    // blocked inside a cross-process UiaRaise* call during process teardown.
+    static auto *queue = new NotificationQueue();
+    return *queue;
+}
+
+[[noreturn]] void notification_worker(NotificationQueue *queue) noexcept {
+    nk::core::name_current_thread("nk.a11y.uia");
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    (void)com;
+    for (;;) {
+        NotificationJob job;
+        {
+            std::unique_lock lock(queue->mutex);
+            queue->ready.wait(lock, [queue] { return !queue->pending.empty(); });
+            job = std::move(queue->pending.front());
+            queue->pending.pop_front();
+        }
+        if (!job.host)
+            continue;
+        {
+            std::shared_lock lock(job.host->mutex);
+            if (!job.host->active)
+                continue;
+        }
+        notify_update(job.host, job.before, job.after, job.structure_changed, job.old_focus,
+                      job.old_focus_shown, job.new_focus, job.new_focus_shown);
+    }
+}
+
+DWORD WINAPI notification_worker_proc(LPVOID context) {
+    notification_worker(static_cast<NotificationQueue *>(context));
+}
+
+void enqueue_notification(NotificationJob &&job) noexcept {
+    auto &queue = notification_queue();
+    std::unique_lock lock(queue.mutex);
+    if (queue.pending.size() >= NotificationQueue::max_pending) {
+        queue.pending.pop_front();
+        job.structure_changed = true;
+    }
+    queue.pending.push_back(std::move(job));
+    if (!queue.started) {
+        HANDLE thread = CreateThread(nullptr, 0, notification_worker_proc, &queue, 0, nullptr);
+        if (!thread) {
+            queue.pending.clear();
+            return;
+        }
+        CloseHandle(thread);
+        queue.started = true;
+    }
+    lock.unlock();
+    queue.ready.notify_one();
+}
+
+void purge_notifications(const std::shared_ptr<AccessibilityHost> &host) noexcept {
+    auto &queue = notification_queue();
+    std::lock_guard lock(queue.mutex);
+    queue.pending.erase(
+        std::remove_if(queue.pending.begin(), queue.pending.end(),
+                       [&](const NotificationJob &job) { return job.host == host; }),
+        queue.pending.end());
+}
+
 nk_result apply_update(nk_handle handle, const nk_accessibility_update *update) {
     if (const auto thread = nk::core::require_ui_thread(); thread != NK_OK)
         return thread;
@@ -1593,12 +1681,14 @@ nk_result apply_update(nk_handle handle, const nk_accessibility_update *update) 
 
     // What the notifications compare: the nodes set that are shown, as they were. Text ranges hold
     // only while the value they measure does.
+    const bool listening = uia_clients_are_listening();
     std::unordered_map<nk_accessibility_node_id, SemanticNode> before;
     std::unordered_set<nk_accessibility_node_id> stale_ranges;
     for (const auto &node : set_nodes)
         if (const auto old = tree.nodes.find(node.id);
             old != tree.nodes.end() && !check.removed().count(node.id)) {
-            before.emplace(node.id, old->second);
+            if (listening)
+                before.emplace(node.id, old->second);
             if (old->second.value != node.value ||
                 old->second.document_length != node.document_length)
                 stale_ranges.insert(node.id);
@@ -1631,18 +1721,31 @@ nk_result apply_update(nk_handle handle, const nk_accessibility_update *update) 
         set_focus_state(focus_before);
         set_focus_state(focus_after);
         host->focus = focus_after;
-        for (const auto &[id, old_node] : before) {
-            const auto &node = tree.nodes.at(id);
-            after.emplace(id, node);
-            if (const auto parent = tree.nodes.find(node.parent); parent != tree.nodes.end())
-                after.emplace(parent->first, parent->second);
+        if (listening) {
+            for (const auto &[id, old_node] : before) {
+                const auto &node = tree.nodes.at(id);
+                after.emplace(id, node);
+                if (const auto parent = tree.nodes.find(node.parent); parent != tree.nodes.end())
+                    after.emplace(parent->first, parent->second);
+            }
+            old_focus_shown = tree.nodes.count(focus_before) != 0;
+            new_focus_shown = tree.nodes.count(focus_after) != 0;
         }
-        old_focus_shown = tree.nodes.count(focus_before) != 0;
-        new_focus_shown = tree.nodes.count(focus_after) != 0;
     }
-    // Raised without the lock, from copies: a client can call back into the providers.
-    notify_update(host, before, after, structure_changed, focus_before, old_focus_shown,
-                  focus_after, new_focus_shown);
+    // Raised off the UI thread, from copies: UiaRaise* performs synchronous cross-process calls
+    // into listening UIA clients, which can otherwise hang the UI thread (AppHangXProcB1).
+    if (listening) {
+        NotificationJob job;
+        job.host = host;
+        job.before = std::move(before);
+        job.after = std::move(after);
+        job.structure_changed = structure_changed;
+        job.old_focus = focus_before;
+        job.old_focus_shown = old_focus_shown;
+        job.new_focus = focus_after;
+        job.new_focus_shown = new_focus_shown;
+        enqueue_notification(std::move(job));
+    }
     return NK_OK;
 }
 
@@ -1679,11 +1782,14 @@ void accessibility_detach(HWND window) noexcept {
         }
     }
     if (host) {
-        std::unique_lock lock(host->mutex);
-        host->active = false;
-        host->window = nullptr;
-        host->tree.clear();
-        host->focus = NK_ACCESSIBILITY_ROOT;
+        {
+            std::unique_lock lock(host->mutex);
+            host->active = false;
+            host->window = nullptr;
+            host->tree.clear();
+            host->focus = NK_ACCESSIBILITY_ROOT;
+        }
+        purge_notifications(host);
     }
 }
 
